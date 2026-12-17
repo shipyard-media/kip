@@ -35,6 +35,8 @@ struct MessageBubble: View {
                         .help(why)
                 }
             }
+            // Long replies wrap at a readable width on the Mac and iPad.
+            .frame(maxWidth: 560, alignment: isMine ? .trailing : .leading)
             if !isMine { Spacer(minLength: 48) }
         }
     }

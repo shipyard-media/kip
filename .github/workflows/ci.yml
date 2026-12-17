@@ -56,11 +56,23 @@ jobs:
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData \
             -resultBundlePath build/ios-build.xcresult
 
+      - name: Warnings as annotations
+        # xcodebuild's warnings don't show on the pull request by themselves.
+        run: |
+          for result in build/mac-build.xcresult build/ios-build.xcresult; do
+            xcrun xcresulttool get build-results --path "$result" --format json |
+              jq -r '.warnings[]? | "::warning title=\(.issueType // "Warning")::\((.sourceURL // "") | sub("^file://[^#]*/kip/kip/"; "") | sub("#.*$"; "")): \(.message)"' |
+              sort -u
+          done
+
       - name: Screenshots
         run: |
           scripts/screenshots.sh
           for name in iphone-list-light iphone-conversation-light iphone-conversation-dark iphone-approvals-light; do
             if [ ! -s "build/shots/$name.png" ]; then echo "::error::missing screenshot $name"; exit 1; fi
+          done
+          for f in build/shots/*.png; do
+            echo "::notice title=Screenshot::$(basename "$f") $(sips -g pixelWidth -g pixelHeight "$f" | awk '/pixel/ {printf "%s ", $2}')$(( $(stat -f %z "$f") / 1024 )) KB"
           done
 
       - name: Keep the screenshots
