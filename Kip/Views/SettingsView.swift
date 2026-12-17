@@ -1,29 +1,37 @@
 import KipKit
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
-/// Where Kip finds your agent: its address and token, from the link `planloopd --pair` prints.
+/// Pairing with your Mac: a QR code from Kip on your Mac (or a link pasted here) pairs this
+/// device, and on the Mac itself, the devices paired with it.
 struct SettingsView: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
     @Environment(\.dismiss) private var dismiss
 
-    @State private var address = ""
-    @State private var token = ""
+    /// A link waiting for you to tap Pair. Kip never pairs from a link by itself, so a link
+    /// on a web page can't point Kip at someone else's computer.
+    @State private var pending: PairingLink?
     @State private var connecting = false
     @State private var problem: String?
+    /// On the Mac itself, the devices paired with it.
+    @State private var devices: [PairedDevice]?
 
     var body: some View {
         Form {
             if store.isSetUp, let current = store.address {
                 Section {
-                    LabeledContent("Agent", value: store.agent?.displayName ?? String(localized: "planloop"))
                     LabeledContent("Address", value: current.displayHost)
                     LabeledContent("Status") {
                         StatusText(connection: store.connection)
                     }
                 } header: {
-                    Text("Connected Agent")
+                    Text("Your Mac")
                 }
+
+                PairedDevicesSection(devices: $devices)
 
                 Section {
                     Button("Disconnect", role: .destructive) {
@@ -31,7 +39,36 @@ struct SettingsView: View {
                         navigator.selection = nil
                     }
                 } footer: {
-                    Text("Kip forgets the token. To stop every device from connecting, delete the remote-token file next to planloopd's socket and restart it.")
+                    Text("Kip on this device forgets your Mac. You can pair again anytime.")
+                }
+            } else if let pending {
+                Section {
+                    LabeledContent("Mac", value: pending.displayHost)
+                    Button {
+                        pair(pending)
+                    } label: {
+                        HStack {
+                            Text("Pair")
+                            if connecting {
+                                Spacer()
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(connecting)
+                    Button("Cancel", role: .cancel) {
+                        self.pending = nil
+                        problem = nil
+                    }
+                    .disabled(connecting)
+                } header: {
+                    Text("Pair with Your Mac?")
+                } footer: {
+                    if let problem {
+                        Text(problem).foregroundStyle(.red)
+                    } else {
+                        Text("Pair only with your own Mac. It will do what you ask from this device.")
+                    }
                 }
             } else {
                 Section {
@@ -40,39 +77,18 @@ struct SettingsView: View {
                         Task { @MainActor in fill(from: text) }
                     }
                 } header: {
-                    Text("Pair with Your Agent")
+                    Text("Pair with Your Mac")
                 } footer: {
-                    Text("On the Mac that runs your agent, set PLANLOOP_LISTEN, run `planloopd --pair`, and copy the kip:// link it prints.")
-                }
-
-                Section {
-                    TextField("Address", text: $address, prompt: Text(verbatim: "100.64.0.7:7878"))
-                        #if os(iOS)
-                        .textContentType(.URL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
+                    VStack(alignment: .leading, spacing: 6) {
+                        #if os(macOS)
+                        Text("Paste the pairing link for this Mac.")
+                        #else
+                        Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Point this device's camera at the code and tap the link, or copy the link on your Mac and paste it here.")
                         #endif
-                        .autocorrectionDisabled()
-                    SecureField("Token", text: $token)
-                } footer: {
-                    if let problem {
-                        Text(problem).foregroundStyle(.red)
-                    }
-                }
-
-                Section {
-                    Button {
-                        connect()
-                    } label: {
-                        HStack {
-                            Text("Connect")
-                            if connecting {
-                                Spacer()
-                                ProgressView().controlSize(.small)
-                            }
+                        if let problem {
+                            Text(problem).foregroundStyle(.red)
                         }
                     }
-                    .disabled(connecting || AgentAddress.url(from: address) == nil || token.isEmpty)
                 }
             }
         }
@@ -88,41 +104,39 @@ struct SettingsView: View {
             }
         }
         #endif
+        .task(id: store.isConnected) { devices = await PairedDevicesSection.load(from: store) }
         .onAppear(perform: takePairing)
         .onChange(of: navigator.pairing) { takePairing() }
     }
 
     private func takePairing() {
-        guard let pairing = navigator.pairing else {
-            if address.isEmpty, let last = AddressStore.shared.lastURL {
-                address = last.replacingOccurrences(of: "http://", with: "")
-            }
-            return
-        }
+        guard let link = navigator.pairing else { return }
         navigator.pairing = nil
-        address = pairing.displayHost
-        token = pairing.token
+        pending = link
         problem = nil
     }
 
     private func fill(from text: String) {
-        if let pairing = AgentAddress(pairingLink: text) {
-            address = pairing.displayHost
-            token = pairing.token
+        if let link = PairingLink(text) {
+            pending = link
             problem = nil
         } else {
-            problem = String(localized: "That isn't a Kip pairing link. It starts with kip://pair.")
+            problem = String(localized: "That isn't a Kip pairing link. Copy it again from Kip on your Mac.")
         }
     }
 
-    private func connect() {
-        guard let url = AgentAddress.url(from: address) else { return }
+    private func pair(_ link: PairingLink) {
         connecting = true
         problem = nil
         Task {
             do {
-                try await store.connect(to: AgentAddress(url: url, token: token.trimmingCharacters(in: .whitespacesAndNewlines)))
-                token = ""
+                switch link {
+                case .invite(let invite):
+                    try await store.pair(with: invite, deviceName: Self.deviceName)
+                case .address(let address):
+                    try await store.connect(to: address)
+                }
+                pending = nil
                 #if os(iOS)
                 dismiss()
                 #endif
@@ -131,6 +145,16 @@ struct SettingsView: View {
             }
             connecting = false
         }
+    }
+
+    /// What your Mac lists this device as.
+    @MainActor
+    static var deviceName: String {
+        #if os(macOS)
+        Host.current().localizedName ?? "Mac"
+        #else
+        UIDevice.current.name
+        #endif
     }
 }
 

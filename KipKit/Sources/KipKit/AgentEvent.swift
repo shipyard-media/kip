@@ -26,7 +26,7 @@ public enum AgentEvent: Sendable, Equatable {
         var state: String?
         var ok: Bool?
         var summary: String?
-        var approval: PlanloopApproval?
+        var approval: EventApproval?
         var message: String?
         var missed: Int?
     }
@@ -69,7 +69,7 @@ public enum AgentEvent: Sendable, Equatable {
             return .tool(conv: raw.conv, run: raw.run?.id, tool: tool, state: raw.state ?? "", ok: raw.ok, summary: raw.summary)
         case "approval":
             guard let a = raw.approval else { return nil }
-            return .approval(a.approval)
+            return .approval(a.approval(conv: raw.conv, run: raw.run?.id))
         case "notify":
             guard let m = raw.message else { return nil }
             return .notify(conv: raw.conv, run: raw.run?.id, message: m)

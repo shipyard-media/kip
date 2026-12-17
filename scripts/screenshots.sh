@@ -51,7 +51,7 @@ if [ -d "$ios_app" ]; then
   [ -n "$iphone" ] || iphone=$(device "iPhone")
   ipad=$(device "iPad Pro")
   [ -n "$ipad" ] || ipad=$(device "iPad")
-  [ -n "$iphone" ] && shoot_ios iphone "$iphone" list conversation approvals settings
+  [ -n "$iphone" ] && shoot_ios iphone "$iphone" list conversation approvals settings pairing unpaired
   [ -n "$ipad" ] && shoot_ios ipad "$ipad" list conversation approvals
   # A foldable iPhone, if this Xcode has one: made from its device type when no simulator exists.
   duo=$(device "iPhone Duo")

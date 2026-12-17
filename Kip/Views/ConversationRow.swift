@@ -56,7 +56,7 @@ struct ConversationRow: View {
             return String(localized: "Working…")
         }
         if let last = store.messages[conversation.id]?.last(where: { !$0.text.isEmpty }) {
-            return last.previewText
+            return PlainText.preview(last.text)
         }
         return ""
     }

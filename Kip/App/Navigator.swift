@@ -17,8 +17,9 @@ final class Navigator {
     var compactColumn: NavigationSplitViewColumn = .sidebar
     /// iPhone and iPad show Settings as a sheet; the Mac has its own Settings window.
     var showingSettings = false
-    /// A pairing link opened from outside the app, waiting in Settings for you to tap Connect.
-    var pairing: AgentAddress?
+    /// A pairing link opened from outside the app (the Camera, a pasted link), waiting in
+    /// Settings for you to tap Pair.
+    var pairing: PairingLink?
 
     func newMessage() {
         selection = .newMessage
@@ -31,7 +32,8 @@ final class Navigator {
     }
 
     /// In demo mode (`KIP_DEMO=1`), `KIP_DEMO_SCREEN` picks what the window opens on, for
-    /// screenshots: list, conversation, approvals or settings.
+    /// screenshots: list, conversation, approvals or settings; or, with nothing paired,
+    /// unpaired (the first window) or pairing (Settings, ready to pair).
     static func initial(environment: [String: String] = ProcessInfo.processInfo.environment) -> Navigator {
         let nav = Navigator()
         guard environment["KIP_DEMO"] == "1" else { return nav }
@@ -40,7 +42,7 @@ final class Navigator {
             nav.show(.conversation("conv_demo_weather"))
         case "approvals":
             nav.show(.approvals)
-        case "settings":
+        case "settings", "pairing":
             nav.showingSettings = true
         default:
             break

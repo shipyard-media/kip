@@ -197,17 +197,17 @@ struct TypingIndicator: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(activity.map { String(localized: "Your agent is using \($0)") } ?? String(localized: "Your agent is writing"))
+        .accessibilityLabel(activity.map { ToolLabel.describe($0) } ?? String(localized: "Your agent is writing"))
     }
 }
 
-/// "Using web.fetch", under the agent's side of the conversation.
+/// "Reading a web page", under the agent's side of the conversation. Never the tool's own name.
 struct ActivityCaption: View {
     let tool: String
 
     var body: some View {
         Label {
-            Text("Using \(Text(tool).monospaced())")
+            Text(ToolLabel.describe(tool))
         } icon: {
             Image(systemName: "gearshape.2")
         }
