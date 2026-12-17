@@ -1,0 +1,140 @@
+#if os(macOS)
+import KipKit
+import SwiftUI
+
+/// The first time Kip connects to the Mac that runs your agent: pick the coding agents you
+/// want. Grok Build is ticked, so one click on Add gets you going. Only the ones you pick are
+/// downloaded and kept up to date; Settings has the same list for later.
+struct CodingAgentPicker: View {
+    @Environment(ChatStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State var list: CodingAgentList
+    @State private var picked: Set<String>
+    @State private var started = false
+    @State private var problem: String?
+
+    /// Set once you've added agents or chosen Not Now, so the list doesn't come back.
+    static let shownKey = "codingAgentPickerShown"
+
+    init(list: CodingAgentList) {
+        _list = State(initialValue: list)
+        _picked = State(initialValue: Set(list.agents.filter(\.startsPicked).map(\.id)))
+    }
+
+    /// Whether to show it: never shown before, and your Mac let this device list the agents
+    /// (so this is the Mac itself).
+    static var shouldShow: Bool { !UserDefaults.standard.bool(forKey: shownKey) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Choose Your Coding Agents")
+                    .font(.title2.bold())
+                Text("These do the coding when you ask Kip to change a project. Pick the ones you want; you can change this later in Settings.")
+                    .foregroundStyle(.secondary)
+            }
+            List {
+                ForEach(list.sorted.filter { $0.kind == .builtIn || $0.checked }) { agent in
+                    row(agent)
+                }
+            }
+            .listStyle(.inset)
+            .frame(minHeight: 220)
+            if let problem {
+                Text(problem).foregroundStyle(.red)
+            } else if started {
+                Text(list.isAdding
+                     ? "Downloading. You can close this; Kip keeps going in the background."
+                     : "Done. Each agent needs signing in on this Mac before its first task.")
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                if !started {
+                    Button("Not Now") { finish() }
+                }
+                Spacer()
+                if started {
+                    Button("Done") { finish() }
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Add") { add() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(toAdd.isEmpty)
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 480)
+        .task(id: started && list.isAdding) {
+            guard started, list.isAdding else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                guard let fresh = try? await store.codingAgents() else { return }
+                list = fresh
+                if !fresh.isAdding { return }
+            }
+        }
+    }
+
+    private var toAdd: [CodingAgent] {
+        list.agents.filter { picked.contains($0.id) && !$0.added && $0.state != .adding }
+    }
+
+    @ViewBuilder
+    private func row(_ agent: CodingAgent) -> some View {
+        let on = Binding(
+            get: { picked.contains(agent.id) },
+            set: { if $0 { picked.insert(agent.id) } else { picked.remove(agent.id) } }
+        )
+        HStack(alignment: .firstTextBaseline) {
+            Toggle(isOn: on) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(agent.name)
+                    if !agent.summary.isEmpty {
+                        Text(agent.summary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .toggleStyle(.checkbox)
+            .disabled(started || agent.added)
+            Spacer()
+            switch agent.state {
+            case .adding:
+                ProgressView().controlSize(.small)
+            case .added:
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .accessibilityLabel("Added")
+            case .failed:
+                Text("Couldn't add").font(.caption).foregroundStyle(.red)
+            case .notAdded:
+                EmptyView()
+            }
+        }
+    }
+
+    private func add() {
+        started = true
+        problem = nil
+        let ids = toAdd.map(\.id)
+        Task {
+            for id in ids {
+                do {
+                    try await store.addCodingAgent(id)
+                } catch {
+                    problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                }
+            }
+            if let fresh = try? await store.codingAgents() { list = fresh }
+        }
+    }
+
+    private func finish() {
+        UserDefaults.standard.set(true, forKey: Self.shownKey)
+        dismiss()
+    }
+}
+#endif

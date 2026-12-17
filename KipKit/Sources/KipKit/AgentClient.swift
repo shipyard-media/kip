@@ -58,12 +58,27 @@ public protocol AgentService: Sendable {
     /// A new one-time code for pairing another device. Only the Mac itself may ask.
     func newPairingCode() async throws -> PairingOffer
     func removeDevice(_ id: String) async throws
+    /// The coding agents your Mac can run, and which are on it.
+    func codingAgents() async throws -> CodingAgentList
+    /// Downloads one of them. Only the Mac itself may ask; it carries on in the background.
+    func addCodingAgent(_ id: String) async throws
+    /// Adds an agent from a recipe nobody has checked, once the person has agreed to that.
+    func addUncheckedCodingAgent(recipe: String) async throws
+    /// Downloads its newest release.
+    func updateCodingAgent(_ id: String) async throws
+    /// Removes it from your Mac. Its sign-in stays.
+    func removeCodingAgent(_ id: String) async throws
 }
 
 public extension AgentService {
     func devices() async throws -> [PairedDevice] { throw AgentError.notAllowed }
     func newPairingCode() async throws -> PairingOffer { throw AgentError.notAllowed }
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
+    func codingAgents() async throws -> CodingAgentList { throw AgentError.notAllowed }
+    func addCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
+    func addUncheckedCodingAgent(recipe: String) async throws { throw AgentError.notAllowed }
+    func updateCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
+    func removeCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
 }
 
 /// A device paired with your Mac: `{id, name, admin, created, current}`.
@@ -239,6 +254,33 @@ public struct AgentClient: AgentService {
             throw AgentError.unreachable(error.localizedDescription)
         }
         try Self.check(response, body: nil)
+    }
+
+    // MARK: Coding agents
+
+    public func codingAgents() async throws -> CodingAgentList {
+        try await get("v1/coding-agents")
+    }
+
+    public func addCodingAgent(_ id: String) async throws {
+        let safe = try Self.segment(id)
+        try await sendIgnoringReply("POST", "v1/coding-agents", body: ["id": safe])
+    }
+
+    public func addUncheckedCodingAgent(recipe: String) async throws {
+        struct Body: Encodable { var recipe: String; var unchecked = true }
+        struct Anything: Decodable {}
+        let _: Anything = try await send("POST", "v1/coding-agents", body: Body(recipe: recipe))
+    }
+
+    public func updateCodingAgent(_ id: String) async throws {
+        let safe = try Self.segment(id)
+        try await sendIgnoringReply("POST", "v1/coding-agents/\(safe)/update")
+    }
+
+    public func removeCodingAgent(_ id: String) async throws {
+        let safe = try Self.segment(id)
+        try await sendIgnoringReply("DELETE", "v1/coding-agents/\(safe)")
     }
 
     /// Trades a one-time code from your Mac's QR code for this device's own token, and returns

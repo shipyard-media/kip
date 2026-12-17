@@ -137,6 +137,33 @@ public final class ChatStore {
         try await service.removeDevice(id)
     }
 
+    // MARK: Coding agents (adding and removing: your Mac only)
+
+    public func codingAgents() async throws -> CodingAgentList {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.codingAgents()
+    }
+
+    public func addCodingAgent(_ id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.addCodingAgent(id)
+    }
+
+    public func addUncheckedCodingAgent(recipe: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.addUncheckedCodingAgent(recipe: recipe)
+    }
+
+    public func updateCodingAgent(_ id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.updateCodingAgent(id)
+    }
+
+    public func removeCodingAgent(_ id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.removeCodingAgent(id)
+    }
+
     /// Forgets the token and stops listening.
     public func disconnect() {
         stop()

@@ -18,6 +18,10 @@ struct SettingsView: View {
     @State private var problem: String?
     /// On the Mac itself, the devices paired with it.
     @State private var devices: [PairedDevice]?
+    #if os(macOS)
+    /// On the Mac itself, the coding agents it can use.
+    @State private var agents: CodingAgentList?
+    #endif
 
     var body: some View {
         Form {
@@ -30,6 +34,10 @@ struct SettingsView: View {
                 } header: {
                     Text("Your Mac")
                 }
+
+                #if os(macOS)
+                CodingAgentsSection(list: $agents)
+                #endif
 
                 PairedDevicesSection(devices: $devices)
 
@@ -104,7 +112,12 @@ struct SettingsView: View {
             }
         }
         #endif
-        .task(id: store.isConnected) { devices = await PairedDevicesSection.load(from: store) }
+        .task(id: store.isConnected) {
+            devices = await PairedDevicesSection.load(from: store)
+            #if os(macOS)
+            agents = await CodingAgentsSection.load(from: store)
+            #endif
+        }
         .onAppear(perform: takePairing)
         .onChange(of: navigator.pairing) { takePairing() }
     }

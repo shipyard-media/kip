@@ -41,6 +41,8 @@ open "kip://pair?url=https%3A%2F%2Fstudio.tail1234.ts.net&token=<that token>"
 
 Opening a link only fills in Settings; Kip never pairs with a new address without your tap.
 
+**Coding agents.** The first time Kip on the Mac connects, it shows the coding agents your Mac can use, with Grok Build ticked. Only the ones you pick are downloaded and kept up to date. Settings has the same list for adding, updating or removing one later, and OpenCode is there too. Under **Advanced**, **Add an Agent from a Recipe…** adds one Kip doesn't list, after you agree that nobody has checked it. Signing in to an agent still happens outside Kip for now.
+
 planloopd can also listen on the Mac's Tailscale or home network address directly (`PLANLOOP_LISTEN=100.64.0.7:7878`), but that is plain HTTP to an IP address, which App Transport Security blocks by default on iOS 17 and macOS 14. Use the https address above.
 
 ## Building

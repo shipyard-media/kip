@@ -6,6 +6,8 @@ struct RootView: View {
     @Environment(Navigator.self) private var navigator
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
+    /// The first-launch list of coding agents, once your Mac has said this is the Mac itself.
+    @State private var agentPicker: CodingAgentList?
     #endif
 
     var body: some View {
@@ -23,6 +25,20 @@ struct RootView: View {
             navigator.pairing = link
             showSettings()
         }
+        #if os(macOS)
+        .task(id: store.isConnected) {
+            guard store.isConnected, CodingAgentPicker.shouldShow, agentPicker == nil else { return }
+            // Only the Mac that runs your agent may list them for adding; anywhere else this
+            // fails and nothing shows.
+            if let list = try? await store.codingAgents(), !list.agents.isEmpty {
+                agentPicker = list
+            }
+        }
+        .sheet(item: $agentPicker) { list in
+            CodingAgentPicker(list: list)
+                .environment(store)
+        }
+        #endif
         #if os(iOS)
         .sheet(isPresented: $navigator.showingSettings) {
             NavigationStack {
