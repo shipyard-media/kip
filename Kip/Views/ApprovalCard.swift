@@ -1,0 +1,161 @@
+import KipKit
+import SwiftUI
+
+/// Something the agent wants your OK for, or a question it asked you.
+struct ApprovalCard: View {
+    @Environment(ChatStore.self) private var store
+    @Environment(Navigator.self) private var navigator
+    let approval: Approval
+    /// In the Approvals list, a link back to the conversation it came from.
+    var showsConversation = false
+
+    @State private var answer = ""
+    @State private var working = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Label(kindTitle, systemImage: kindSymbol)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let created = approval.created {
+                    Text(created, format: .relative(presentation: .named))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Text(approval.title)
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let tool = approval.tool {
+                Text(tool)
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            if let detail = approval.detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.callout.monospaced())
+                    .lineLimit(8)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    #if os(macOS)
+                    .textSelection(.enabled)
+                    #endif
+            }
+
+            if approval.kind == .question {
+                HStack(spacing: 8) {
+                    TextField("Answer", text: $answer, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(1...4)
+                        .onSubmit(sendAnswer)
+                    Button("Send", action: sendAnswer)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || working)
+                }
+                Button("Decline to Answer", role: .destructive) { decide(approve: false) }
+                    .buttonStyle(.borderless)
+                    .font(.callout)
+                    .disabled(working)
+            } else {
+                HStack(spacing: 10) {
+                    Button(role: .destructive) { decide(approve: false) } label: {
+                        Text("Don't Allow").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    Button { decide(approve: true) } label: {
+                        Text("Allow").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .controlSize(.large)
+                .disabled(working)
+            }
+
+            if showsConversation, let conv = approval.conv {
+                Button {
+                    navigator.show(.conversation(conv))
+                } label: {
+                    Label("Open \u{201C}\(store.title(of: conv))\u{201D}", systemImage: "bubble.left.and.bubble.right")
+                        .lineLimit(1)
+                }
+                .buttonStyle(.borderless)
+                .font(.callout)
+            }
+        }
+        .padding(14)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.separator.opacity(0.6))
+        }
+    }
+
+    private var kindTitle: LocalizedStringKey {
+        switch approval.kind {
+        case .tool: return "Wants to Use a Tool"
+        case .question: return "Asks You"
+        case .sandbox: return "Sandbox Request"
+        }
+    }
+
+    private var kindSymbol: String {
+        switch approval.kind {
+        case .tool: return "hand.raised"
+        case .question: return "questionmark.bubble"
+        case .sandbox: return "shippingbox"
+        }
+    }
+
+    private func decide(approve: Bool) {
+        working = true
+        Task {
+            if approve {
+                await store.approve(approval)
+            } else {
+                await store.deny(approval)
+            }
+            working = false
+        }
+    }
+
+    private func sendAnswer() {
+        let text = answer
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        working = true
+        Task {
+            await store.answer(approval, with: text)
+            working = false
+        }
+    }
+}
+
+/// Everything waiting for your OK, across conversations and exeat's sandboxes.
+struct ApprovalsView: View {
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 12) {
+                ForEach(store.pendingApprovals) { approval in
+                    ApprovalCard(approval: approval, showsConversation: true)
+                }
+            }
+            .padding()
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
+        }
+        .overlay {
+            if store.pendingApprovals.isEmpty {
+                ContentUnavailableView("No Approvals", systemImage: "checkmark.shield",
+                                       description: Text("When your agent needs your OK, it shows up here."))
+            }
+        }
+        .navigationTitle("Approvals")
+        .refreshable { await store.refresh() }
+    }
+}

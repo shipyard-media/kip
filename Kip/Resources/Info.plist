@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Added to the generated Info.plist (GENERATE_INFOPLIST_FILE). -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- planloopd's listener is plain HTTP on a home network or a tailnet (Tailscale encrypts
+		     the link itself). Local addresses are allowed; so are MagicDNS names under ts.net.
+		     Everything else on the internet still needs HTTPS. -->
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>ts.net</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.toddw.Kip.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>kip</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

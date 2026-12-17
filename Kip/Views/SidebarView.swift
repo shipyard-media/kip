@@ -1,0 +1,124 @@
+import KipKit
+import SwiftUI
+
+struct SidebarView: View {
+    @Environment(ChatStore.self) private var store
+    @Environment(Navigator.self) private var navigator
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #endif
+    @State private var search = ""
+
+    var body: some View {
+        @Bindable var navigator = navigator
+        List(selection: $navigator.selection) {
+            if !store.pendingApprovals.isEmpty, search.isEmpty {
+                Section {
+                    NavigationLink(value: SidebarItem.approvals) {
+                        Label("Approvals", systemImage: "checkmark.shield")
+                    }
+                    .badge(store.pendingApprovals.count)
+                }
+            }
+
+            Section {
+                if navigator.selection == .newMessage {
+                    NavigationLink(value: SidebarItem.newMessage) {
+                        Text("New Message")
+                            .font(.headline)
+                            .padding(.vertical, 6)
+                    }
+                }
+                ForEach(conversations) { conversation in
+                    NavigationLink(value: SidebarItem.conversation(conversation.id)) {
+                        ConversationRow(conversation: conversation)
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .listStyle(.sidebar)
+        #else
+        .listStyle(.plain)
+        #endif
+        .navigationTitle("Kip")
+        .searchable(text: $search, prompt: "Search")
+        .overlay {
+            if store.isSetUp, conversations.isEmpty {
+                if search.isEmpty {
+                    ContentUnavailableView("No Conversations", systemImage: "bubble.left.and.bubble.right",
+                                           description: Text("Messages you send your agent appear here."))
+                } else {
+                    ContentUnavailableView.search(text: search)
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            ConnectionFooter()
+        }
+        .toolbar {
+            #if os(iOS)
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Settings", systemImage: "gearshape") { navigator.showingSettings = true }
+            }
+            #endif
+            ToolbarItem(placement: .primaryAction) {
+                Button("New Message", systemImage: "square.and.pencil") { navigator.newMessage() }
+                    .disabled(!store.isSetUp)
+            }
+        }
+        .refreshable { await store.refresh() }
+    }
+
+    private var conversations: [ConversationSummary] {
+        let trimmed = search.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return store.conversations }
+        return store.conversations.filter { conversation in
+            if conversation.title?.localizedStandardContains(trimmed) == true { return true }
+            return store.messages[conversation.id]?.contains { $0.text.localizedStandardContains(trimmed) } ?? false
+        }
+    }
+}
+
+/// Mail-style status line under the list: whether the agent can be reached.
+private struct ConnectionFooter: View {
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        if let text {
+            HStack(spacing: 6) {
+                if store.connection == .connecting {
+                    ProgressView().controlSize(.mini)
+                } else if case .offline = store.connection {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.yellow)
+                        .accessibilityHidden(true)
+                }
+                Text(text)
+                    .lineLimit(2)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .padding(.horizontal)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var text: String? {
+        switch store.connection {
+        case .notSetUp:
+            return nil
+        case .connecting:
+            return String(localized: "Connecting…")
+        case .connected:
+            if let host = store.address?.displayHost {
+                return String(localized: "Connected to \(host)")
+            }
+            return String(localized: "Connected")
+        case .offline(let why):
+            return why
+        }
+    }
+}

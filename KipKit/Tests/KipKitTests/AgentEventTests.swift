@@ -1,0 +1,63 @@
+import XCTest
+@testable import KipKit
+
+final class AgentEventTests: XCTestCase {
+    func testRunEvent() {
+        let json = #"{"type":"run","run":{"id":"run_1","conv":"conv_1","state":"running","alias":"fast","plan":"p","trace":"t","started":"2026-12-17T09:41:00.000-08:00"}}"#
+        XCTAssertEqual(AgentEvent.decode(json), .run(RunInfo(id: "run_1", conv: "conv_1", state: "running", alias: "fast")))
+    }
+
+    func testMessageDeltaAndContent() {
+        XCTAssertEqual(
+            AgentEvent.decode(#"{"type":"message","conv":"c","run":"r","role":"assistant","delta":"Hi"}"#),
+            .message(conv: "c", run: "r", delta: "Hi", content: nil)
+        )
+        XCTAssertEqual(
+            AgentEvent.decode(#"{"type":"message","conv":"c","run":"r","role":"assistant","content":"Hi there"}"#),
+            .message(conv: "c", run: "r", delta: nil, content: "Hi there")
+        )
+    }
+
+    func testToolApprovalReadsItsArguments() {
+        let json = #"{"type":"approval","conv":"c","run":"r","approval":{"id":"tc_1","kind":"tool","tool":"shell.exec","label":"Run a command","args":{"command":"ls"},"conv":"c","run":"r","created":"2026-12-17T09:41:00.123-08:00","state":"pending","timeout_secs":300}}"#
+        guard case .approval(let a)? = AgentEvent.decode(json) else { return XCTFail("not an approval") }
+        XCTAssertEqual(a.kind, .tool)
+        XCTAssertEqual(a.title, "Run a command")
+        XCTAssertEqual(a.tool, "shell.exec")
+        XCTAssertEqual(a.detail, "command: \"ls\"")
+        XCTAssertTrue(a.isPending)
+        XCTAssertNotNil(a.expires)
+    }
+
+    func testQuestionUsesTheQuestionAsItsTitle() {
+        let json = #"{"type":"approval","approval":{"id":"tc_2","kind":"question","tool":"user.ask","question":"Which calendar?","state":"pending"}}"#
+        guard case .approval(let a)? = AgentEvent.decode(json) else { return XCTFail("not an approval") }
+        XCTAssertEqual(a.kind, .question)
+        XCTAssertEqual(a.title, "Which calendar?")
+        XCTAssertNil(a.tool)
+    }
+
+    func testUnknownTypesAreIgnored() {
+        XCTAssertNil(AgentEvent.decode(#"{"type":"something_new","x":1}"#))
+        XCTAssertNil(AgentEvent.decode("not json"))
+    }
+
+    func testApprovalListIncludesExeat() throws {
+        let json = #"{"approvals":[{"id":"tc_1","kind":"tool","tool":"shell.exec","label":"Run","state":"pending"}],"exeat":[{"id":"ap_1","session_id":"s","label":"Reach github.com","detail":"GET only","created":"2026-12-17T09:41:00Z","state":"pending"}]}"#
+        let list = try JSONDecoder().decode(ApprovalList.self, from: Data(json.utf8))
+        XCTAssertEqual(list.all.map(\.id), ["tc_1", "ap_1"])
+        XCTAssertEqual(list.all.last?.kind, .sandbox)
+    }
+
+    func testHistoryAndConversationRows() throws {
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(#"{"id":"conv_1","messages":[{"seq":1,"ts":"2026-12-17T09:41:00.123-08:00","run":"run_1","role":"user","content":"Hi"},{"seq":2,"ts":"2026-12-17T09:41:02.000-08:00","run":"run_1","role":"assistant","content":"Hello"}]}"#.utf8))
+        XCTAssertEqual(history.messages.map(\.text), ["Hi", "Hello"])
+        XCTAssertEqual(history.messages.map(\.role), [.user, .assistant])
+        XCTAssertNotNil(history.messages.first?.date)
+
+        struct List: Decodable { var conversations: [ConversationSummary] }
+        let list = try JSONDecoder().decode(List.self, from: Data(#"{"conversations":[{"id":"conv_1","title":"Hi","runs":1,"last_run":"run_1","updated":"2026-12-17T09:41:02.000-08:00","active_run":"run_2"},{"id":"conv_2","runs":0}]}"#.utf8))
+        XCTAssertEqual(list.conversations.first?.activeRun, "run_2")
+        XCTAssertNil(list.conversations.last?.title)
+    }
+}

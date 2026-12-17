@@ -1,0 +1,13 @@
+// Code signing for both apps.
+//
+// Default: ad-hoc signing, so the Mac app and the iOS Simulator build run without an Apple
+// developer account (CI builds this way, with no secrets).
+//
+// To run on your iPhone or iPad, or to sign the Mac app with your team, copy
+// Signing.local.xcconfig.example to Signing.local.xcconfig (git-ignored) and edit it.
+CODE_SIGN_IDENTITY = -
+CODE_SIGN_STYLE = Manual
+DEVELOPMENT_TEAM =
+ENABLE_HARDENED_RUNTIME = NO
+
+#include? "Signing.local.xcconfig"
