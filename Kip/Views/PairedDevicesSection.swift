@@ -28,8 +28,11 @@ struct PairedDevicesSection: View {
                         Label(device.displayName, systemImage: symbol(for: device))
                         Spacer()
                         if device.current == true {
-                            Text("This Mac")
-                                .foregroundStyle(.secondary)
+                            // Not twice when the Mac is already named "This Mac".
+                            if device.displayName.localizedCaseInsensitiveCompare(String(localized: "This Mac")) != .orderedSame {
+                                Text("This Mac")
+                                    .foregroundStyle(.secondary)
+                            }
                         } else if device.canBeRemoved {
                             Button("Remove", role: .destructive) { remove(device) }
                                 .buttonStyle(.borderless)

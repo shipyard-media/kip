@@ -41,7 +41,8 @@ final class AgentEventTests: XCTestCase {
         let json = #"{"type":"approval","approval":{"id":"ap_8bed2e1eac13","session_id":"ses_12510","sandbox":"sbx_2a683f2c","label":"connect example.com","detail":"CONNECT  host=example.com","created":"2026-12-17T04:46:12.744135535+00:00","state":"pending","host":"example.com","expires":"2026-12-17T04:56:12.744139475+00:00"},"conv":"conv_1","run":"run_1"}"#
         guard case .approval(let a)? = AgentEvent.decode(json) else { return XCTFail("not an approval") }
         XCTAssertEqual(a.kind, .sandbox)
-        XCTAssertEqual(a.title, "connect example.com")
+        XCTAssertEqual(a.title, "Connecting to a website")
+        XCTAssertEqual(a.target, "example.com")
         XCTAssertEqual(a.detail, "CONNECT  host=example.com")
         XCTAssertEqual(a.conv, "conv_1")
         XCTAssertEqual(a.run, "run_1")
