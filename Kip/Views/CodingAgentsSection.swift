@@ -48,6 +48,13 @@ struct CodingAgentsSection: View {
                 RecipeSheet { refresh() }
                     .environment(store)
             }
+        } else {
+            Section {
+                Text("Coding agents are added and signed in with Kip on the Mac that runs them.")
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Coding Agents")
+            }
         }
     }
 

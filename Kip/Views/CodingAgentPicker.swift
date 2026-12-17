@@ -34,13 +34,17 @@ struct CodingAgentPicker: View {
                 Text("These do the coding when you ask Kip to change a project. Pick the ones you want; you can change this later in Settings.")
                     .foregroundStyle(.secondary)
             }
-            List {
-                ForEach(list.sorted.filter { $0.kind == .builtIn || $0.checked }) { agent in
-                    row(agent)
+            // The whole list when it fits; otherwise it scrolls, with the scroll bar showing.
+            ViewThatFits(in: .vertical) {
+                rows
+                ScrollView {
+                    rows
                 }
+                .scrollIndicators(.visible)
             }
-            .listStyle(.inset)
-            .frame(minHeight: 220)
+            .frame(maxHeight: 420)
+            .background(.background, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
             if let problem {
                 Text(problem).foregroundStyle(.red)
             } else if started {
@@ -65,7 +69,7 @@ struct CodingAgentPicker: View {
             }
         }
         .padding(24)
-        .frame(width: 480)
+        .frame(width: 500)
         .task(id: started && list.isAdding) {
             guard started, list.isAdding else { return }
             while !Task.isCancelled {
@@ -73,6 +77,23 @@ struct CodingAgentPicker: View {
                 guard let fresh = try? await store.codingAgents() else { return }
                 list = fresh
                 if !fresh.isAdding { return }
+            }
+        }
+    }
+
+    private var shown: [CodingAgent] {
+        list.sorted.filter { $0.kind == .builtIn || $0.checked }
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(shown) { agent in
+                row(agent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                if agent.id != shown.last?.id {
+                    Divider().padding(.leading, 12)
+                }
             }
         }
     }
@@ -100,6 +121,11 @@ struct CodingAgentPicker: View {
             }
             .toggleStyle(.checkbox)
             .disabled(started || agent.added)
+            // Read as one checkbox named for the agent, with its description after.
+            .accessibilityLabel(Text(agent.name))
+            .accessibilityHint(Text(agent.summary))
+            .accessibilityAddTraits(.isToggle)
+            .accessibilityIdentifier("coding-agent-\(agent.id)")
             Spacer()
             switch agent.state {
             case .adding:

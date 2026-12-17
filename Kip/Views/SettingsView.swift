@@ -24,102 +24,140 @@ struct SettingsView: View {
     #endif
 
     var body: some View {
-        Form {
-            if store.isSetUp, let current = store.address {
-                Section {
-                    LabeledContent("Address", value: current.displayHost)
-                    LabeledContent("Status") {
-                        StatusText(connection: store.connection)
-                    }
-                } header: {
-                    Text("Your Mac")
+        content
+            .navigationTitle("Settings")
+            #if os(iOS)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
                 }
-
+            }
+            #endif
+            .task(id: store.isConnected) {
+                devices = await PairedDevicesSection.load(from: store)
                 #if os(macOS)
-                CodingAgentsSection(list: $agents)
+                agents = await CodingAgentsSection.load(from: store)
                 #endif
+            }
+            .onAppear(perform: takePairing)
+            .onChange(of: navigator.pairing) { takePairing() }
+    }
 
+    @ViewBuilder
+    private var content: some View {
+        #if os(macOS)
+        if store.isSetUp, store.address != nil {
+            // Tabs, the way a Mac's Settings window looks, so no pane grows taller than the
+            // screen; each pane scrolls on its own.
+            TabView {
+                Form { yourMac; disconnect }
+                    .formStyle(.grouped)
+                    .tabItem { Label("General", systemImage: "gearshape") }
+                Form { CodingAgentsSection(list: $agents) }
+                    .formStyle(.grouped)
+                    .tabItem { Label("Coding Agents", systemImage: "hammer") }
+                Form { PairedDevicesSection(devices: $devices) }
+                    .formStyle(.grouped)
+                    .tabItem { Label("Devices", systemImage: "iphone") }
+            }
+            .frame(width: 520, height: 460)
+        } else {
+            Form { pairing }
+                .formStyle(.grouped)
+                .frame(width: 460)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        #else
+        Form {
+            if store.isSetUp, store.address != nil {
+                yourMac
                 PairedDevicesSection(devices: $devices)
-
-                Section {
-                    Button("Disconnect", role: .destructive) {
-                        store.disconnect()
-                        navigator.selection = nil
-                    }
-                } footer: {
-                    Text("Kip on this device forgets your Mac. You can pair again anytime.")
-                }
-            } else if let pending {
-                Section {
-                    LabeledContent("Mac", value: pending.displayHost)
-                    Button {
-                        pair(pending)
-                    } label: {
-                        HStack {
-                            Text("Pair")
-                            if connecting {
-                                Spacer()
-                                ProgressView().controlSize(.small)
-                            }
-                        }
-                    }
-                    .disabled(connecting)
-                    Button("Cancel", role: .cancel) {
-                        self.pending = nil
-                        problem = nil
-                    }
-                    .disabled(connecting)
-                } header: {
-                    Text("Pair with Your Mac?")
-                } footer: {
-                    if let problem {
-                        Text(problem).foregroundStyle(.red)
-                    } else {
-                        Text("Pair only with your own Mac. It will do what you ask from this device.")
-                    }
-                }
+                disconnect
             } else {
-                Section {
-                    PasteButton(payloadType: String.self) { strings in
-                        guard let text = strings.first else { return }
-                        Task { @MainActor in fill(from: text) }
-                    }
-                } header: {
-                    Text("Pair with Your Mac")
-                } footer: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        #if os(macOS)
-                        Text("Paste the pairing link for this Mac.")
-                        #else
-                        Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Point this device's camera at the code and tap the link, or copy the link on your Mac and paste it here.")
-                        #endif
-                        if let problem {
-                            Text(problem).foregroundStyle(.red)
-                        }
-                    }
-                }
+                pairing
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Settings")
-        #if os(macOS)
-        .frame(width: 460)
-        .fixedSize(horizontal: false, vertical: true)
-        #else
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }
+        #endif
+    }
+
+    @ViewBuilder
+    private var yourMac: some View {
+        if let current = store.address {
+            Section {
+                LabeledContent("Address", value: current.displayHost)
+                LabeledContent("Status") {
+                    StatusText(connection: store.connection)
+                }
+            } header: {
+                Text("Your Mac")
             }
         }
-        #endif
-        .task(id: store.isConnected) {
-            devices = await PairedDevicesSection.load(from: store)
-            #if os(macOS)
-            agents = await CodingAgentsSection.load(from: store)
-            #endif
+    }
+
+    private var disconnect: some View {
+        Section {
+            Button("Disconnect", role: .destructive) {
+                store.disconnect()
+                navigator.selection = nil
+            }
+        } footer: {
+            Text("Kip on this device forgets your Mac. You can pair again anytime.")
         }
-        .onAppear(perform: takePairing)
-        .onChange(of: navigator.pairing) { takePairing() }
+    }
+
+    @ViewBuilder
+    private var pairing: some View {
+        if let pending {
+            Section {
+                LabeledContent("Mac", value: pending.displayHost)
+                Button {
+                    pair(pending)
+                } label: {
+                    HStack {
+                        Text("Pair")
+                        if connecting {
+                            Spacer()
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(connecting)
+                Button("Cancel", role: .cancel) {
+                    self.pending = nil
+                    problem = nil
+                }
+                .disabled(connecting)
+            } header: {
+                Text("Pair with Your Mac?")
+            } footer: {
+                if let problem {
+                    Text(problem).foregroundStyle(.red)
+                } else {
+                    Text("Pair only with your own Mac. It will do what you ask from this device.")
+                }
+            }
+        } else {
+            Section {
+                PasteButton(payloadType: String.self) { strings in
+                    guard let text = strings.first else { return }
+                    Task { @MainActor in fill(from: text) }
+                }
+            } header: {
+                Text("Pair with Your Mac")
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    #if os(macOS)
+                    Text("Paste the pairing link for this Mac.")
+                    #else
+                    Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Point this device's camera at the code and tap the link, or copy the link on your Mac and paste it here.")
+                    #endif
+                    if let problem {
+                        Text(problem).foregroundStyle(.red)
+                    }
+                }
+            }
+        }
     }
 
     private func takePairing() {
