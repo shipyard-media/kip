@@ -46,7 +46,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    TextField("Address", text: $address, prompt: Text(verbatim: "100.64.0.7:7878"))
+                    TextField("Address", text: $address, prompt: Text(verbatim: "studio.tail1234.ts.net"))
                         #if os(iOS)
                         .textContentType(.URL)
                         .keyboardType(.URL)

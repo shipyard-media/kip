@@ -10,6 +10,15 @@ final class PairingLinkTests: XCTestCase {
         XCTAssertEqual(address?.displayHost, "100.64.0.7:7878")
     }
 
+    func testReadsAnHTTPSLinkFromTailscaleServe() {
+        let link = "kip://pair?url=https%3A%2F%2Fstudio.tail1234.ts.net&token=abc123"
+        let address = AgentAddress(pairingLink: link)
+        XCTAssertEqual(address?.url.absoluteString, "https://studio.tail1234.ts.net")
+        XCTAssertEqual(address?.displayHost, "https://studio.tail1234.ts.net")
+        // Settings shows displayHost and connects to url(from:) of what it shows.
+        XCTAssertEqual(address.flatMap { AgentAddress.url(from: $0.displayHost) }, address?.url)
+    }
+
     func testRefusesOtherLinks() {
         XCTAssertNil(AgentAddress(pairingLink: "https://example.com/pair?url=x&token=y"))
         XCTAssertNil(AgentAddress(pairingLink: "kip://pair?url=http%3A%2F%2F1.2.3.4"))
@@ -19,6 +28,8 @@ final class PairingLinkTests: XCTestCase {
     func testTypedAddresses() {
         XCTAssertEqual(AgentAddress.url(from: "100.64.0.7:7878")?.absoluteString, "http://100.64.0.7:7878")
         XCTAssertEqual(AgentAddress.url(from: " studio.tail1234.ts.net:7878/ ")?.absoluteString, "http://studio.tail1234.ts.net:7878")
+        XCTAssertEqual(AgentAddress.url(from: "studio.tail1234.ts.net")?.absoluteString, "https://studio.tail1234.ts.net")
+        XCTAssertEqual(AgentAddress.url(from: "https://studio.tail1234.ts.net/")?.absoluteString, "https://studio.tail1234.ts.net")
         XCTAssertNil(AgentAddress.url(from: ""))
         XCTAssertNil(AgentAddress.url(from: "file:///etc"))
     }

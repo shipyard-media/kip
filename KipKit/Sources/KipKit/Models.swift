@@ -256,6 +256,40 @@ struct ExeatApproval: Decodable {
     }
 }
 
+/// An approval on `/v1/events`. planloop sends its own approvals (`tc_` ids, with `kind`)
+/// and forwards exeat's (`ap_` ids, with `detail` and `host`) as exeat wrote them; for those,
+/// the event's own `conv` and `run` say which conversation is waiting.
+struct EventApproval: Decodable {
+    var id: String
+    var kind: String?
+    var tool: String?
+    var label: String?
+    var question: String?
+    var args: JSONValue?
+    var conv: String?
+    var run: String?
+    var created: String?
+    var state: String?
+    var timeout_secs: Int?
+    var detail: String?
+    var host: String?
+    var expires: String?
+
+    var isExeat: Bool { id.hasPrefix("ap_") }
+
+    func approval(conv eventConv: String?, run eventRun: String?) -> Approval {
+        var a: Approval
+        if isExeat {
+            a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires).approval
+        } else {
+            a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs).approval
+        }
+        if a.conv == nil { a.conv = eventConv }
+        if a.run == nil { a.run = eventRun }
+        return a
+    }
+}
+
 /// `GET /v1/approvals`: `{approvals: [planloop's], exeat?: [exeat's], exeat_error?}`.
 struct ApprovalList: Decodable {
     var approvals: [PlanloopApproval]
