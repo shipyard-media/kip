@@ -3,11 +3,17 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// Why a request to planloopd failed, worded for the person reading it.
-/// English for now; the app's String Catalog covers the views.
+/// Why a request to your Mac's agent failed, worded for the person reading it: it never
+/// names the pieces the agent is built from. English for now; the app's String Catalog covers
+/// the views.
 public enum AgentError: LocalizedError, Equatable, Sendable {
     case notConnected
+    /// The agent doesn't know this device's token (it was removed, or never paired).
     case unauthorized
+    /// Only the Mac that runs the agent may do this (managing paired devices).
+    case notAllowed
+    /// The pairing code is wrong, used already, or out of date.
+    case badCode
     case unreachable(String)
     case server(Int, String)
     case badResponse
@@ -15,15 +21,19 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .notConnected:
-            return "Kip isn't connected to your agent."
+            return "Kip isn't paired with your Mac yet."
         case .unauthorized:
-            return "Your agent didn't accept Kip's token. Pair again with planloopd --pair."
+            return "This device isn't paired with your Mac anymore. Pair it again from Kip on your Mac."
+        case .notAllowed:
+            return "Only Kip on your Mac can do that."
+        case .badCode:
+            return "That pairing code has expired or was already used. Show a new code on your Mac and try again."
         case .unreachable(let detail):
-            return "Kip can't reach your agent. " + detail
+            return "Kip can't reach your Mac. " + detail
         case .server(_, let message):
             return message
         case .badResponse:
-            return "Your agent sent something Kip doesn't understand."
+            return "Your Mac sent something Kip doesn't understand. Updating Kip on both devices may help."
         }
     }
 }
@@ -43,6 +53,68 @@ public protocol AgentService: Sendable {
     func answer(_ id: String, with text: String) async throws
     /// planloopd's live events, reconnecting as needed, until the task is cancelled.
     func events() -> AsyncStream<AgentStreamUpdate>
+    /// The devices paired with your Mac. Only the Mac itself may ask (`AgentError.notAllowed`).
+    func devices() async throws -> [PairedDevice]
+    /// A new one-time code for pairing another device. Only the Mac itself may ask.
+    func newPairingCode() async throws -> PairingOffer
+    func removeDevice(_ id: String) async throws
+}
+
+public extension AgentService {
+    func devices() async throws -> [PairedDevice] { throw AgentError.notAllowed }
+    func newPairingCode() async throws -> PairingOffer { throw AgentError.notAllowed }
+    func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
+}
+
+/// A device paired with your Mac: `{id, name, admin, created}`.
+public struct PairedDevice: Decodable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    /// The Mac that runs the agent; it can pair and remove the others.
+    public var admin: Bool
+    public var created: Date?
+
+    enum CodingKeys: String, CodingKey { case id, name, admin, created }
+
+    public init(id: String, name: String, admin: Bool = false, created: Date? = nil) {
+        self.id = id
+        self.name = name
+        self.admin = admin
+        self.created = created
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        admin = try c.decodeIfPresent(Bool.self, forKey: .admin) ?? false
+        created = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .created))
+    }
+}
+
+/// A one-time pairing code from `POST /v1/devices/pairing`: `{code, expires, url, link}`.
+/// `link` is the `kip://pair?url=…&code=…` the QR code holds; it's missing when the agent
+/// isn't listening for other devices.
+public struct PairingOffer: Decodable, Hashable, Sendable, Identifiable {
+    public var code: String
+    public var id: String { code }
+    public var expires: Date?
+    public var link: String?
+
+    enum CodingKeys: String, CodingKey { case code, expires, link }
+
+    public init(code: String, expires: Date?, link: String?) {
+        self.code = code
+        self.expires = expires
+        self.link = link
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        code = try c.decode(String.self, forKey: .code)
+        expires = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .expires))
+        link = try c.decodeIfPresent(String.self, forKey: .link)
+    }
 }
 
 /// What the event stream tells the app.
@@ -121,6 +193,41 @@ public struct AgentClient: AgentService {
         try await sendIgnoringReply("POST", "v1/approvals/\(safe)/answer", body: ["text": text])
     }
 
+    // MARK: Paired devices
+
+    public func devices() async throws -> [PairedDevice] {
+        struct List: Decodable { var devices: [PairedDevice] }
+        return try await (get("v1/devices") as List).devices
+    }
+
+    public func newPairingCode() async throws -> PairingOffer {
+        try await send("POST", "v1/devices/pairing", body: [String: String]())
+    }
+
+    public func removeDevice(_ id: String) async throws {
+        let safe = try Self.segment(id)
+        var request = makeRequest("DELETE", "v1/devices/\(safe)")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let response: URLResponse
+        do {
+            (_, response) = try await session.data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        try Self.check(response, body: nil)
+    }
+
+    /// Trades a one-time code from your Mac's QR code for this device's own token, and returns
+    /// the address to keep. Needs no token itself.
+    public static func pair(_ invite: PairingInvite, name: String, session: URLSession? = nil) async throws -> AgentAddress {
+        struct Body: Encodable { var code: String; var name: String }
+        struct Paired: Decodable { var token: String }
+        let client = AgentClient(address: AgentAddress(url: invite.url, token: ""), session: session)
+        let paired: Paired = try await client.send("POST", "v1/pair", body: Body(code: invite.code, name: name))
+        guard !paired.token.isEmpty else { throw AgentError.badResponse }
+        return AgentAddress(url: invite.url, token: paired.token)
+    }
+
     // MARK: Events
 
     public func events() -> AsyncStream<AgentStreamUpdate> {
@@ -174,7 +281,9 @@ public struct AgentClient: AgentService {
     func makeRequest(_ method: String, _ path: String, accept: String = "application/json", timeout: TimeInterval? = nil) -> URLRequest {
         var request = URLRequest(url: address.url.appending(path: path))
         request.httpMethod = method
-        request.setValue("Bearer \(address.token)", forHTTPHeaderField: "Authorization")
+        if !address.token.isEmpty {
+            request.setValue("Bearer \(address.token)", forHTTPHeaderField: "Authorization")
+        }
         request.setValue(accept, forHTTPHeaderField: "Accept")
         if let timeout { request.timeoutInterval = timeout }
         return request
@@ -212,18 +321,21 @@ public struct AgentClient: AgentService {
         }
     }
 
+    /// The agent's errors are `{error, code?}`; the codes Kip knows become plain words, so a
+    /// person never sees the agent's own wording for them.
     static func check(_ response: URLResponse, body: Data?) throws {
         guard let http = response as? HTTPURLResponse else { throw AgentError.badResponse }
-        switch http.statusCode {
-        case 200..<300:
-            return
-        case 401:
-            throw AgentError.unauthorized
-        default:
-            struct Problem: Decodable { var error: String }
-            let message = body.flatMap { try? JSONDecoder().decode(Problem.self, from: $0).error }
-                ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
-            throw AgentError.server(http.statusCode, message)
+        if (200..<300).contains(http.statusCode) { return }
+        struct Problem: Decodable { var error: String?; var code: String? }
+        let problem = body.flatMap { try? JSONDecoder().decode(Problem.self, from: $0) }
+        switch problem?.code {
+        case "bad_code": throw AgentError.badCode
+        case "not_admin": throw AgentError.notAllowed
+        case "unpaired": throw AgentError.unauthorized
+        default: break
         }
+        if http.statusCode == 401 { throw AgentError.unauthorized }
+        let message = problem?.error ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+        throw AgentError.server(http.statusCode, message)
     }
 }

@@ -87,6 +87,27 @@ public struct DemoAgent: AgentService {
     public func deny(_ id: String) async throws {}
     public func answer(_ id: String, with text: String) async throws {}
 
+    #if os(macOS)
+    /// On the Mac, the demo is the Mac that runs the agent, so Settings shows its devices.
+    public func devices() async throws -> [PairedDevice] {
+        [
+            PairedDevice(id: "dev_demo_mac", name: "Studio", admin: true, created: Self.ago(60 * 24 * 7)),
+            PairedDevice(id: "dev_demo_phone", name: "iPhone", created: Self.ago(60 * 24 * 6)),
+            PairedDevice(id: "dev_demo_ipad", name: "iPad", created: Self.ago(60 * 24 * 2)),
+        ]
+    }
+
+    public func newPairingCode() async throws -> PairingOffer {
+        PairingOffer(
+            code: "0123456789abcdef0123456789abcdef",
+            expires: Date().addingTimeInterval(600),
+            link: "kip://pair?url=http%3A%2F%2Fstudio.tailnet.ts.net%3A7878&code=0123456789abcdef0123456789abcdef"
+        )
+    }
+
+    public func removeDevice(_ id: String) async throws {}
+    #endif
+
     public func events() -> AsyncStream<AgentStreamUpdate> {
         AsyncStream { continuation in
             continuation.yield(.connected)

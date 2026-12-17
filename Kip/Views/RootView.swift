@@ -19,8 +19,8 @@ struct RootView: View {
         .onOpenURL { url in
             // A pairing link fills in Settings; it never connects by itself, so a link from a
             // web page can't point Kip at someone else's server.
-            guard let address = AgentAddress(pairingLink: url.absoluteString) else { return }
-            navigator.pairing = address
+            guard let link = PairingLink(url.absoluteString) else { return }
+            navigator.pairing = link
             showSettings()
         }
         #if os(iOS)
@@ -41,9 +41,13 @@ struct RootView: View {
     private var detail: some View {
         if !store.isSetUp {
             ContentUnavailableView {
-                Label("Connect to Your Agent", systemImage: "point.3.connected.trianglepath.dotted")
+                Label("Pair with Your Mac", systemImage: "laptopcomputer.and.iphone")
             } description: {
-                Text("Run `planloopd --pair` on the Mac that runs your agent, then open the link it prints or paste it in Settings.")
+                #if os(macOS)
+                Text("Open the pairing link for this Mac, or paste it in Settings.")
+                #else
+                Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Then point this device's camera at the code.")
+                #endif
             } actions: {
                 Button("Open Settings") { showSettings() }
                     .buttonStyle(.borderedProminent)

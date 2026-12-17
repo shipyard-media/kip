@@ -31,8 +31,8 @@ struct ApprovalCard: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if let tool = approval.tool {
-                Text(tool)
-                    .font(.footnote.monospaced())
+                Text(ToolLabel.describe(tool))
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
             }
             if let detail = approval.detail, !detail.isEmpty {
@@ -97,9 +97,9 @@ struct ApprovalCard: View {
 
     private var kindTitle: LocalizedStringKey {
         switch approval.kind {
-        case .tool: return "Wants to use a tool"
+        case .tool: return "Wants your OK"
         case .question: return "Asks you"
-        case .sandbox: return "Sandbox request"
+        case .sandbox: return "Wants access"
         }
     }
 
@@ -107,7 +107,7 @@ struct ApprovalCard: View {
         switch approval.kind {
         case .tool: return "hand.raised"
         case .question: return "questionmark.bubble"
-        case .sandbox: return "shippingbox"
+        case .sandbox: return "lock.open"
         }
     }
 
@@ -134,7 +134,7 @@ struct ApprovalCard: View {
     }
 }
 
-/// Everything waiting for your OK, across conversations and exeat's sandboxes.
+/// Everything waiting for your OK, across conversations.
 struct ApprovalsView: View {
     @Environment(ChatStore.self) private var store
 
