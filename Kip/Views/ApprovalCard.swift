@@ -26,15 +26,19 @@ struct ApprovalCard: View {
                 }
             }
 
-            Text(approval.title)
-                .font(.headline)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if let tool = approval.tool {
-                Text(ToolLabel.describe(tool))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: approval.title)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let target = approval.target, !target.isEmpty {
+                    Text(verbatim: target)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
             }
+            .accessibilityElement(children: .combine)
             if let detail = approval.detail, !detail.isEmpty {
                 Text(detail)
                     .font(.callout.monospaced())

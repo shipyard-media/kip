@@ -73,12 +73,15 @@ public struct PairedDevice: Decodable, Identifiable, Hashable, Sendable {
     /// The Mac that runs the agent; it can pair and remove the others.
     public var admin: Bool
     public var created: Date?
-    /// The device asking: Kip offers to remove every device but this one.
-    public var current: Bool
+    /// Whether this is the device asking: the Mac you're using. nil from an agent too old to say.
+    public var current: Bool?
 
     enum CodingKeys: String, CodingKey { case id, name, admin, created, current }
 
-    public init(id: String, name: String, admin: Bool = false, created: Date? = nil, current: Bool = false) {
+    /// The token everything shared before each device got its own.
+    static let fromBeforeDevicesID = "dev_legacy"
+
+    public init(id: String, name: String, admin: Bool = false, created: Date? = nil, current: Bool? = nil) {
         self.id = id
         self.name = name
         self.admin = admin
@@ -92,7 +95,24 @@ public struct PairedDevice: Decodable, Identifiable, Hashable, Sendable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         admin = try c.decodeIfPresent(Bool.self, forKey: .admin) ?? false
         created = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .created))
-        current = try c.decodeIfPresent(Bool.self, forKey: .current) ?? false
+        current = try c.decodeIfPresent(Bool.self, forKey: .current)
+    }
+
+    /// A device paired with a link before each device had its own token.
+    public var isFromBeforeDevices: Bool { id == Self.fromBeforeDevicesID }
+
+    /// The name to show. The shared token from before is "Paired earlier", whatever the agent
+    /// calls it.
+    public var displayName: String {
+        if isFromBeforeDevices { return String(localized: "Paired earlier") }
+        return name.isEmpty ? String(localized: "Unnamed Device") : name
+    }
+
+    /// Every device but the one you're using can be removed. An agent that doesn't say which
+    /// one that is gets the old rule: only devices that can't pair others.
+    public var canBeRemoved: Bool {
+        if let current { return !current }
+        return !admin
     }
 }
 

@@ -38,7 +38,7 @@ struct ConversationRow: View {
             Text("Working…")
                 .foregroundStyle(.tint)
         } else if let last = store.messages[conversation.id]?.last {
-            Text(last.text)
+            Text(verbatim: PlainText.preview(last.text))
                 .foregroundStyle(.secondary)
         }
     }

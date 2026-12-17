@@ -51,7 +51,7 @@ if [ -d "$ios_app" ]; then
   [ -n "$iphone" ] || iphone=$(device "iPhone")
   ipad=$(device "iPad Pro")
   [ -n "$ipad" ] || ipad=$(device "iPad")
-  [ -n "$iphone" ] && shoot_ios iphone "$iphone" list conversation approvals settings pairing
+  [ -n "$iphone" ] && shoot_ios iphone "$iphone" list conversation approvals settings pairing unpaired
   [ -n "$ipad" ] && shoot_ios ipad "$ipad" conversation approvals
 else
   echo "no iOS Simulator build at $ios_app" >&2

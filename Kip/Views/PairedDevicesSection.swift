@@ -25,15 +25,16 @@ struct PairedDevicesSection: View {
             Section {
                 ForEach(devices) { device in
                     HStack {
-                        Label(device.name, systemImage: device.current ? "desktopcomputer" : "iphone")
+                        Label(device.displayName, systemImage: symbol(for: device))
                         Spacer()
-                        if device.current {
+                        if device.current == true {
                             Text("This Mac")
                                 .foregroundStyle(.secondary)
-                        } else {
+                        } else if device.canBeRemoved {
                             Button("Remove", role: .destructive) { remove(device) }
                                 .buttonStyle(.borderless)
                                 .disabled(working)
+                                .accessibilityLabel("Remove \(device.displayName)")
                         }
                     }
                 }
@@ -65,8 +66,14 @@ struct PairedDevicesSection: View {
         guard store.isConnected else { return nil }
         guard let list = try? await store.pairedDevices() else { return nil }
         return list.sorted { a, b in
-            a.current != b.current ? a.current : (a.created ?? .distantPast) < (b.created ?? .distantPast)
+            let (aHere, bHere) = (a.current == true, b.current == true)
+            return aHere != bHere ? aHere : (a.created ?? .distantPast) < (b.created ?? .distantPast)
         }
+    }
+
+    private func symbol(for device: PairedDevice) -> String {
+        if device.isFromBeforeDevices { return "ipad.and.iphone" }
+        return device.current == true || device.admin ? "desktopcomputer" : "iphone"
     }
 
     private func showCode() {
@@ -111,12 +118,14 @@ private struct PairingCodeSheet: View {
             Text("Pair iPhone or iPad")
                 .font(.title2.weight(.semibold))
             if let link = offer.link, let image = QRCode.image(for: link) {
+                // Not decorative: VoiceOver reads it as an image, with what to do with it.
                 Image(image, scale: 1, label: Text("QR code for pairing an iPhone or iPad"))
                     .interpolation(.none)
                     .resizable()
                     .frame(width: 220, height: 220)
                     .padding(12)
                     .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityHint("Scan it with the Camera on your iPhone or iPad.")
                 Text("Open the Camera on your iPhone or iPad, point it at this code, and tap the link that appears. Then tap Pair in Kip.")
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)

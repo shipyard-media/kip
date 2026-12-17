@@ -5,6 +5,10 @@ import Foundation
 public struct DemoAgent: AgentService {
     public static let address = AgentAddress(url: URL(string: "http://studio.tailnet.ts.net:7878")!, token: "demo")
 
+    /// `KIP_DEMO_SCREEN` values that start with nothing paired: `pairing` opens Settings on
+    /// "Pair with Your Mac", and `unpaired` shows the window a new device opens on.
+    public static let unpairedScreens: Set<String> = ["pairing", "unpaired"]
+
     public init() {}
 
     private static func ago(_ minutes: Double) -> Date {
@@ -73,12 +77,12 @@ public struct DemoAgent: AgentService {
 
     public func approvals() async throws -> [Approval] {
         [
-            Approval(id: "tc_demo_brew", kind: .tool, title: "Upgrade 14 Homebrew packages", tool: "shell.exec",
+            Approval(id: "tc_demo_brew", kind: .tool, title: "Running a command", target: "brew upgrade", tool: "shell.exec",
                      detail: "command: \"brew upgrade\"", conv: Self.brew, run: "run_demo_0",
                      created: Self.ago(38), timeoutSecs: 60 * 60),
             Approval(id: "tc_demo_dentist", kind: .question, title: "Which calendar should the dentist go on?",
                      conv: Self.dentist, run: "run_demo_0", created: Self.ago(60 * 5)),
-            Approval(id: "ap_demo_sandbox", kind: .sandbox, title: "Let the research sandbox reach api.github.com",
+            Approval(id: "ap_demo_sandbox", kind: .sandbox, title: "Connecting to a website", target: "api.github.com",
                      detail: "GET requests only, for the next hour", created: Self.ago(12)),
         ]
     }
@@ -92,8 +96,8 @@ public struct DemoAgent: AgentService {
     public func devices() async throws -> [PairedDevice] {
         [
             PairedDevice(id: "dev_demo_mac", name: "Studio", admin: true, created: Self.ago(60 * 24 * 7), current: true),
-            PairedDevice(id: "dev_demo_phone", name: "iPhone", created: Self.ago(60 * 24 * 6)),
-            PairedDevice(id: "dev_demo_ipad", name: "iPad", created: Self.ago(60 * 24 * 2)),
+            PairedDevice(id: "dev_demo_phone", name: "iPhone", created: Self.ago(60 * 24 * 6), current: false),
+            PairedDevice(id: "dev_demo_ipad", name: "iPad", created: Self.ago(60 * 24 * 2), current: false),
         ]
     }
 

@@ -160,8 +160,11 @@ public struct Approval: Identifiable, Hashable, Sendable {
 
     public var id: String
     public var kind: Kind
-    /// What it is about: the tool's own label, the question, or exeat's label.
+    /// What it's about, in plain words: "Reading a file", the question, or "Connecting to a
+    /// website". Never a tool's own name.
     public var title: String
+    /// What the agent wants to do it to, when there's one thing: "README.md", "api.github.com".
+    public var target: String?
     /// The tool name (`shell.exec`), when there is one.
     public var tool: String?
     /// The arguments or exeat's detail, ready to show.
@@ -172,10 +175,11 @@ public struct Approval: Identifiable, Hashable, Sendable {
     public var state: String
     public var timeoutSecs: Int?
 
-    public init(id: String, kind: Kind, title: String, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil) {
+    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
+        self.target = target
         self.tool = tool
         self.detail = detail
         self.conv = conv
@@ -213,10 +217,13 @@ struct PlanloopApproval: Decodable {
         let isQuestion = kind == "question"
         var detail = args.map(\.summary)
         if detail == "" || detail == "null" { detail = nil }
+        let plain = ToolLabel.approval(tool: tool, label: label)
+        let title = isQuestion ? (question ?? label ?? plain.title) : plain.title
         return Approval(
             id: id,
             kind: isQuestion ? .question : .tool,
-            title: isQuestion ? (question ?? label ?? id) : Self.plainTitle(label: label, tool: tool) ?? id,
+            title: title,
+            target: isQuestion ? nil : plain.target,
             tool: isQuestion ? nil : tool,
             detail: isQuestion ? nil : detail,
             conv: conv,
@@ -225,22 +232,6 @@ struct PlanloopApproval: Decodable {
             state: state ?? "pending",
             timeoutSecs: timeout_secs
         )
-    }
-}
-
-extension PlanloopApproval {
-    /// The agent labels a tool call `exeat.read: README.md`. Kip shows what it's about
-    /// ("README.md") and words the tool itself (`ToolLabel`), so a tool's own name never shows.
-    static func plainTitle(label: String?, tool: String?) -> String? {
-        guard let tool, !tool.isEmpty else { return label }
-        guard var text = label?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
-            return ToolLabel.describe(tool)
-        }
-        for prefix in ["\(tool): ", "\(tool):", "\(tool) "] where text.hasPrefix(prefix) {
-            text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-            break
-        }
-        return text.isEmpty || text == tool ? ToolLabel.describe(tool) : text
     }
 }
 
@@ -260,10 +251,12 @@ struct ExeatApproval: Decodable {
         if let created, let end = Timestamp.date(expires) {
             timeout = max(0, Int(end.timeIntervalSince(created)))
         }
+        let plain = ToolLabel.approval(tool: nil, label: label ?? host.map { "connect \($0)" })
         return Approval(
             id: id,
             kind: .sandbox,
-            title: label ?? host ?? id,
+            title: plain.title,
+            target: plain.target,
             detail: detail,
             created: created,
             state: state ?? "pending",

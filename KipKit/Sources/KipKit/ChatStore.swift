@@ -56,13 +56,13 @@ public final class ChatStore {
     }
 
     /// The app's store: the paired agent from the Keychain, or the demo agent when the
-    /// environment has `KIP_DEMO=1` (screenshots, previews). `KIP_DEMO_SCREEN=pairing` is the
-    /// demo before pairing: no agent at all.
+    /// environment has `KIP_DEMO=1` (screenshots, previews). The demo screens `pairing` and
+    /// `unpaired` start with nothing paired, the way a new iPhone does.
     public static func live(environment: [String: String] = ProcessInfo.processInfo.environment) -> ChatStore {
-        if environment["KIP_DEMO"] == "1", environment["KIP_DEMO_SCREEN"] == "pairing" {
-            return ChatStore()
-        }
         if environment["KIP_DEMO"] == "1" {
+            if DemoAgent.unpairedScreens.contains(environment["KIP_DEMO_SCREEN"] ?? "") {
+                return ChatStore()
+            }
             return ChatStore(service: DemoAgent(), address: DemoAgent.address)
         }
         return ChatStore(saved: .shared)

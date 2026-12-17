@@ -99,7 +99,7 @@ final class PairingLinkTests: XCTestCase {
         XCTAssertEqual(list.map(\.name), ["Studio", "iPhone"])
         XCTAssertEqual(list.map(\.admin), [true, false])
         XCTAssertNotNil(list[0].created)
-        XCTAssertEqual(list.map(\.current), [true, false])
+        XCTAssertEqual(list.map(\.current), [true, nil])
 
         let offer = #"{"code":"abcd1234","expires":"2026-12-17T21:10:00Z","url":"http://100.64.0.7:7878","link":"kip://pair?url=http%3A%2F%2F100.64.0.7%3A7878&code=abcd1234"}"#
         let decoded = try JSONDecoder().decode(PairingOffer.self, from: Data(offer.utf8))
@@ -109,6 +109,22 @@ final class PairingLinkTests: XCTestCase {
 
         let noListener = try JSONDecoder().decode(PairingOffer.self, from: Data(#"{"code":"abcd1234","expires":"2026-12-17T21:10:00Z","url":null,"link":null}"#.utf8))
         XCTAssertNil(noListener.link)
+    }
+
+    func testEveryDeviceButThisOneCanBeRemoved() throws {
+        let devices = #"{"devices":[{"id":"dev_legacy","name":"Paired with a link from planloopd --pair (before devices)","admin":true,"created":"","current":false},{"id":"dev_1","name":"Studio","admin":true,"created":"2026-12-17T13:00:00.000-08:00","current":true},{"id":"dev_2","name":"iPhone","admin":false,"current":false}]}"#
+        struct List: Decodable { var devices: [PairedDevice] }
+        let list = try JSONDecoder().decode(List.self, from: Data(devices.utf8)).devices
+        XCTAssertEqual(list.map(\.displayName), ["Paired earlier", "Studio", "iPhone"])
+        XCTAssertEqual(list.map(\.canBeRemoved), [true, false, true])
+        XCTAssertTrue(list[0].isFromBeforeDevices)
+        for device in list {
+            XCTAssertFalse(device.displayName.lowercased().contains("planloop"), device.displayName)
+        }
+
+        // An agent that doesn't say which device is asking: only devices that can't pair others.
+        XCTAssertFalse(PairedDevice(id: "dev_1", name: "Studio", admin: true).canBeRemoved)
+        XCTAssertTrue(PairedDevice(id: "dev_2", name: "iPhone").canBeRemoved)
     }
 
     func testRequestsCarryTheToken() {

@@ -48,4 +48,57 @@ public enum ToolLabel {
             return String(localized: "Using a tool")
         }
     }
+
+    /// What an approval card says, in plain words: a phrase for what the agent wants to do and,
+    /// when there is one, what it's about. The agent labels its asks `tool: target`
+    /// ("exeat.read: README.md"), which becomes "Reading a file" and "README.md". The sandbox's
+    /// own labels ("connect api.github.com", "git push") become plain words the same way.
+    public static func approval(tool: String?, label: String?) -> (title: String, target: String?) {
+        let label = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let tool, !tool.isEmpty {
+            var target: String?
+            if let label, !label.isEmpty, label != tool {
+                if label.hasPrefix(tool + ":") {
+                    target = String(label.dropFirst(tool.count + 1))
+                        .trimmingCharacters(in: .whitespaces)
+                } else if !looksLikeToolName(label) {
+                    // Already in plain words.
+                    return (label, nil)
+                }
+            }
+            // A tool with no title or path gets its whole arguments as the target; the card
+            // shows those under it already.
+            if let t = target, t.isEmpty || t.hasPrefix("{") || t.hasPrefix("[") {
+                target = nil
+            }
+            return (describe(tool), target)
+        }
+        guard let label, !label.isEmpty else {
+            return (String(localized: "Using a tool"), nil)
+        }
+        let lower = label.lowercased()
+        if lower.hasPrefix("connect ") {
+            let host = String(label.dropFirst("connect ".count)).trimmingCharacters(in: .whitespaces)
+            return (String(localized: "Connecting to a website"), host.isEmpty ? nil : host)
+        }
+        if lower == "git push" || lower.hasPrefix("git push ") {
+            return (String(localized: "Sending changes to a code repository"), nil)
+        }
+        if let colon = label.firstIndex(of: ":"), looksLikeToolName(String(label[..<colon])) {
+            let name = String(label[..<colon])
+            let rest = String(label[label.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            return (describe(name), rest.isEmpty || rest.hasPrefix("{") ? nil : rest)
+        }
+        if looksLikeToolName(label) {
+            return (describe(label), nil)
+        }
+        return (label, nil)
+    }
+
+    /// `exeat.read`, `musterbook__memory_search`: one word with a dot or `__` in it.
+    static func looksLikeToolName(_ text: String) -> Bool {
+        guard !text.isEmpty, !text.contains(" ") else { return false }
+        guard text.contains(".") || text.contains("__") else { return false }
+        return text.allSatisfy { $0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "-" }
+    }
 }

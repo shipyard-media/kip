@@ -40,18 +40,7 @@ struct RootView: View {
     @ViewBuilder
     private var detail: some View {
         if !store.isSetUp {
-            ContentUnavailableView {
-                Label("Pair with Your Mac", systemImage: "laptopcomputer.and.iphone")
-            } description: {
-                #if os(macOS)
-                Text("Open the pairing link for this Mac, or paste it in Settings.")
-                #else
-                Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Then point this device's camera at the code.")
-                #endif
-            } actions: {
-                Button("Open Settings") { showSettings() }
-                    .buttonStyle(.borderedProminent)
-            }
+            PairPrompt { showSettings() }
         } else {
             switch navigator.selection {
             case .approvals:
@@ -80,5 +69,26 @@ struct RootView: View {
         #else
         navigator.showingSettings = true
         #endif
+    }
+}
+
+/// What Kip shows before it's paired with your Mac: in the detail column, and on iPhone, where
+/// the list comes first, in place of the empty list.
+struct PairPrompt: View {
+    let openSettings: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Pair with Your Mac", systemImage: "laptopcomputer.and.iphone")
+        } description: {
+            #if os(macOS)
+            Text("Open the pairing link for this Mac, or paste it in Settings.")
+            #else
+            Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Then point this device's camera at the code.")
+            #endif
+        } actions: {
+            Button("Open Settings", action: openSettings)
+                .buttonStyle(.borderedProminent)
+        }
     }
 }
