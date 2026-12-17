@@ -5,6 +5,10 @@ import Foundation
 public struct DemoAgent: AgentService {
     public static let address = AgentAddress(url: URL(string: "http://studio.tailnet.ts.net:7878")!, token: "demo")
 
+    /// `KIP_DEMO_SCREEN` values that start with nothing paired: `pairing` opens Settings on
+    /// "Pair with Your Mac", and `unpaired` shows the window a new device opens on.
+    public static let unpairedScreens: Set<String> = ["pairing", "unpaired"]
+
     public init() {}
 
     private static func ago(_ minutes: Double) -> Date {
@@ -73,12 +77,12 @@ public struct DemoAgent: AgentService {
 
     public func approvals() async throws -> [Approval] {
         [
-            Approval(id: "tc_demo_brew", kind: .tool, title: "Upgrade 14 Homebrew packages", tool: "shell.exec",
+            Approval(id: "tc_demo_brew", kind: .tool, title: "Running a command", target: "brew upgrade", tool: "shell.exec",
                      detail: "command: \"brew upgrade\"", conv: Self.brew, run: "run_demo_0",
                      created: Self.ago(38), timeoutSecs: 60 * 60),
             Approval(id: "tc_demo_dentist", kind: .question, title: "Which calendar should the dentist go on?",
                      conv: Self.dentist, run: "run_demo_0", created: Self.ago(60 * 5)),
-            Approval(id: "ap_demo_sandbox", kind: .sandbox, title: "Let the research sandbox reach api.github.com",
+            Approval(id: "ap_demo_sandbox", kind: .sandbox, title: "Connecting to a website", target: "api.github.com",
                      detail: "GET requests only, for the next hour", created: Self.ago(12)),
         ]
     }
@@ -86,6 +90,27 @@ public struct DemoAgent: AgentService {
     public func approve(_ id: String) async throws {}
     public func deny(_ id: String) async throws {}
     public func answer(_ id: String, with text: String) async throws {}
+
+    #if os(macOS)
+    /// On the Mac, the demo is the Mac that runs the agent, so Settings shows its devices.
+    public func devices() async throws -> [PairedDevice] {
+        [
+            PairedDevice(id: "dev_demo_mac", name: "Studio", admin: true, created: Self.ago(60 * 24 * 7), current: true),
+            PairedDevice(id: "dev_demo_phone", name: "iPhone", created: Self.ago(60 * 24 * 6), current: false),
+            PairedDevice(id: "dev_demo_ipad", name: "iPad", created: Self.ago(60 * 24 * 2), current: false),
+        ]
+    }
+
+    public func newPairingCode() async throws -> PairingOffer {
+        PairingOffer(
+            code: "0123456789abcdef0123456789abcdef",
+            expires: Date().addingTimeInterval(600),
+            link: "kip://pair?url=http%3A%2F%2Fstudio.tailnet.ts.net%3A7878&code=0123456789abcdef0123456789abcdef"
+        )
+    }
+
+    public func removeDevice(_ id: String) async throws {}
+    #endif
 
     public func events() -> AsyncStream<AgentStreamUpdate> {
         AsyncStream { continuation in

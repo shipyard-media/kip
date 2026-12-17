@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// Everything Kip shows, kept in step with planloopd: the conversations, the messages of the
+/// Everything Kip shows, kept in step with the agent on your Mac: the conversations, the messages of the
 /// ones you've opened, what the agent is doing, and what's waiting for you.
 @Observable
 @MainActor
@@ -56,9 +56,13 @@ public final class ChatStore {
     }
 
     /// The app's store: the paired agent from the Keychain, or the demo agent when the
-    /// environment has `KIP_DEMO=1` (screenshots, previews).
+    /// environment has `KIP_DEMO=1` (screenshots, previews). The demo screens `pairing` and
+    /// `unpaired` start with nothing paired, the way a new iPhone does.
     public static func live(environment: [String: String] = ProcessInfo.processInfo.environment) -> ChatStore {
         if environment["KIP_DEMO"] == "1" {
+            if DemoAgent.unpairedScreens.contains(environment["KIP_DEMO_SCREEN"] ?? "") {
+                return ChatStore()
+            }
             return ChatStore(service: DemoAgent(), address: DemoAgent.address)
         }
         return ChatStore(saved: .shared)
@@ -105,6 +109,32 @@ public final class ChatStore {
         opened = []
         approvals = []
         start()
+    }
+
+    /// Pairs this device using a one-time code from your Mac's QR code, then connects. The
+    /// code becomes this device's own token, which your Mac can remove on its own later.
+    public func pair(with invite: PairingInvite, deviceName: String) async throws {
+        let address = try await AgentClient.pair(invite, name: deviceName)
+        try await connect(to: address)
+    }
+
+    // MARK: Paired devices (your Mac only)
+
+    /// The devices paired with your Mac. Throws `AgentError.notAllowed` anywhere but the Mac
+    /// that runs the agent, which is how Settings knows whether to offer pairing.
+    public func pairedDevices() async throws -> [PairedDevice] {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.devices()
+    }
+
+    public func newPairingCode() async throws -> PairingOffer {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.newPairingCode()
+    }
+
+    public func removeDevice(_ id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.removeDevice(id)
     }
 
     /// Forgets the token and stops listening.

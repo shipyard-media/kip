@@ -26,15 +26,19 @@ struct ApprovalCard: View {
                 }
             }
 
-            Text(approval.title)
-                .font(.headline)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if let tool = approval.tool {
-                Text(tool)
-                    .font(.footnote.monospaced())
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: approval.title)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let target = approval.target, !target.isEmpty {
+                    Text(verbatim: target)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
             }
+            .accessibilityElement(children: .combine)
             if let detail = approval.detail, !detail.isEmpty {
                 Text(detail)
                     .font(.callout.monospaced())
@@ -97,9 +101,9 @@ struct ApprovalCard: View {
 
     private var kindTitle: LocalizedStringKey {
         switch approval.kind {
-        case .tool: return "Wants to use a tool"
+        case .tool: return "Wants your OK"
         case .question: return "Asks you"
-        case .sandbox: return "Sandbox request"
+        case .sandbox: return "Wants access"
         }
     }
 
@@ -107,7 +111,7 @@ struct ApprovalCard: View {
         switch approval.kind {
         case .tool: return "hand.raised"
         case .question: return "questionmark.bubble"
-        case .sandbox: return "shippingbox"
+        case .sandbox: return "lock.open"
         }
     }
 
@@ -134,7 +138,7 @@ struct ApprovalCard: View {
     }
 }
 
-/// Everything waiting for your OK, across conversations and exeat's sandboxes.
+/// Everything waiting for your OK, across conversations.
 struct ApprovalsView: View {
     @Environment(ChatStore.self) private var store
 

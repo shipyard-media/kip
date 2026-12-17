@@ -1,14 +1,17 @@
 # Kip
 
-Kip is the native Mac, iPhone and iPad app for messaging your Shipyard agent ([planloop](https://github.com/shipyard-media/planloop)), which runs on your own Mac.
+Kip is the native Mac, iPhone and iPad app for messaging your own agent, which runs on your Mac. Under the hood that's Shipyard's [planloop](https://github.com/shipyard-media/planloop); people using Kip never need to know.
 
 It's a plain SwiftUI app meant to feel like it came with the system: system fonts and colors, SF Symbols, a sidebar on the Mac and iPad and a stack on iPhone, light and dark, Dynamic Type and VoiceOver.
 
 What it does today:
 
 - **Conversations:** the list of your conversations with the agent, and each one's messages, with the agent's reply streaming in as it writes.
-- **What the agent is doing:** a typing indicator, and the tool it's using.
-- **Approvals:** when the agent wants your OK for a tool, asks you a question, or exeat asks for a sandbox, it shows up in the conversation and under Approvals in the sidebar.
+- **What the agent is doing:** a typing indicator, and what it's doing in plain words ("Reading a file", "Running a command").
+- **Approvals:** when the agent wants your OK, asks you a question, or wants access to something, it shows up in the conversation and under Approvals in the sidebar.
+- **Pairing:** Kip on the Mac shows a QR code; an iPhone or iPad pairs by pointing its Camera at it. Each device gets its own token, and the Mac can remove any of them.
+
+Kip never names the pieces the agent is built from (planloop, exeat, musterbook) in what it shows: tool names become plain words (`ToolLabel`), and the agent's error codes become plain sentences (`AgentError`).
 - **Stop:** stops a run in progress.
 
 ## Connecting to your agent
@@ -25,7 +28,18 @@ Kip talks to `planloopd` over your tailnet, through `tailscale serve`, so the co
    planloopd --pair                             # prints a kip://pair?… link
    ```
 
-Then start `planloopd` with the same settings, open the link on your iPhone or Mac (or paste it in Kip's Settings), and tap **Connect**. Kip keeps the token in the Keychain and sends it on every request. Opening a link only fills in Settings; Kip never connects to a new address without your tap.
+Then start `planloopd` with the same settings.
+
+**Pairing the Mac itself.** For now, until Kip for Mac runs the agent itself, give the Mac its own device, one that can pair the others:
+
+```sh
+planloopd devices add --name "$(scutil --get ComputerName)" --admin   # prints {"device":…,"token":"…"}
+open "kip://pair?url=https%3A%2F%2Fstudio.tail1234.ts.net&token=<that token>"
+```
+
+**Pairing an iPhone or iPad.** In Kip on the Mac, open Settings and choose **Pair iPhone or iPad…**. Point the iPhone's Camera at the QR code, tap the link, and tap **Pair** in Kip. The code works once, for ten minutes; the iPhone trades it for its own token, which Kip keeps in the Keychain. The Mac lists every paired device and can remove one without touching the others. `planloopd --pair` prints the same kind of one-time link.
+
+Opening a link only fills in Settings; Kip never pairs with a new address without your tap.
 
 planloopd can also listen on the Mac's Tailscale or home network address directly (`PLANLOOP_LISTEN=100.64.0.7:7878`), but that is plain HTTP to an IP address, which App Transport Security blocks by default on iOS 17 and macOS 14. Use the https address above.
 
@@ -48,7 +62,7 @@ swift test --package-path KipKit
 
 ### Demo mode
 
-`KIP_DEMO=1` swaps the agent for a pretend one with a few conversations, so you can see the app without a running agent. `KIP_DEMO_SCREEN` (`list`, `conversation`, `approvals`, `settings`) picks where it opens. `scripts/screenshots.sh` uses it to take the screenshots CI keeps.
+`KIP_DEMO=1` swaps the agent for a pretend one with a few conversations, so you can see the app without a running agent. `KIP_DEMO_SCREEN` (`list`, `conversation`, `approvals`, `settings`) picks where it opens; `unpaired` and `pairing` start with nothing paired, on the first window and on Settings. `scripts/screenshots.sh` uses it to take the screenshots CI keeps.
 
 ## Layout
 

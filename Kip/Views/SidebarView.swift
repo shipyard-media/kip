@@ -6,6 +6,8 @@ struct SidebarView: View {
     @Environment(Navigator.self) private var navigator
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
+    #else
+    @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
     @State private var search = ""
 
@@ -56,6 +58,13 @@ struct SidebarView: View {
         .navigationTitle("Kip")
         .searchable(text: $search, prompt: "Search")
         .overlay {
+            #if os(iOS)
+            // On iPhone the list is all you see, so it asks you to pair. Where the detail column
+            // shows too, the prompt is there instead.
+            if !store.isSetUp, sizeClass == .compact {
+                PairPrompt { navigator.showingSettings = true }
+            }
+            #endif
             if store.isSetUp, conversations.isEmpty {
                 if search.isEmpty {
                     ContentUnavailableView("No Conversations", systemImage: "bubble.left.and.bubble.right",
