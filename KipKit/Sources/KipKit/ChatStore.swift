@@ -28,6 +28,9 @@ public final class ChatStore {
     public private(set) var runErrors: [String: String] = [:]
     /// Pending approvals and questions, oldest first.
     public private(set) var approvals: [Approval] = []
+    /// Approvals and questions that ran out of time before you answered. Each stays in its
+    /// conversation, with Try Again, until you try again or send something else there.
+    public private(set) var timedOut: [Approval] = []
     /// A failed action to show once (approving after it expired, for instance).
     public var alert: String?
 
@@ -108,6 +111,7 @@ public final class ChatStore {
         messages = [:]
         opened = []
         approvals = []
+        timedOut = []
         start()
     }
 
@@ -148,6 +152,7 @@ public final class ChatStore {
         conversations = []
         messages = [:]
         approvals = []
+        timedOut = []
         activeRuns = [:]
         activity = [:]
         opened = []
@@ -231,6 +236,7 @@ public final class ChatStore {
         let local = ChatMessage(id: "local-\(UUID().uuidString)", role: .user, text: text, date: Date(), status: .sending)
         messages[target, default: []].append(local)
         runErrors[target] = nil
+        timedOut.removeAll { $0.conv == target }
         bump(target, title: text)
         do {
             let run = try await service.send(text, to: target)
@@ -275,6 +281,18 @@ public final class ChatStore {
 
     public func approvals(in conv: String) -> [Approval] {
         pendingApprovals.filter { $0.conv == conv }
+    }
+
+    /// What ran out of time in a conversation before you answered.
+    public func timedOut(in conv: String) -> [Approval] {
+        timedOut.filter { $0.conv == conv }
+    }
+
+    /// Asks the agent to try a step that timed out again, which asks for your OK again.
+    public func tryAgain(_ approval: Approval) async {
+        timedOut.removeAll { $0.id == approval.id }
+        guard let conv = approval.conv else { return }
+        await send(String(localized: "Try that again."), in: conv)
     }
 
     public func approve(_ approval: Approval) async {
@@ -344,9 +362,16 @@ public final class ChatStore {
             guard let conv else { return }
             activity[conv] = state == "finished" ? nil : tool
         case .approval(let approval):
+            let waiting = approvals.first { $0.id == approval.id }
             approvals.removeAll { $0.id == approval.id }
             if approval.isPending {
                 approvals.append(approval)
+            } else if approval.isExpired, var ended = waiting,
+                      !timedOut.contains(where: { $0.id == approval.id }) {
+                // The end event may carry only the id and state; keep what the card said.
+                ended.state = approval.state
+                if ended.conv == nil { ended.conv = approval.conv }
+                if ended.conv != nil { timedOut.append(ended) }
             }
         case .notify(let conv, let run, let text):
             guard let conv else { return }

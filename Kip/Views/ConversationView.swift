@@ -147,6 +147,10 @@ struct ConversationView: View {
             ApprovalCard(approval: approval)
                 .padding(.vertical, 6)
         }
+        ForEach(store.timedOut(in: conv)) { approval in
+            TimedOutCard(approval: approval)
+                .padding(.vertical, 6)
+        }
     }
 
     /// Changes whenever something new should scroll into view.
@@ -158,6 +162,7 @@ struct ConversationView: View {
             messages.last?.text.count ?? 0,
             store.isThinking(in: conv) ? 1 : 0,
             store.approvals(in: conv).count,
+            store.timedOut(in: conv).count,
         ]
     }
 

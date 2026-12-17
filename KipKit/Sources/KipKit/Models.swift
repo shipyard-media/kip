@@ -191,6 +191,9 @@ public struct Approval: Identifiable, Hashable, Sendable {
 
     public var isPending: Bool { state == "pending" }
 
+    /// Nobody answered in time, so it was not allowed.
+    public var isExpired: Bool { state == "expired" }
+
     /// When planloop gives up waiting (it refuses then).
     public var expires: Date? {
         guard let created, let timeoutSecs else { return nil }
