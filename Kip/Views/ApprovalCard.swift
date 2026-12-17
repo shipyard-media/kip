@@ -200,7 +200,14 @@ struct TimedOutCard: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
-            .disabled(working)
+            .disabled(working || !store.canTryAgain(approval))
+
+            if !store.canTryAgain(approval) {
+                Text("Finishing the last step\u{2026}")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+            }
         }
         .padding(14)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))

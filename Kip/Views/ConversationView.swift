@@ -149,6 +149,8 @@ struct ConversationView: View {
         }
         ForEach(store.timedOut(in: conv)) { approval in
             TimedOutCard(approval: approval)
+                // Its own identity, so SwiftUI doesn't reuse the waiting card it replaces.
+                .id("timed-out-\(approval.id)")
                 .padding(.vertical, 6)
         }
     }

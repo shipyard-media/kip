@@ -288,10 +288,18 @@ public final class ChatStore {
         timedOut.filter { $0.conv == conv }
     }
 
+    /// Whether Try Again can go now. The step that timed out may still be finishing in the
+    /// same run, and the agent takes no new message until that run ends.
+    public func canTryAgain(_ approval: Approval) -> Bool {
+        guard let conv = approval.conv else { return false }
+        return !isWorking(in: conv)
+    }
+
     /// Asks the agent to try a step that timed out again, which asks for your OK again.
+    /// Does nothing while the run is still going; the card stays until it can go.
     public func tryAgain(_ approval: Approval) async {
+        guard let conv = approval.conv, canTryAgain(approval) else { return }
         timedOut.removeAll { $0.id == approval.id }
-        guard let conv = approval.conv else { return }
         await send(String(localized: "Try that again."), in: conv)
     }
 
