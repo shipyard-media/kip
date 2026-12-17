@@ -132,7 +132,14 @@ public final class ChatStore {
             async let waiting = service.approvals()
             let (convs, pending) = try await (list, waiting)
             conversations = convs.sorted { ($0.updated ?? .distantPast) > ($1.updated ?? .distantPast) }
-            approvals = pending.filter(\.isPending).sorted { ($0.created ?? .distantPast) < ($1.created ?? .distantPast) }
+            // exeat's records don't say which conversation is waiting; keep what the event said.
+            let known = Dictionary(approvals.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            approvals = pending.filter(\.isPending).map { a in
+                var a = a
+                if a.conv == nil { a.conv = known[a.id]?.conv }
+                if a.run == nil { a.run = known[a.id]?.run }
+                return a
+            }.sorted { ($0.created ?? .distantPast) < ($1.created ?? .distantPast) }
             for conv in convs {
                 if let run = conv.activeRun { activeRuns[conv.id] = run } else { activeRuns[conv.id] = nil }
             }

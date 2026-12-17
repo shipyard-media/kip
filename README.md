@@ -13,16 +13,21 @@ What it does today:
 
 ## Connecting to your agent
 
-Kip talks to `planloopd` over your home network or your tailnet. On the Mac that runs the agent:
+Kip talks to `planloopd` over your tailnet, through `tailscale serve`, so the connection is HTTPS with a real certificate and works away from home. On the Mac that runs the agent:
 
-```sh
-export PLANLOOP_LISTEN=100.64.0.7:7878   # this Mac's Tailscale (or home network) address
-planloopd --pair                          # prints a kip://pair?… link
-```
+1. In the Tailscale admin console, on the DNS page, turn on MagicDNS and HTTPS Certificates.
+2. Put Tailscale in front of planloopd, and keep planloopd on this Mac only:
 
-Then start `planloopd` with the same `PLANLOOP_LISTEN`, open the link on your iPhone or Mac (or paste it in Kip's Settings), and tap **Connect**. Kip keeps the token in the Keychain. Opening a link only fills in Settings; Kip never connects to a new address without your tap.
+   ```sh
+   tailscale serve --bg 7878                    # https://<machine>.<tailnet>.ts.net -> 127.0.0.1:7878
+   export PLANLOOP_LISTEN=127.0.0.1:7878
+   export PLANLOOP_PUBLIC_URL=https://studio.tail1234.ts.net   # what `tailscale serve status` shows
+   planloopd --pair                             # prints a kip://pair?… link
+   ```
 
-Tailscale is the better choice: it encrypts the connection and works away from home. On a home network the token is the only guard, and the traffic is plain HTTP.
+Then start `planloopd` with the same settings, open the link on your iPhone or Mac (or paste it in Kip's Settings), and tap **Connect**. Kip keeps the token in the Keychain and sends it on every request. Opening a link only fills in Settings; Kip never connects to a new address without your tap.
+
+planloopd can also listen on the Mac's Tailscale or home network address directly (`PLANLOOP_LISTEN=100.64.0.7:7878`), but that is plain HTTP to an IP address, which App Transport Security blocks by default on iOS 17 and macOS 14. Use the https address above.
 
 ## Building
 
