@@ -1,3 +1,72 @@
 # Kip
 
-Kip is the native Mac, iPhone and iPad app for messaging your Shipyard agent (planloop), running on your own Mac.
+Kip is the native Mac, iPhone and iPad app for messaging your Shipyard agent ([planloop](https://github.com/shipyard-media/planloop)), which runs on your own Mac.
+
+It's a plain SwiftUI app meant to feel like it came with the system: system fonts and colors, SF Symbols, a sidebar on the Mac and iPad and a stack on iPhone, light and dark, Dynamic Type and VoiceOver.
+
+What it does today:
+
+- **Conversations:** the list of your conversations with the agent, and each one's messages, with the agent's reply streaming in as it writes.
+- **What the agent is doing:** a typing indicator, and the tool it's using.
+- **Approvals:** when the agent wants your OK for a tool, asks you a question, or exeat asks for a sandbox, it shows up in the conversation and under Approvals in the sidebar.
+- **Stop:** stops a run in progress.
+
+## Connecting to your agent
+
+Kip talks to `planloopd` over your home network or your tailnet. On the Mac that runs the agent:
+
+```sh
+export PLANLOOP_LISTEN=100.64.0.7:7878   # this Mac's Tailscale (or home network) address
+planloopd --pair                          # prints a kip://pair?… link
+```
+
+Then start `planloopd` with the same `PLANLOOP_LISTEN`, open the link on your iPhone or Mac (or paste it in Kip's Settings), and tap **Connect**. Kip keeps the token in the Keychain. Opening a link only fills in Settings; Kip never connects to a new address without your tap.
+
+Tailscale is the better choice: it encrypts the connection and works away from home. On a home network the token is the only guard, and the traffic is plain HTTP.
+
+## Building
+
+You need Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+
+```sh
+xcodegen generate        # makes Kip.xcodeproj from project.yml
+open Kip.xcodeproj       # the Kip scheme runs on My Mac, an iPhone or an iPad
+```
+
+The project signs ad hoc by default, so the Mac app and the Simulator run with no developer account. To run on your own iPhone or iPad, copy `Config/Signing.local.xcconfig.example` to `Config/Signing.local.xcconfig` (git-ignored) and set your team.
+
+KipKit, the model and networking, builds and tests on its own:
+
+```sh
+swift test --package-path KipKit
+```
+
+### Demo mode
+
+`KIP_DEMO=1` swaps the agent for a pretend one with a few conversations, so you can see the app without a running agent. `KIP_DEMO_SCREEN` (`list`, `conversation`, `approvals`, `settings`) picks where it opens. `scripts/screenshots.sh` uses it to take the screenshots CI keeps.
+
+## Layout
+
+- `Kip/`: the app (one target for the Mac, iPhone and iPad).
+  - `App/`: the app and its navigation.
+  - `Views/`: the sidebar, conversation, message bubbles, composer, approvals and settings.
+  - `Resources/`: the asset catalog (the accent color, the incoming bubble color and the app icon), Info.plist additions, the Mac entitlements and the privacy manifest.
+- `KipKit/`: a Swift package with the planloopd client, its event stream, and `ChatStore`, the app's state.
+- `project.yml`: the XcodeGen spec.
+
+## The app icon
+
+Todd's tugboat. `art/icon/source.jpg` is the art as drawn, inside a rounded glass frame; the system masks app icons itself, so the frame is taken out and the sky painted in to the edges. The same layout as Hashmark's catalog:
+
+- iOS and iPadOS: one 1024 × 1024 `AppIcon.png`, full bleed, no transparency.
+- Mac: `icon_16x16.png` to `icon_512x512@2x.png`, the art in the macOS rounded square (824 of 1024) with a soft shadow, on a transparent canvas.
+
+To make them again from new art (Python 3 with Pillow and NumPy):
+
+```sh
+python3 art/icon/make_icon.py art/icon/source.jpg Kip/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+python3 art/icon/make_mac.py Kip/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png Kip/Resources/Assets.xcassets/AppIcon.appiconset
+python3 art/icon/preview.py Kip/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png Kip/Resources/Assets.xcassets/AppIcon.appiconset art/icon/preview.png
+```
+
+`make_icon.py` measures the frame on this picture, so new art with a different frame needs its numbers changed.

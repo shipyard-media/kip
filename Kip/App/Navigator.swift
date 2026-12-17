@@ -1,0 +1,50 @@
+import KipKit
+import SwiftUI
+
+/// What the sidebar can show.
+enum SidebarItem: Hashable {
+    case approvals
+    case conversation(String)
+    /// A message you're writing before its conversation exists.
+    case newMessage
+}
+
+/// Where you are in the app, shared by the window, its menu commands and Settings.
+@Observable
+@MainActor
+final class Navigator {
+    var selection: SidebarItem?
+    var compactColumn: NavigationSplitViewColumn = .sidebar
+    /// iPhone and iPad show Settings as a sheet; the Mac has its own Settings window.
+    var showingSettings = false
+    /// A pairing link opened from outside the app, waiting in Settings for you to tap Connect.
+    var pairing: AgentAddress?
+
+    func newMessage() {
+        selection = .newMessage
+        compactColumn = .detail
+    }
+
+    func show(_ item: SidebarItem) {
+        selection = item
+        compactColumn = .detail
+    }
+
+    /// In demo mode (`KIP_DEMO=1`), `KIP_DEMO_SCREEN` picks what the window opens on, for
+    /// screenshots: list, conversation, approvals or settings.
+    static func initial(environment: [String: String] = ProcessInfo.processInfo.environment) -> Navigator {
+        let nav = Navigator()
+        guard environment["KIP_DEMO"] == "1" else { return nav }
+        switch environment["KIP_DEMO_SCREEN"] {
+        case "conversation":
+            nav.show(.conversation("conv_demo_weather"))
+        case "approvals":
+            nav.show(.approvals)
+        case "settings":
+            nav.showingSettings = true
+        default:
+            break
+        }
+        return nav
+    }
+}

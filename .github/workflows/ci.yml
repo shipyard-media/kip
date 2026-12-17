@@ -1,0 +1,93 @@
+# Builds Kip for the Mac and the iOS Simulator, runs KipKit's tests, and takes demo-mode
+# screenshots (iPhone, iPad, Mac; light and dark), uploaded as the screenshots-<sha> artifact.
+#
+# Ad-hoc signing (Config/Signing.xcconfig without a Signing.local.xcconfig): no team, no secrets.
+# Kip.xcodeproj is generated here from project.yml, as it is on a Mac (`xcodegen generate`).
+# Nothing is retried: a failure is a failure. Screenshots don't fail the build; a missing
+# iPhone screenshot does.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, test and screenshots
+    # The same image and Xcode as Hashmark's CI.
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Xcode
+        run: xcodebuild -version
+
+      - name: Generate the project
+        run: |
+          brew install xcodegen
+          xcodegen --version
+          xcodegen generate
+
+      - name: KipKit tests
+        run: swift test --package-path KipKit
+
+      - name: Build for the Mac
+        run: |
+          xcodebuild build -project Kip.xcodeproj -scheme Kip \
+            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+            -resultBundlePath build/mac-build.xcresult
+
+      - name: Build for the iOS Simulator
+        run: |
+          xcodebuild build -project Kip.xcodeproj -scheme Kip \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData \
+            -resultBundlePath build/ios-build.xcresult
+
+      - name: Warnings as annotations
+        # xcodebuild's warnings don't show on the pull request by themselves.
+        run: |
+          for result in build/mac-build.xcresult build/ios-build.xcresult; do
+            xcrun xcresulttool get build-results --path "$result" --format json |
+              jq -r '.warnings[]? | "::warning title=\(.issueType // "Warning")::\((.sourceURL // "") | sub("^file://[^#]*/kip/kip/"; "") | sub("#.*$"; "")): \(.message)"' |
+              sort -u
+          done
+
+      - name: Screenshots
+        run: |
+          scripts/screenshots.sh
+          for name in iphone-list-light iphone-conversation-light iphone-conversation-dark iphone-approvals-light; do
+            if [ ! -s "build/shots/$name.png" ]; then echo "::error::missing screenshot $name"; exit 1; fi
+          done
+          for f in build/shots/*.png; do
+            echo "::notice title=Screenshot::$(basename "$f") $(sips -g pixelWidth -g pixelHeight "$f" | awk '/pixel/ {printf "%s ", $2}')$(( $(stat -f %z "$f") / 1024 )) KB"
+          done
+          # The Mac shots are small; print them into the log too, so they can be read without
+          # downloading the artifact.
+          for f in build/shots/mac-*.png; do
+            [ -s "$f" ] || continue
+            echo "::group::$(basename "$f") as base64"
+            base64 -i "$f"
+            echo "::endgroup::"
+          done
+
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots-${{ github.sha }}
+          path: build/shots/*.png
+          if-no-files-found: warn
+          retention-days: 30

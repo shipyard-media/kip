@@ -1,0 +1,104 @@
+import Foundation
+
+/// A pretend agent with a few conversations, for SwiftUI previews and the screenshots CI takes
+/// (`KIP_DEMO=1`). It answers every message with the same short reply.
+public struct DemoAgent: AgentService {
+    public static let address = AgentAddress(url: URL(string: "http://studio.tailnet.ts.net:7878")!, token: "demo")
+
+    public init() {}
+
+    private static func ago(_ minutes: Double) -> Date {
+        Date().addingTimeInterval(-minutes * 60)
+    }
+
+    private static let weather = "conv_demo_weather"
+    private static let trip = "conv_demo_camping"
+    private static let brew = "conv_demo_brew"
+    private static let dentist = "conv_demo_dentist"
+
+    public func health() async throws -> AgentHealth {
+        AgentHealth(name: "planloop", version: "0.1.0", apiVersion: 1, capabilities: ["history"])
+    }
+
+    public func conversations() async throws -> [ConversationSummary] {
+        [
+            ConversationSummary(id: Self.weather, title: "Will it rain on Saturday?", runs: 2, updated: Self.ago(4)),
+            ConversationSummary(id: Self.brew, title: "Update everything on the Studio", runs: 1, updated: Self.ago(38)),
+            ConversationSummary(id: Self.dentist, title: "Find a time for the dentist next week", runs: 1, updated: Self.ago(60 * 5)),
+            ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26)),
+        ]
+    }
+
+    public func createConversation() async throws -> String {
+        "conv_demo_\(UUID().uuidString.prefix(8).lowercased())"
+    }
+
+    public func history(_ conv: String) async throws -> ConversationHistory {
+        let lines: [(ChatMessage.Role, String, Double)]
+        switch conv {
+        case Self.weather:
+            lines = [
+                (.user, "Will it rain on Saturday?", 9),
+                (.assistant, "Saturday looks dry: **64° and sunny**, with a breeze picking up after 2 PM. Sunday has a 40% chance of showers in the afternoon.", 8.5),
+                (.user, "Great. Remind me Friday to book the tennis court?", 5),
+                (.assistant, "Done. I'll remind you Friday at 9 AM, with the club's booking page.", 4),
+            ]
+        case Self.brew:
+            lines = [
+                (.user, "Update everything on the Studio", 40),
+                (.assistant, "I can run `brew upgrade` for you. It touches 14 packages, so I've asked before running it.", 38),
+            ]
+        case Self.dentist:
+            lines = [
+                (.user, "Find a time for the dentist next week", 60 * 5 + 2),
+                (.assistant, "You're free Tuesday after 2 and Thursday morning. Which calendar should the appointment go on?", 60 * 5),
+            ]
+        default:
+            lines = [
+                (.user, "Pack list for the camping trip", 60 * 26 + 10),
+                (.assistant, "Here's a start: tent, sleeping bags, headlamps, a water filter, the camp stove, and layers for the cold nights.", 60 * 26),
+            ]
+        }
+        let messages = lines.enumerated().map { i, line in
+            ChatMessage(id: "\(conv)#\(i)", role: line.0, text: line.1, run: "run_demo_\(i / 2)", date: Self.ago(line.2))
+        }
+        return ConversationHistory(id: conv, messages: messages)
+    }
+
+    public func send(_ text: String, to conv: String) async throws -> String {
+        "run_demo_\(UUID().uuidString.prefix(8).lowercased())"
+    }
+
+    public func cancel(run: String) async throws {}
+
+    public func approvals() async throws -> [Approval] {
+        [
+            Approval(id: "tc_demo_brew", kind: .tool, title: "Upgrade 14 Homebrew packages", tool: "shell.exec",
+                     detail: "command: \"brew upgrade\"", conv: Self.brew, run: "run_demo_0",
+                     created: Self.ago(38), timeoutSecs: 60 * 60),
+            Approval(id: "tc_demo_dentist", kind: .question, title: "Which calendar should the dentist go on?",
+                     conv: Self.dentist, run: "run_demo_0", created: Self.ago(60 * 5)),
+            Approval(id: "ap_demo_sandbox", kind: .sandbox, title: "Let the research sandbox reach api.github.com",
+                     detail: "GET requests only, for the next hour", created: Self.ago(12)),
+        ]
+    }
+
+    public func approve(_ id: String) async throws {}
+    public func deny(_ id: String) async throws {}
+    public func answer(_ id: String, with text: String) async throws {}
+
+    public func events() -> AsyncStream<AgentStreamUpdate> {
+        AsyncStream { continuation in
+            continuation.yield(.connected)
+        }
+    }
+}
+
+extension ConversationHistory {
+    /// For the demo agent and tests.
+    public init(id: String, messages: [ChatMessage], activeRun: String? = nil) {
+        self.id = id
+        self.messages = messages
+        self.activeRun = activeRun
+    }
+}
