@@ -31,11 +31,34 @@ enum WindowSnapshot {
         guard let window = windows.first(where: \.isVisible) ?? windows.first,
               let content = window.contentView
         else { return nil }
+        if let image = windowServerImage(of: window) {
+            return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+        }
+        // Drawing the views ourselves misses what the window server composites: translucent
+        // sidebars and selections come out black. Only a fallback.
         // The frame view holds the title bar and toolbar as well as the content.
         let view = content.superview ?? content
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
         view.cacheDisplay(in: view.bounds, to: rep)
         return rep.representation(using: .png, properties: [:])
+    }
+
+    /// The window as the window server shows it, materials and all. An app may capture its own
+    /// windows this way without the screen recording permission. The function is deprecated in
+    /// favor of ScreenCaptureKit, which does need that permission, so it's looked up at run time
+    /// rather than linked (no deprecation warning, and nil if a future macOS drops it).
+    private static func windowServerImage(of window: NSWindow) -> CGImage? {
+        typealias CreateImage = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else {
+            return nil
+        }
+        let create = unsafeBitCast(symbol, to: CreateImage.self)
+        let includingWindow: UInt32 = 1 << 3   // kCGWindowListOptionIncludingWindow
+        let options: UInt32 = (1 << 0) | (1 << 3)   // boundsIgnoreFraming | bestResolution
+        guard let image = create(.null, includingWindow, UInt32(window.windowNumber), options)?
+            .takeRetainedValue(), image.width > 1, image.height > 1
+        else { return nil }
+        return image
     }
 
     private static func write(_ png: Data?) {
