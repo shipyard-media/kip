@@ -57,7 +57,7 @@ struct ApprovalCard: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || working)
                 }
-                Button("Decline to Answer", role: .destructive) { decide(approve: false) }
+                Button("Decline to answer", role: .destructive) { decide(approve: false) }
                     .buttonStyle(.borderless)
                     .font(.callout)
                     .disabled(working)
