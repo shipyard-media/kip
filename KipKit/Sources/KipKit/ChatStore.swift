@@ -24,6 +24,9 @@ public final class ChatStore {
     public private(set) var activeRuns: [String: String] = [:]
     /// What the agent is doing right now in a conversation ("Using shell.exec").
     public private(set) var activity: [String: String] = [:]
+    /// The coding agent working on your project in a conversation, by the name people know it
+    /// by ("Grok Build"), while that tool runs.
+    public private(set) var activityAgent: [String: String] = [:]
     /// The last run's error, shown under the conversation until you send again.
     public private(set) var runErrors: [String: String] = [:]
     /// Pending approvals and questions, oldest first.
@@ -332,6 +335,7 @@ public final class ChatStore {
             } else {
                 if activeRuns[run.conv] == run.id { activeRuns[run.conv] = nil }
                 activity[run.conv] = nil
+                activityAgent[run.conv] = nil
                 finish(run: run.id, in: run.conv)
                 if run.state == "error" {
                     runErrors[run.conv] = run.error ?? String(localized: "Something went wrong.")
@@ -340,9 +344,16 @@ public final class ChatStore {
             }
         case .message(let conv, let run, let delta, let content):
             receive(conv: conv, run: run, delta: delta, content: content)
-        case .tool(let conv, _, let tool, let state, _, _):
+        case .tool(let conv, _, let tool, let state, _, _, let agent):
             guard let conv else { return }
-            activity[conv] = state == "finished" ? nil : tool
+            if state == "finished" {
+                activity[conv] = nil
+                activityAgent[conv] = nil
+            } else {
+                if activity[conv] != tool { activityAgent[conv] = nil }
+                activity[conv] = tool
+                if let agent { activityAgent[conv] = agent }
+            }
         case .approval(let approval):
             approvals.removeAll { $0.id == approval.id }
             if approval.isPending {

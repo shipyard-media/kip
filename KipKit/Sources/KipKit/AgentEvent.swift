@@ -6,8 +6,9 @@ public enum AgentEvent: Sendable, Equatable {
     case run(RunInfo)
     /// Part of the agent's reply (`delta`), or the whole of it once the turn ends (`content`).
     case message(conv: String, run: String, delta: String?, content: String?)
-    /// A tool started or finished.
-    case tool(conv: String?, run: String?, tool: String, state: String, ok: Bool?, summary: String?)
+    /// A tool started or finished. `agent` names the coding agent doing the work, the way people
+    /// call it ("Grok Build"), when the tool hands a job to one.
+    case tool(conv: String?, run: String?, tool: String, state: String, ok: Bool?, summary: String?, agent: String? = nil)
     /// Something waiting for you, or an update to it (approved, denied, expired).
     case approval(Approval)
     /// The agent sent you a note mid-run.
@@ -26,6 +27,7 @@ public enum AgentEvent: Sendable, Equatable {
         var state: String?
         var ok: Bool?
         var summary: String?
+        var agent_name: String?
         var approval: EventApproval?
         var message: String?
         var missed: Int?
@@ -66,7 +68,9 @@ public enum AgentEvent: Sendable, Equatable {
             return .message(conv: conv, run: run, delta: raw.delta, content: raw.content)
         case "tool":
             guard let tool = raw.tool else { return nil }
-            return .tool(conv: raw.conv, run: raw.run?.id, tool: tool, state: raw.state ?? "", ok: raw.ok, summary: raw.summary)
+            let agent = raw.agent_name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .tool(conv: raw.conv, run: raw.run?.id, tool: tool, state: raw.state ?? "", ok: raw.ok, summary: raw.summary,
+                         agent: agent?.isEmpty == false ? agent : nil)
         case "approval":
             guard let a = raw.approval else { return nil }
             return .approval(a.approval(conv: raw.conv, run: raw.run?.id))

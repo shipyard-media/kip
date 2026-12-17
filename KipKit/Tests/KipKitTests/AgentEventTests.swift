@@ -7,6 +7,17 @@ final class AgentEventTests: XCTestCase {
         XCTAssertEqual(AgentEvent.decode(json), .run(RunInfo(id: "run_1", conv: "conv_1", state: "running", alias: "fast")))
     }
 
+    func testToolEventNamesTheCodingAgent() {
+        XCTAssertEqual(
+            AgentEvent.decode(#"{"type":"tool","conv":"c","run":"r","tc":"tc_1","tool":"exeat.run","state":"running","sandbox":"sbx_1","agent":"claude","agent_name":"Claude Code","agent_note":"Grok Build isn't signed in, so Claude Code ran this instead."}"#),
+            .tool(conv: "c", run: "r", tool: "exeat.run", state: "running", ok: nil, summary: nil, agent: "Claude Code")
+        )
+        XCTAssertEqual(
+            AgentEvent.decode(#"{"type":"tool","conv":"c","run":"r","tool":"exeat.read","state":"started"}"#),
+            .tool(conv: "c", run: "r", tool: "exeat.read", state: "started", ok: nil, summary: nil)
+        )
+    }
+
     func testMessageDeltaAndContent() {
         XCTAssertEqual(
             AgentEvent.decode(#"{"type":"message","conv":"c","run":"r","role":"assistant","delta":"Hi"}"#),

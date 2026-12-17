@@ -4,8 +4,10 @@ import Foundation
 /// (`exeat.read` becomes "Reading a file"). Kip never shows a tool's own name: people
 /// shouldn't need to know what the agent is built from.
 public enum ToolLabel {
-    /// A short phrase for a caption under the conversation: "Reading a file".
-    public static func describe(_ tool: String) -> String {
+    /// A short phrase for a caption under the conversation: "Reading a file". `agent` is the
+    /// coding agent a project job went to ("Grok Build"), named because people pick and pay for
+    /// those themselves: "Grok Build is working on your project".
+    public static func describe(_ tool: String, agent: String? = nil) -> String {
         let name = tool.lowercased()
         // The part after the last dot or "__" (MCP tools come as `server__tool`).
         let verb = name.components(separatedBy: CharacterSet(charactersIn: ".")).last?
@@ -43,6 +45,9 @@ public enum ToolLabel {
         case "exec", "shell", "bash", "command", "sh":
             return String(localized: "Running a command")
         case "run":
+            if let agent, !agent.isEmpty {
+                return String(localized: "\(agent) is working on your project")
+            }
             return String(localized: "Working on your project")
         default:
             return String(localized: "Using a tool")
