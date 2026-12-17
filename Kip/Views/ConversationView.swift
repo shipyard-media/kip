@@ -29,6 +29,7 @@ struct ConversationView: View {
                 .padding(.vertical, 8)
             }
             .defaultScrollAnchor(.bottom)
+            .modifier(SoftTopEdge())
             #if os(iOS)
             .scrollDismissesKeyboard(.interactively)
             #endif
@@ -206,5 +207,22 @@ struct ActivityCaption: View {
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 4)
+    }
+}
+
+/// On the Mac, a short conversation sits at the bottom of the window, and the scroll view's
+/// default (hard) top edge draws a line across the middle of the pane where the messages start.
+/// Messages uses the soft edge, which has no line.
+private struct SoftTopEdge: ViewModifier {
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2) && os(macOS)
+        if #available(macOS 26, *) {
+            content.scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }
