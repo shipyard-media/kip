@@ -56,8 +56,12 @@ public final class ChatStore {
     }
 
     /// The app's store: the paired agent from the Keychain, or the demo agent when the
-    /// environment has `KIP_DEMO=1` (screenshots, previews).
+    /// environment has `KIP_DEMO=1` (screenshots, previews). `KIP_DEMO_SCREEN=pairing` is the
+    /// demo before pairing: no agent at all.
     public static func live(environment: [String: String] = ProcessInfo.processInfo.environment) -> ChatStore {
+        if environment["KIP_DEMO"] == "1", environment["KIP_DEMO_SCREEN"] == "pairing" {
+            return ChatStore()
+        }
         if environment["KIP_DEMO"] == "1" {
             return ChatStore(service: DemoAgent(), address: DemoAgent.address)
         }

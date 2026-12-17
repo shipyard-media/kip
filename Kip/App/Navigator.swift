@@ -32,7 +32,8 @@ final class Navigator {
     }
 
     /// In demo mode (`KIP_DEMO=1`), `KIP_DEMO_SCREEN` picks what the window opens on, for
-    /// screenshots: list, conversation, approvals or settings.
+    /// screenshots: list, conversation, approvals, settings, or pairing (Settings before this
+    /// device is paired).
     static func initial(environment: [String: String] = ProcessInfo.processInfo.environment) -> Navigator {
         let nav = Navigator()
         guard environment["KIP_DEMO"] == "1" else { return nav }
@@ -41,7 +42,7 @@ final class Navigator {
             nav.show(.conversation("conv_demo_weather"))
         case "approvals":
             nav.show(.approvals)
-        case "settings":
+        case "settings", "pairing":
             nav.showingSettings = true
         default:
             break

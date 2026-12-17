@@ -66,21 +66,24 @@ public extension AgentService {
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
 }
 
-/// A device paired with your Mac: `{id, name, admin, created}`.
+/// A device paired with your Mac: `{id, name, admin, created, current}`.
 public struct PairedDevice: Decodable, Identifiable, Hashable, Sendable {
     public var id: String
     public var name: String
     /// The Mac that runs the agent; it can pair and remove the others.
     public var admin: Bool
     public var created: Date?
+    /// The device asking: Kip offers to remove every device but this one.
+    public var current: Bool
 
-    enum CodingKeys: String, CodingKey { case id, name, admin, created }
+    enum CodingKeys: String, CodingKey { case id, name, admin, created, current }
 
-    public init(id: String, name: String, admin: Bool = false, created: Date? = nil) {
+    public init(id: String, name: String, admin: Bool = false, created: Date? = nil, current: Bool = false) {
         self.id = id
         self.name = name
         self.admin = admin
         self.created = created
+        self.current = current
     }
 
     public init(from decoder: Decoder) throws {
@@ -89,6 +92,7 @@ public struct PairedDevice: Decodable, Identifiable, Hashable, Sendable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         admin = try c.decodeIfPresent(Bool.self, forKey: .admin) ?? false
         created = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .created))
+        current = try c.decodeIfPresent(Bool.self, forKey: .current) ?? false
     }
 }
 

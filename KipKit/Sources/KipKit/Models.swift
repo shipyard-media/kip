@@ -216,7 +216,7 @@ struct PlanloopApproval: Decodable {
         return Approval(
             id: id,
             kind: isQuestion ? .question : .tool,
-            title: (isQuestion ? question : nil) ?? label ?? tool ?? id,
+            title: isQuestion ? (question ?? label ?? id) : Self.plainTitle(label: label, tool: tool) ?? id,
             tool: isQuestion ? nil : tool,
             detail: isQuestion ? nil : detail,
             conv: conv,
@@ -225,6 +225,22 @@ struct PlanloopApproval: Decodable {
             state: state ?? "pending",
             timeoutSecs: timeout_secs
         )
+    }
+}
+
+extension PlanloopApproval {
+    /// The agent labels a tool call `exeat.read: README.md`. Kip shows what it's about
+    /// ("README.md") and words the tool itself (`ToolLabel`), so a tool's own name never shows.
+    static func plainTitle(label: String?, tool: String?) -> String? {
+        guard let tool, !tool.isEmpty else { return label }
+        guard var text = label?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+            return ToolLabel.describe(tool)
+        }
+        for prefix in ["\(tool): ", "\(tool):", "\(tool) "] where text.hasPrefix(prefix) {
+            text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            break
+        }
+        return text.isEmpty || text == tool ? ToolLabel.describe(tool) : text
     }
 }
 

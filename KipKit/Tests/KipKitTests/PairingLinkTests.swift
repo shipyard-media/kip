@@ -93,12 +93,13 @@ final class PairingLinkTests: XCTestCase {
     }
 
     func testDevicesAndCodesDecode() throws {
-        let devices = #"{"devices":[{"id":"dev_1","name":"Studio","admin":true,"created":"2026-12-17T13:00:00.000-08:00"},{"id":"dev_2","name":"iPhone","admin":false,"created":"2026-12-17T13:05:00.000-08:00"}]}"#
+        let devices = #"{"devices":[{"id":"dev_1","name":"Studio","admin":true,"created":"2026-12-17T13:00:00.000-08:00","current":true},{"id":"dev_2","name":"iPhone","admin":false,"created":"2026-12-17T13:05:00.000-08:00"}]}"#
         struct List: Decodable { var devices: [PairedDevice] }
         let list = try JSONDecoder().decode(List.self, from: Data(devices.utf8)).devices
         XCTAssertEqual(list.map(\.name), ["Studio", "iPhone"])
         XCTAssertEqual(list.map(\.admin), [true, false])
         XCTAssertNotNil(list[0].created)
+        XCTAssertEqual(list.map(\.current), [true, false])
 
         let offer = #"{"code":"abcd1234","expires":"2026-12-17T21:10:00Z","url":"http://100.64.0.7:7878","link":"kip://pair?url=http%3A%2F%2F100.64.0.7%3A7878&code=abcd1234"}"#
         let decoded = try JSONDecoder().decode(PairingOffer.self, from: Data(offer.utf8))

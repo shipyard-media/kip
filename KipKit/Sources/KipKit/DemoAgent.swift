@@ -91,7 +91,7 @@ public struct DemoAgent: AgentService {
     /// On the Mac, the demo is the Mac that runs the agent, so Settings shows its devices.
     public func devices() async throws -> [PairedDevice] {
         [
-            PairedDevice(id: "dev_demo_mac", name: "Studio", admin: true, created: Self.ago(60 * 24 * 7)),
+            PairedDevice(id: "dev_demo_mac", name: "Studio", admin: true, created: Self.ago(60 * 24 * 7), current: true),
             PairedDevice(id: "dev_demo_phone", name: "iPhone", created: Self.ago(60 * 24 * 6)),
             PairedDevice(id: "dev_demo_ipad", name: "iPad", created: Self.ago(60 * 24 * 2)),
         ]

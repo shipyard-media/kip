@@ -68,4 +68,10 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(sentTo, first)
         XCTAssertEqual(store.messages[first]?.last?.status, .sent)
     }
+
+    func testThePairingDemoStartsUnpaired() {
+        let store = ChatStore.live(environment: ["KIP_DEMO": "1", "KIP_DEMO_SCREEN": "pairing"])
+        XCTAssertFalse(store.isSetUp)
+        XCTAssertEqual(store.connection, .notSetUp)
+    }
 }

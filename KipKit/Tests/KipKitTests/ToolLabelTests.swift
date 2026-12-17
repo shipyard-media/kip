@@ -26,6 +26,14 @@ final class ToolLabelTests: XCTestCase {
         XCTAssertEqual(ToolLabel.describe("something.new"), "Using a tool")
     }
 
+    func testApprovalTitlesDropTheToolsName() {
+        XCTAssertEqual(PlanloopApproval.plainTitle(label: "exeat.read: README.md", tool: "exeat.read"), "README.md")
+        XCTAssertEqual(PlanloopApproval.plainTitle(label: "exeat.exec", tool: "exeat.exec"), "Running a command")
+        XCTAssertEqual(PlanloopApproval.plainTitle(label: nil, tool: "exeat.write"), "Editing a file")
+        XCTAssertEqual(PlanloopApproval.plainTitle(label: "Run a command", tool: "shell.exec"), "Run a command")
+        XCTAssertEqual(PlanloopApproval.plainTitle(label: "Upgrade packages", tool: nil), "Upgrade packages")
+    }
+
     func testNoLabelNamesAPiece() {
         for tool in ["exeat.read", "exeat.run", "exeat.sock", "memory.search", "planloop.anything", "musterbook__x"] {
             let words = ToolLabel.describe(tool).lowercased()

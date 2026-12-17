@@ -25,9 +25,12 @@ struct PairedDevicesSection: View {
             Section {
                 ForEach(devices) { device in
                     HStack {
-                        Label(device.name, systemImage: device.admin ? "desktopcomputer" : "iphone")
+                        Label(device.name, systemImage: device.current ? "desktopcomputer" : "iphone")
                         Spacer()
-                        if !device.admin {
+                        if device.current {
+                            Text("This Mac")
+                                .foregroundStyle(.secondary)
+                        } else {
                             Button("Remove", role: .destructive) { remove(device) }
                                 .buttonStyle(.borderless)
                                 .disabled(working)
@@ -62,7 +65,7 @@ struct PairedDevicesSection: View {
         guard store.isConnected else { return nil }
         guard let list = try? await store.pairedDevices() else { return nil }
         return list.sorted { a, b in
-            a.admin != b.admin ? a.admin : (a.created ?? .distantPast) < (b.created ?? .distantPast)
+            a.current != b.current ? a.current : (a.created ?? .distantPast) < (b.created ?? .distantPast)
         }
     }
 
@@ -108,13 +111,12 @@ private struct PairingCodeSheet: View {
             Text("Pair iPhone or iPad")
                 .font(.title2.weight(.semibold))
             if let link = offer.link, let image = QRCode.image(for: link) {
-                Image(decorative: image, scale: 1)
+                Image(image, scale: 1, label: Text("QR code for pairing an iPhone or iPad"))
                     .interpolation(.none)
                     .resizable()
                     .frame(width: 220, height: 220)
                     .padding(12)
                     .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .accessibilityLabel("Pairing code")
                 Text("Open the Camera on your iPhone or iPad, point it at this code, and tap the link that appears. Then tap Pair in Kip.")
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
