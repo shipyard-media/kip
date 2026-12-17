@@ -15,9 +15,21 @@ struct SidebarView: View {
             if !store.pendingApprovals.isEmpty, search.isEmpty {
                 Section {
                     NavigationLink(value: SidebarItem.approvals) {
+                        #if os(macOS)
                         Label("Approvals", systemImage: "checkmark.shield")
+                        #else
+                        // The count sits before the chevron, the way Settings shows one.
+                        HStack {
+                            Label("Approvals", systemImage: "checkmark.shield")
+                            Spacer()
+                            Text(store.pendingApprovals.count, format: .number)
+                                .foregroundStyle(.secondary)
+                        }
+                        #endif
                     }
+                    #if os(macOS)
                     .badge(store.pendingApprovals.count)
+                    #endif
                 }
             }
 

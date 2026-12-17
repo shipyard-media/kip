@@ -11,7 +11,12 @@ struct KipApp: App {
             RootView()
                 .environment(store)
                 .environment(navigator)
-                .task { store.start() }
+                .task {
+                    #if os(macOS)
+                    WindowSnapshot.runIfAsked()
+                    #endif
+                    store.start()
+                }
         }
         #if os(macOS)
         .defaultSize(width: 920, height: 640)

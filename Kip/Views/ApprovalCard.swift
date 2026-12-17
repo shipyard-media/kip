@@ -97,9 +97,9 @@ struct ApprovalCard: View {
 
     private var kindTitle: LocalizedStringKey {
         switch approval.kind {
-        case .tool: return "Wants to Use a Tool"
-        case .question: return "Asks You"
-        case .sandbox: return "Sandbox Request"
+        case .tool: return "Wants to use a tool"
+        case .question: return "Asks you"
+        case .sandbox: return "Sandbox request"
         }
     }
 

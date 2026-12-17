@@ -50,10 +50,23 @@ swift test --package-path KipKit
 - `Kip/`: the app (one target for the Mac, iPhone and iPad).
   - `App/`: the app and its navigation.
   - `Views/`: the sidebar, conversation, message bubbles, composer, approvals and settings.
-  - `Resources/`: the asset catalog (the accent color, the incoming bubble color, and an empty app icon), Info.plist additions, the Mac entitlements and the privacy manifest.
+  - `Resources/`: the asset catalog (the accent color, the incoming bubble color and the app icon), Info.plist additions, the Mac entitlements and the privacy manifest.
 - `KipKit/`: a Swift package with the planloopd client, its event stream, and `ChatStore`, the app's state.
 - `project.yml`: the XcodeGen spec.
 
 ## The app icon
 
-`Kip/Resources/Assets.xcassets/AppIcon.appiconset` has empty slots: a 1024 × 1024 image for iOS (with optional dark and tinted versions) and the Mac sizes from 16 to 512 at 1× and 2×.
+Todd's tugboat. `art/icon/source.jpg` is the art as drawn, inside a rounded glass frame; the system masks app icons itself, so the frame is taken out and the sky painted in to the edges. The same layout as Hashmark's catalog:
+
+- iOS and iPadOS: one 1024 × 1024 `AppIcon.png`, full bleed, no transparency.
+- Mac: `icon_16x16.png` to `icon_512x512@2x.png`, the art in the macOS rounded square (824 of 1024) with a soft shadow, on a transparent canvas.
+
+To make them again from new art (Python 3 with Pillow and NumPy):
+
+```sh
+python3 art/icon/make_icon.py art/icon/source.jpg Kip/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+python3 art/icon/make_mac.py Kip/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png Kip/Resources/Assets.xcassets/AppIcon.appiconset
+python3 art/icon/preview.py Kip/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png Kip/Resources/Assets.xcassets/AppIcon.appiconset art/icon/preview.png
+```
+
+`make_icon.py` measures the frame on this picture, so new art with a different frame needs its numbers changed.

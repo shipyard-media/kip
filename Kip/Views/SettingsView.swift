@@ -141,24 +141,28 @@ private struct StatusText: View {
         switch connection {
         case .connected:
             Label("Connected", systemImage: "circle.fill")
-                .foregroundStyle(.green)
-                .labelStyle(StatusLabelStyle())
+                .labelStyle(StatusLabelStyle(dot: .green))
         case .connecting:
             Text("Connecting…").foregroundStyle(.secondary)
         case .offline(let why):
             Text(why).foregroundStyle(.secondary)
         case .notSetUp:
-            Text("Not Set Up").foregroundStyle(.secondary)
+            Text("Not set up").foregroundStyle(.secondary)
         }
     }
 }
 
 /// A small colored dot before the text, the way Settings shows a status.
+/// Only the dot is colored; the words stay in the secondary label color, which reads in light
+/// and dark.
 private struct StatusLabelStyle: LabelStyle {
+    let dot: Color
+
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 6) {
             configuration.icon
                 .font(.system(size: 8))
+                .foregroundStyle(dot)
             configuration.title
                 .foregroundStyle(.secondary)
         }
