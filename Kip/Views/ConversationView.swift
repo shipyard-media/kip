@@ -12,30 +12,38 @@ struct ConversationView: View {
     @FocusState private var composing: Bool
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(rows) { row in
-                        rowView(row)
+        GeometryReader { geometry in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    // A short conversation sits at the bottom, as in Messages. The content fills the
+                    // pane, so the scroll view's top edge (and on the Mac, the line drawn there) stays
+                    // under the toolbar instead of crossing the pane where the messages start.
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        LazyVStack(spacing: 0) {
+                            ForEach(rows) { row in
+                                rowView(row)
+                            }
+                            if let conv {
+                                footer(for: conv)
+                            }
+                            Color.clear
+                                .frame(height: 1)
+                                .id(Self.bottom)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                     }
-                    if let conv {
-                        footer(for: conv)
-                    }
-                    Color.clear
-                        .frame(height: 1)
-                        .id(Self.bottom)
+                    .frame(minHeight: geometry.size.height)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-            }
-            .defaultScrollAnchor(.bottom)
-            .modifier(SoftTopEdge())
-            #if os(iOS)
-            .scrollDismissesKeyboard(.interactively)
-            #endif
-            .onChange(of: scrollKey) {
-                withAnimation(.easeOut(duration: 0.2)) {
-                    proxy.scrollTo(Self.bottom, anchor: .bottom)
+                .defaultScrollAnchor(.bottom)
+                #if os(iOS)
+                .scrollDismissesKeyboard(.interactively)
+                #endif
+                .onChange(of: scrollKey) {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(Self.bottom, anchor: .bottom)
+                    }
                 }
             }
         }
@@ -207,22 +215,5 @@ struct ActivityCaption: View {
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 4)
-    }
-}
-
-/// On the Mac, a short conversation sits at the bottom of the window, and the scroll view's
-/// default (hard) top edge draws a line across the middle of the pane where the messages start.
-/// Messages uses the soft edge, which has no line.
-private struct SoftTopEdge: ViewModifier {
-    func body(content: Content) -> some View {
-        #if compiler(>=6.2) && os(macOS)
-        if #available(macOS 26, *) {
-            content.scrollEdgeEffectStyle(.soft, for: .top)
-        } else {
-            content
-        }
-        #else
-        content
-        #endif
     }
 }
