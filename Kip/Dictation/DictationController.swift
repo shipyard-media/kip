@@ -153,7 +153,8 @@ final class DictationController {
         guard await DictationPermissions.speech() else { return .speechDenied }
         guard let recognizer = OnDeviceRecognizer() else { return .languageUnavailable }
         recognizer.start { [weak self] text in
-            Task { @MainActor in self?.heard(text, generation: mine) }
+            guard let self else { return }
+            Task { @MainActor in self.heard(text, generation: mine) }
         }
         sink.set(onDevice: recognizer)
         return nil

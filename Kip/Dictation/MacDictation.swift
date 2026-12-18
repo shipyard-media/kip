@@ -517,8 +517,11 @@ final class MacDictationService {
             newStream: { [weak self] language, onUpdate in await self?.newStream(language: language, onUpdate: onUpdate) }
         )
         do {
-            try server.start(hooks: hooks) { port in
-                Task { @MainActor [weak network] in network?.dictationTarget = port }
+            // Each closure keeps its own weak reference and hands the task a plain constant,
+            // so nothing it captures can change under it (Swift 6 strict concurrency).
+            try server.start(hooks: hooks) { [weak network] port in
+                guard let network else { return }
+                Task { @MainActor in network.dictationTarget = port }
             }
         } catch {
             network.dictationTarget = nil
@@ -545,9 +548,10 @@ final class MacDictationService {
         state = .downloading(0)
         preparing = Task { [weak self] in
             do {
-                let engine = try await WhisperEngine.load { fraction in
-                    Task { @MainActor [weak self] in
-                        guard let self, case .downloading = self.state else { return }
+                let engine = try await WhisperEngine.load { [weak self] fraction in
+                    guard let self else { return }
+                    Task { @MainActor in
+                        guard case .downloading = self.state else { return }
                         self.state = fraction >= 1 ? .loading : .downloading(fraction)
                     }
                 }
