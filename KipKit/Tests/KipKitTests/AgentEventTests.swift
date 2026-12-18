@@ -50,6 +50,27 @@ final class AgentEventTests: XCTestCase {
         XCTAssertTrue(a.isPending)
     }
 
+    func testAnUnlistedSiteAsksInPlainWords() {
+        let json = #"{"type":"approval","approval":{"id":"ap_8bed2e1eac14","sandbox":"sbx_2a683f2c","label":"open linkedin.com","detail":"CONNECT www.linkedin.com:443","created":"2026-12-17T04:46:12.744135535+00:00","state":"pending","host":"www.linkedin.com","site":"linkedin.com","expires":"2026-12-17T04:56:12.744139475+00:00"},"conv":"conv_1","run":"run_1"}"#
+        guard case .approval(let a)? = AgentEvent.decode(json) else { return XCTFail("not an approval") }
+        XCTAssertEqual(a.kind, .site)
+        XCTAssertEqual(a.site, "linkedin.com")
+        XCTAssertEqual(a.title, "Allow Kip to open linkedin.com?")
+        XCTAssertNil(a.target)
+        XCTAssertNil(a.detail, "the connection's own detail means nothing to people")
+        XCTAssertEqual(a.conv, "conv_1")
+        XCTAssertEqual(a.timeoutSecs, 600)
+    }
+
+    func testASiteThatIsNotAPlainNameIsAnOrdinarySandboxAsk() {
+        for odd in ["", "localhost", "linkedin.com/../x", "LinkedIn .com", "x..com", ".com"] {
+            let a = ExeatApproval(id: "ap_1", label: "connect example.com", state: "pending", host: "example.com", site: odd).approval
+            XCTAssertEqual(a.kind, .sandbox, odd)
+            XCTAssertNil(a.site, odd)
+        }
+        XCTAssertEqual(ExeatApproval.plainSite("LinkedIn.com"), "linkedin.com")
+    }
+
     func testNanosecondTimesAreRead() {
         XCTAssertEqual(Timestamp.millisecondsOnly("2026-12-17T04:46:12.744135535+00:00"), "2026-12-17T04:46:12.744+00:00")
         XCTAssertEqual(Timestamp.millisecondsOnly("2026-12-17T09:41:00.123-08:00"), "2026-12-17T09:41:00.123-08:00")

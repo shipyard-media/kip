@@ -70,13 +70,34 @@ final class ChatStoreTests: XCTestCase {
         let store = ChatStore.live(environment: ["KIP_DEMO": "1"])
         await store.refresh()
         XCTAssertEqual(store.conversations.count, 4)
-        XCTAssertEqual(store.pendingApprovals.count, 3)
+        XCTAssertEqual(store.pendingApprovals.count, 4)
         let first = store.conversations[0].id
         await store.open(first)
         XCTAssertEqual(store.messages[first]?.count, 4)
         let sentTo = await store.send("Thanks!", in: first)
         XCTAssertEqual(sentTo, first)
         XCTAssertEqual(store.messages[first]?.last?.status, .sent)
+    }
+
+    func testAlwaysAllowTellsTheMacAndTakesTheCardDown() async {
+        let agent = RecordingAgent()
+        let store = ChatStore(service: agent)
+        let site = Approval(id: "ap_1", kind: .site, title: "Allow Kip to open linkedin.com?", conv: "c", site: "linkedin.com")
+        let other = Approval(id: "ap_2", kind: .site, title: "Allow Kip to open x.com?", conv: "c", site: "x.com")
+        store.apply(.approval(site))
+        store.apply(.approval(other))
+        await store.alwaysAllow(site)
+        await store.approve(other)
+        XCTAssertTrue(store.pendingApprovals.isEmpty)
+        // Both stay in the conversation as one "Allowed" line, in the history's own words.
+        let kept = (store.messages["c"] ?? []).map(\.kind)
+        XCTAssertEqual(kept, [
+            .record(Record(outcome: .allowed, title: "Opening a website", target: "linkedin.com")),
+            .record(Record(outcome: .allowed, title: "Opening a website", target: "x.com")),
+        ])
+        try? await store.removeAllowedSite("linkedin.com")
+        let calls = await agent.calls
+        XCTAssertEqual(calls, ["approve ap_1 always", "approve ap_2", "remove linkedin.com"])
     }
 
     func testThePairingDemoStartsUnpaired() {
@@ -122,4 +143,25 @@ final class ChatStoreTests: XCTestCase {
         store.apply(.approval(asked))
         XCTAssertTrue(store.approvals(in: "c").isEmpty)
     }
+}
+
+/// Records what Kip asks of the Mac.
+private actor RecordingAgent: AgentService {
+    var calls: [String] = []
+
+    func health() async throws -> AgentHealth { throw AgentError.notConnected }
+    func conversations() async throws -> [ConversationSummary] { [] }
+    func createConversation() async throws -> String { throw AgentError.notConnected }
+    func history(_ conv: String) async throws -> ConversationHistory { throw AgentError.notConnected }
+    func send(_ text: String, to conv: String) async throws -> String { throw AgentError.notConnected }
+    func cancel(run: String) async throws {}
+    func approvals() async throws -> [Approval] { [] }
+    func approve(_ id: String) async throws { calls.append("approve \(id)") }
+    func approve(_ id: String, always: Bool) async throws {
+        calls.append(always ? "approve \(id) always" : "approve \(id)")
+    }
+    func deny(_ id: String) async throws { calls.append("deny \(id)") }
+    func answer(_ id: String, with text: String) async throws {}
+    func removeAllowedSite(_ site: String) async throws { calls.append("remove \(site)") }
+    nonisolated func events() -> AsyncStream<AgentStreamUpdate> { AsyncStream { $0.finish() } }
 }

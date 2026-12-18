@@ -146,6 +146,17 @@ public final class ChatStore {
         try await service.removeDevice(id)
     }
 
+    /// The websites you always allow, for Settings.
+    public func allowedSites() async throws -> [String] {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.allowedSites()
+    }
+
+    public func removeAllowedSite(_ site: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.removeAllowedSite(site)
+    }
+
     /// Forgets the token and stops listening.
     public func disconnect() {
         stop()
@@ -290,6 +301,12 @@ public final class ChatStore {
         await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
     }
 
+    /// "Always Allow" on a website ask: the agent can open that site from now on without
+    /// asking, until it's removed in Settings.
+    public func alwaysAllow(_ approval: Approval) async {
+        await decide(approval, keeping: .allowed) { try await $0.approve(approval.id, always: true) }
+    }
+
     /// Don't Allow, or Decline to Answer for a question.
     public func deny(_ approval: Approval) async {
         let outcome: Record.Outcome = approval.kind == .question ? .declined : .denied
@@ -420,9 +437,18 @@ public final class ChatStore {
             rows.append(ChatMessage(id: "answer-\(approval.id)", role: .user, text: answer, run: approval.run,
                                     date: now, kind: .answer, about: approval.id))
         } else if let outcome {
-            let record = approval.kind == .question
-                ? Record(outcome: outcome)
-                : Record(outcome: outcome, title: approval.title, target: approval.target)
+            let record: Record
+            switch approval.kind {
+            case .question:
+                record = Record(outcome: outcome)
+            case .site:
+                // The card's own question ("Allow Kip to open …?") reads oddly after the fact;
+                // keep it the way the agent's history words it.
+                record = Record(outcome: outcome, title: String(localized: "Opening a website"),
+                                target: approval.site)
+            default:
+                record = Record(outcome: outcome, title: approval.title, target: approval.target)
+            }
             rows.append(ChatMessage(id: "record-\(approval.id)", role: .user, text: "", run: approval.run,
                                     date: now, kind: .record(record), about: approval.id))
         }
