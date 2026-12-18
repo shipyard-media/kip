@@ -12,6 +12,8 @@ public enum AgentEvent: Sendable, Equatable {
     case approval(Approval)
     /// The agent sent you a note mid-run.
     case notify(conv: String?, run: String?, message: String)
+    /// The steps the agent is working through changed.
+    case plan(conv: String, run: String?, plan: AgentPlan)
     /// The stream dropped events; reload what is on screen.
     case lagged(Int)
 
@@ -19,6 +21,7 @@ public enum AgentEvent: Sendable, Equatable {
         var type: String
         var conv: String?
         var run: AnyRun?
+        var plan: AgentPlan?
         var role: String?
         var delta: String?
         var content: String?
@@ -75,6 +78,9 @@ public enum AgentEvent: Sendable, Equatable {
             return .notify(conv: raw.conv, run: raw.run?.id, message: m)
         case "lagged":
             return .lagged(raw.missed ?? 0)
+        case "plan":
+            guard let conv = raw.conv, let plan = raw.plan else { return nil }
+            return .plan(conv: conv, run: raw.run?.id, plan: plan)
         default:
             return nil
         }

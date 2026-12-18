@@ -115,8 +115,19 @@ public struct DemoAgent: AgentService {
     public func events() -> AsyncStream<AgentStreamUpdate> {
         AsyncStream { continuation in
             continuation.yield(.connected)
+            // The Studio update is waiting for your OK partway through its steps.
+            continuation.yield(.event(.plan(conv: Self.brew, run: "run_demo_0", plan: Self.brewSteps)))
         }
     }
+}
+
+extension DemoAgent {
+    static let brewSteps = AgentPlan(title: "Update everything on the Studio", steps: [
+        .init(id: "s2", text: "Check which apps and tools are out of date", state: .done),
+        .init(id: "s3", text: "List what an update would change", state: .done),
+        .init(id: "s4", text: "Update the 14 packages", state: .active),
+        .init(id: "s5", text: "Check everything still opens", state: .pending),
+    ], run: "run_demo_0")
 }
 
 extension ConversationHistory {
