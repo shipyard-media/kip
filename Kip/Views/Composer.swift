@@ -20,11 +20,11 @@ struct Composer: View {
                 .focused(focus)
                 .onSubmit(send)
                 .padding(.leading, 14)
-                .padding(.vertical, 8)
+                .padding(.vertical, ComposerMetrics.fieldVerticalPadding)
 
             button
-                .padding(.trailing, 4)
-                .padding(.bottom, 4)
+                .padding(.trailing, ComposerMetrics.buttonInset)
+                .padding(.bottom, ComposerMetrics.buttonInset)
         }
         .modifier(FieldBackground())
         .padding(.horizontal, 12)
@@ -37,8 +37,8 @@ struct Composer: View {
         if isWorking && !canSend {
             Button(action: onStop) {
                 Image(systemName: "stop.circle.fill")
-                    .font(.title2)
                     .symbolRenderingMode(.hierarchical)
+                    .modifier(RoundButtonSize())
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
@@ -48,9 +48,9 @@ struct Composer: View {
         } else {
             Button(action: send) {
                 Image(systemName: "arrow.up.circle.fill")
-                    .font(.title2)
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(Color.white, canSend ? Color.accentColor : Color.secondary.opacity(0.4))
+                    .modifier(RoundButtonSize())
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
@@ -63,6 +63,40 @@ struct Composer: View {
         guard canSend else { return }
         onSend()
     }
+}
+
+/// Sizes that differ by platform. On iPhone and iPad the Send and Stop buttons get a 44 pt
+/// tap area (Apple's minimum for touch), and the field grows to match so a single line stays
+/// centred, as in Messages. On the Mac, where a pointer is precise, the composer stays compact.
+private enum ComposerMetrics {
+    #if os(macOS)
+    static let fieldVerticalPadding: CGFloat = 8
+    static let buttonInset: CGFloat = 4
+    #else
+    static let fieldVerticalPadding: CGFloat = 11
+    static let buttonInset: CGFloat = 0
+    #endif
+}
+
+/// The round Send and Stop symbols. On touch screens the symbol is drawn about as large as
+/// Messages' send button, scales with Dynamic Type, and the whole 44 pt square around it
+/// takes the tap, not just the visible circle.
+private struct RoundButtonSize: ViewModifier {
+    #if os(macOS)
+    func body(content: Content) -> some View {
+        content.font(.title2)
+    }
+    #else
+    @ScaledMetric(relativeTo: .body) private var symbolSize: CGFloat = 30
+    @ScaledMetric(relativeTo: .body) private var target: CGFloat = 44
+
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: symbolSize))
+            .frame(minWidth: target, minHeight: target)
+            .contentShape(Rectangle())
+    }
+    #endif
 }
 
 /// The field's rounded shape: Liquid Glass where the OS has it, a hairline outline before that.
