@@ -103,6 +103,10 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
         case answer
         /// One line on what became of something that waited for you: "Allowed", "Not answered".
         case record(Record)
+        /// A reminder or task the agent set, as it was set; the store says what became of it.
+        case schedule(ScheduledItem)
+        /// A reminder going off (the text). `late` when your Mac was asleep at the time.
+        case reminder(late: Bool)
     }
 
     public var id: String
@@ -114,11 +118,14 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     /// Photos, videos and files sent with it.
     public var attachments: [Attachment]
     public var kind: Kind
-    /// The question or approval a question, answer or record is about.
+    /// The question or approval a question, answer or record is about; the reminder a
+    /// schedule card or reminder is.
     public var about: String?
+    /// Yours, but posted by a scheduled task (its id) rather than typed just now.
+    public var scheduled: String?
 
     public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent,
-                attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil) {
+                attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil, scheduled: String? = nil) {
         self.id = id
         self.role = role
         self.text = text
@@ -128,12 +135,25 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
         self.attachments = attachments
         self.kind = kind
         self.about = about
+        self.scheduled = scheduled
     }
 
     /// A bubble, as opposed to a one-line record.
     public var isBubble: Bool {
         if case .record = kind { return false }
         return true
+    }
+
+    /// A reminder or task the agent set, shown as its card.
+    public var isScheduleCard: Bool {
+        if case .schedule = kind { return true }
+        return false
+    }
+
+    /// A reminder going off.
+    public var isReminder: Bool {
+        if case .reminder = kind { return true }
+        return false
     }
 }
 
@@ -177,7 +197,10 @@ public struct ConversationHistory: Decodable, Sendable {
 
     /// A row of the history. Notes the agent sent mid-run, questions you answered and
     /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
-    /// approvals a `state`; approvals add the `tool` and `label` they were asked with.
+    /// approvals a `state`; approvals add the `tool` and `label` they were asked with. A
+    /// reminder or task the agent set is `kind: "schedule"` with the item as it was set, a
+    /// reminder going off is `kind: "reminder"`, and a request a scheduled task posted carries
+    /// `scheduled`.
     struct Line: Decodable {
         var seq: Int
         var ts: String?
@@ -190,6 +213,9 @@ public struct ConversationHistory: Decodable, Sendable {
         var state: String?
         var tool: String?
         var label: String?
+        var schedule: Lenient<ScheduledItem>?
+        var late: Bool?
+        var scheduled: String?
 
         /// The row as Kip shows it, or nil for a kind this Kip doesn't know.
         func message(in conv: String) -> ChatMessage? {
@@ -217,11 +243,16 @@ public struct ConversationHistory: Decodable, Sendable {
                 let sandbox = id?.hasPrefix("ap_") ?? false
                 let plain = ToolLabel.approval(tool: sandbox ? nil : tool, label: ToolLabel.isPlaceholder(label) ? nil : label)
                 kind = .record(Record(outcome: outcome, title: plain.title, target: plain.target))
+            case "schedule":
+                guard let item = schedule?.value else { return nil }
+                kind = .schedule(item)
+            case "reminder":
+                kind = .reminder(late: late ?? false)
             default:
                 return nil
             }
             return ChatMessage(id: "\(conv)#\(seq)", role: role, text: content ?? "", run: run, date: Timestamp.date(ts),
-                               attachments: attachments ?? [], kind: kind, about: id)
+                               attachments: attachments ?? [], kind: kind, about: id, scheduled: scheduled)
         }
     }
 

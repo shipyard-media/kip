@@ -35,6 +35,12 @@ struct MessageBubble: View {
                     MessageAttachments(attachments: message.attachments, conv: conv, isMine: isMine,
                                        isSending: message.status == .sending)
                 }
+                if isMine, message.scheduled != nil {
+                    // Sent by a scheduled task, not typed just now.
+                    Label("Scheduled", systemImage: "clock.arrow.circlepath")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
                 if !message.text.isEmpty {
                     if isMine {
                         bubble

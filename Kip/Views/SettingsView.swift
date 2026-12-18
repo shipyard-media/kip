@@ -95,6 +95,11 @@ struct SettingsView: View {
                         .formStyle(.grouped)
                         .tabItem { Label("Usage", systemImage: "gauge.with.dots.needle.33percent") }
                 }
+                if store.canSchedule {
+                    Form { RemindersSection() }
+                        .formStyle(.grouped)
+                        .tabItem { Label("Reminders", systemImage: "bell") }
+                }
                 Form {
                     ConnectionsSection(github: $github)
                     AllowedSitesSection(sites: $sites)
@@ -155,6 +160,19 @@ struct SettingsView: View {
                             }
                         }
                         .navigationTitle("Usage")
+                    }
+                    SettingsLink(title: "Reminders", symbol: "bell.fill", color: .red) {
+                        Form {
+                            if store.canSchedule {
+                                RemindersSection()
+                            } else {
+                                Section {
+                                    Text("Update Kip on your Mac to set reminders and scheduled tasks.")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .navigationTitle("Reminders")
                     }
                     SettingsLink(title: "Connections", symbol: "link", color: .green) {
                         Form {

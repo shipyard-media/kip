@@ -257,6 +257,12 @@ struct ConversationView: View {
         return rows
     }
 
+    /// The newest reminder card here: the one that asks for notifications, the first time.
+    private var newestScheduleCard: String? {
+        guard let conv else { return nil }
+        return store.messages[conv]?.last(where: \.isScheduleCard)?.id
+    }
+
     @ViewBuilder
     private func rowView(_ row: Row) -> some View {
         switch row {
@@ -266,7 +272,13 @@ struct ConversationView: View {
                 .padding(.bottom, 6)
                 .frame(maxWidth: .infinity)
         case .message(let message, let grouped, let actions, let latest):
-            if case .record(let record) = message.kind {
+            if case .schedule(let item) = message.kind {
+                ScheduleCard(item: item, asks: message.id == newestScheduleCard)
+                    .padding(.bottom, 12)
+            } else if message.isReminder {
+                ReminderLine(message: message)
+                    .padding(.bottom, 16)
+            } else if case .record(let record) = message.kind {
                 RecordLine(record: record)
                     .padding(.bottom, 10)
             } else {

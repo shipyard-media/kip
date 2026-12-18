@@ -9,6 +9,8 @@ struct KipApp: App {
     @State private var network = PrivateNetworkController()
     /// The microphone in the message field.
     @State private var dictation = DictationController()
+    /// Notifications for reminders and scheduled tasks on this device.
+    @State private var notifications = Notifications()
     #if os(macOS)
     /// Opens pages the agent made, out of sight, so it knows they work before showing them.
     @State private var pageChecker = PageChecker()
@@ -22,6 +24,7 @@ struct KipApp: App {
                 .environment(navigator)
                 .environment(network)
                 .environment(dictation)
+                .environment(notifications)
                 .task {
                     #if os(macOS)
                     WindowSnapshot.runIfAsked()
@@ -29,13 +32,25 @@ struct KipApp: App {
                     // Before start(), so the first requests can go over it.
                     network.attach(to: store)
                     dictation.attach(to: store, network: network)
+                    notifications.attach(to: store, navigator: navigator)
                     store.start()
                     #if os(macOS)
                     pageChecker.start(with: store)
                     #endif
                 }
+                // Each upcoming reminder on this device's own clock, kept in step with your Mac.
+                .onChange(of: store.scheduled) { _, items in
+                    notifications.sync(items)
+                }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { network.wake() }
+                    if phase == .active {
+                        network.wake()
+                        Task {
+                            await notifications.refresh()
+                            await store.refreshSchedule()
+                            notifications.sync(store.scheduled)
+                        }
+                    }
                     if phase == .background { Task { await dictation.stop() } }
                 }
         }
@@ -79,6 +94,7 @@ struct KipApp: App {
                 .environment(navigator)
                 .environment(network)
                 .environment(dictation)
+                .environment(notifications)
         }
         #endif
     }

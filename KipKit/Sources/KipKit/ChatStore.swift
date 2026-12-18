@@ -60,6 +60,9 @@ public final class ChatStore {
     public private(set) var modelOffers: [String: [ModelOffer]] = [:]
     /// The model picked for a new message before it's sent. nil: the default.
     public var newMessageModel: String?
+    /// Reminders and scheduled tasks: those waiting, soonest first, then those that ended this
+    /// week. Empty with a Mac too old to keep them.
+    public private(set) var scheduled: [ScheduledItem] = []
 
     /// Kip's own way to reach your Mac from anywhere, when the app has one. Set it before
     /// `start()`.
@@ -330,6 +333,7 @@ public final class ChatStore {
         thumbnails = [:]
         outgoing = [:]
         files = [:]
+        scheduled = []
     }
 
     /// Reloads the conversation list, the approvals and every open conversation.
@@ -343,6 +347,7 @@ public final class ChatStore {
             async let waiting = service.approvals()
             let (convs, pending) = try await (list, waiting)
             await loadModels()
+            await refreshSchedule()
             // The agent keeps your own order, like channels: new conversations on top, and a
             // reply never moves one.
             conversations = convs
@@ -493,6 +498,64 @@ public final class ChatStore {
     private func loadModels() async {
         guard let service, agent?.capabilities.contains("model_choice") == true else { return }
         if let list = try? await service.models() { modelList = list }
+    }
+
+    // MARK: Reminders and scheduled tasks
+
+    /// Whether your Mac keeps reminders: Settings lists them only then.
+    public var canSchedule: Bool {
+        agent?.capabilities.contains("schedule") == true
+    }
+
+    /// The reminders and tasks still waiting, soonest first.
+    public var upcoming: [ScheduledItem] {
+        scheduled.filter(\.isActive)
+    }
+
+    /// A reminder or task as it is now, by id, while your Mac still lists it.
+    public func scheduledItem(_ id: String) -> ScheduledItem? {
+        scheduled.first { $0.id == id }
+    }
+
+    /// Reads the list again. Quiet when it can't: what was known stays.
+    public func refreshSchedule() async {
+        guard let service, canSchedule else { return }
+        if let list = try? await service.schedule() { scheduled = Self.ordered(list) }
+    }
+
+    /// Cancel, on a card or in Settings. It shows as cancelled at once, and comes back if your
+    /// Mac says no.
+    public func cancel(_ item: ScheduledItem) async {
+        guard let service else { return }
+        let before = scheduled
+        if let i = scheduled.firstIndex(where: { $0.id == item.id }) {
+            scheduled[i].state = .cancelled
+            scheduled[i].next = nil
+            scheduled[i].upcoming = []
+            scheduled = Self.ordered(scheduled)
+        }
+        do {
+            try await service.cancelScheduled(item.id)
+        } catch {
+            scheduled = before
+            alert = message(for: error)
+        }
+    }
+
+    /// Waiting ones first, soonest first; then the rest, as they were.
+    static func ordered(_ items: [ScheduledItem]) -> [ScheduledItem] {
+        let waiting = items.filter(\.isActive).sorted { ($0.next ?? .distantFuture) < ($1.next ?? .distantFuture) }
+        return waiting + items.filter { !$0.isActive }
+    }
+
+    private func upsert(_ item: ScheduledItem) {
+        var list = scheduled
+        if let i = list.firstIndex(where: { $0.id == item.id }) {
+            list[i] = item
+        } else {
+            list.append(item)
+        }
+        scheduled = Self.ordered(list)
     }
 
     // MARK: Conversations
@@ -1097,6 +1160,27 @@ public final class ChatStore {
             modelList.defaultAlias = alias
         case .usage(let summary):
             usage = summary
+        case .schedule(let change, let item, let run):
+            upsert(item)
+            if change == "added", opened.contains(item.conv),
+               !(messages[item.conv] ?? []).contains(where: { $0.about == item.id && $0.isScheduleCard }) {
+                // The card goes where the agent set it; your Mac's history has it there too.
+                messages[item.conv, default: []].append(
+                    ChatMessage(id: "schedule-\(item.id)", role: .assistant, text: item.text, run: run, date: Date(),
+                                kind: .schedule(item), about: item.id)
+                )
+            }
+            if item.kind == .task, change == "fired" || change == "done", opened.contains(item.conv) {
+                // The request it posted, and its reply as it comes.
+                Task { await load(item.conv) }
+            }
+        case .reminder(let conv, let run, let id, let text, let late):
+            guard opened.contains(conv) else { return }
+            messages[conv, default: []].append(
+                ChatMessage(id: "reminder-\(id)-\(UUID().uuidString)", role: .assistant, text: text, run: run,
+                            date: Date(), kind: .reminder(late: late), about: id)
+            )
+            bump(conv, title: nil)
         }
     }
 
@@ -1187,7 +1271,8 @@ public final class ChatStore {
 
     /// The checklist and talking to you show up in their own ways, not as steps.
     static func isQuiet(_ tool: String) -> Bool {
-        tool.hasPrefix("plan.") || WorkKind(tool: tool) == .ask
+        // A reminder shows as its own card instead.
+        tool.hasPrefix("plan.") || tool.hasPrefix("schedule.") || WorkKind(tool: tool) == .ask
     }
 
     /// Adds a step as it starts, and marks it done when it finishes.
