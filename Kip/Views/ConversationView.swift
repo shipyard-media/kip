@@ -109,11 +109,14 @@ struct ConversationView: View {
     }
 
     /// Messages with a time between any two that are more than 15 minutes apart, as Messages does.
+    /// A question still waiting for you shows as its card below, not here.
     private var rows: [Row] {
         if conv == nil, let pending {
             return [.message(ChatMessage(id: "pending", role: .user, text: pending, status: .sending), groupedWithNext: false)]
         }
-        guard let conv, let messages = store.messages[conv] else { return [] }
+        guard let conv, var messages = store.messages[conv] else { return [] }
+        let waiting = Set(store.approvals(in: conv).map(\.id))
+        messages.removeAll { $0.kind == .question && waiting.contains($0.about ?? "") }
         var rows: [Row] = []
         var lastDate: Date?
         for (i, message) in messages.enumerated() {
@@ -122,7 +125,8 @@ struct ConversationView: View {
             }
             if let date = message.date { lastDate = date }
             let next = i + 1 < messages.count ? messages[i + 1] : nil
-            rows.append(.message(message, groupedWithNext: next?.role == message.role))
+            let grouped = message.isBubble && next?.isBubble == true && next?.role == message.role
+            rows.append(.message(message, groupedWithNext: grouped))
         }
         return rows
     }
@@ -138,11 +142,16 @@ struct ConversationView: View {
                 .padding(.bottom, 6)
                 .frame(maxWidth: .infinity)
         case .message(let message, let grouped):
-            MessageBubble(message: message) {
-                guard let conv else { return }
-                Task { await store.retry(message, in: conv) }
+            if case .record(let record) = message.kind {
+                RecordLine(record: record)
+                    .padding(.bottom, 10)
+            } else {
+                MessageBubble(message: message) {
+                    guard let conv else { return }
+                    Task { await store.retry(message, in: conv) }
+                }
+                .padding(.bottom, grouped ? 2 : 10)
             }
-            .padding(.bottom, grouped ? 2 : 10)
         }
     }
 
@@ -291,5 +300,53 @@ struct ActivityCaption: View {
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 4)
+    }
+}
+
+/// What became of something that waited for you, kept where it happened in the conversation:
+/// one centered line, the way Messages notes a change to a group.
+struct RecordLine: View {
+    let record: Record
+
+    var body: some View {
+        Label {
+            Text(text)
+        } icon: {
+            Image(systemName: symbol)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.top, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// "Reading a file, README.md", or nothing for a question (its text is just above).
+    private var subject: String? {
+        guard let title = record.title, !title.isEmpty else { return nil }
+        guard let target = record.target, !target.isEmpty else { return title }
+        return "\(title), \(target)"
+    }
+
+    private var text: LocalizedStringKey {
+        switch (record.outcome, subject) {
+        case (.allowed, let subject?): return "Allowed: \(subject)"
+        case (.allowed, nil): return "Allowed"
+        case (.denied, let subject?): return "Didn\u{2019}t allow: \(subject)"
+        case (.denied, nil): return "Didn\u{2019}t allow"
+        case (.declined, _): return "Declined to answer"
+        case (.unanswered, let subject?): return "Not answered, so it didn\u{2019}t go ahead: \(subject)"
+        case (.unanswered, nil): return "Not answered"
+        }
+    }
+
+    private var symbol: String {
+        switch record.outcome {
+        case .allowed: return "checkmark.circle"
+        case .denied, .declined: return "xmark.circle"
+        case .unanswered: return "clock"
+        }
     }
 }
