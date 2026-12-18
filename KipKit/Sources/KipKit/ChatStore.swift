@@ -486,13 +486,33 @@ public final class ChatStore {
         return try await service.projectFile(path, range: range)
     }
 
-    /// The picture your Mac took of a page, kept once loaded.
+    /// What a preview card shows, kept once loaded: the picture your Mac took of a page it
+    /// checked, or for a picture the agent made, like a page screenshot, the picture itself.
     public func picture(for preview: AgentPreview) async -> Data? {
-        guard preview.hasPicture, let service else { return nil }
+        guard preview.hasPicture || preview.kind == .image, let service else { return nil }
         if let data = pictures[preview.id] { return data }
-        guard let data = try? await service.previewPicture(preview.id) else { return nil }
+        var found: Data?
+        if preview.hasPicture {
+            found = try? await service.previewPicture(preview.id)
+        }
+        if found == nil, preview.kind == .image,
+           let file = try? await service.projectFile(preview.path, range: nil),
+           file.problem == nil, !file.data.isEmpty {
+            found = Self.cardPicture(of: file.data)
+        }
+        guard let data = found else { return nil }
         pictures[preview.id] = data
         return data
+    }
+
+    /// A picture file made small enough for a card: sharp on a 280-point card at 3x without
+    /// holding a full-size photo in memory for every card in the conversation.
+    static func cardPicture(of data: Data) -> Data {
+        #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        return AttachmentPreparer.thumbnail(of: data, edge: AttachmentLimits.cardPictureEdge) ?? data
+        #else
+        return data
+        #endif
     }
 
     /// Whether this device can make share links: the Mac that runs the agent, once it has an

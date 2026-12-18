@@ -52,7 +52,7 @@ struct Composer: View {
         .sensoryFeedback(.impact(weight: .light), trigger: sends)
         #endif
         #if os(macOS)
-        .modifier(PasteAttachments(isActive: canAttach && focus.wrappedValue, onPaste: onAttach))
+        .modifier(PasteAttachments(canAttach: canAttach, isFocused: focus.wrappedValue, text: $text, onPaste: onAttach))
         #endif
     }
 

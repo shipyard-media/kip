@@ -49,8 +49,9 @@ struct PreviewCard: View {
             #endif
             Spacer(minLength: 48)
         }
-        .task(id: preview.id + (preview.hasPicture ? "+" : "")) {
-            guard let data = await store.picture(for: preview) else { return }
+        // Tries again once the Mac is back, so a card shown while offline fills in.
+        .task(id: "\(preview.id)|\(preview.hasPicture)|\(store.isConnected)") {
+            guard picture == nil, let data = await store.picture(for: preview) else { return }
             picture = Self.image(data)
         }
     }

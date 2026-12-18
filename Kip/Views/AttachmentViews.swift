@@ -240,7 +240,8 @@ struct MessageAttachments: View {
                         .foregroundStyle(.secondary)
                 }
                 .accessibilityLabel(Text(attachment.displayName))
-                .task(id: attachment.id) {
+                // Tries again once the Mac is back, so a picture shown while offline fills in.
+                .task(id: "\(attachment.id)|\(store.isConnected)") {
                     if let conv { await store.loadPreview(of: attachment, in: conv) }
                 }
         }
@@ -258,7 +259,7 @@ struct MessageAttachments: View {
                 Rectangle()
                     .fill(Color.secondary.opacity(0.25))
                     .frame(width: 200, height: 150)
-                    .task(id: attachment.id) {
+                    .task(id: "\(attachment.id)|\(store.isConnected)") {
                         if let conv { await store.loadPreview(of: attachment, in: conv) }
                     }
             }
@@ -333,20 +334,32 @@ struct CameraPicker: UIViewControllerRepresentable {
 
 #if os(macOS)
 /// ⌘V in the message field with a photo or file on the clipboard adds it to the message.
-/// Plain text still pastes as text. (A text field would otherwise ignore the picture.)
+/// Plain text still pastes as text. (A text field would otherwise ignore the picture, and
+/// write a copied file out as its path.)
 struct PasteAttachments: ViewModifier {
-    var isActive: Bool
+    /// Whether your Mac takes photos and files at all.
+    var canAttach: Bool
+    /// Whether the message field has the keyboard, so ⌘V is meant for it.
+    var isFocused: Bool
+    @Binding var text: String
     var onPaste: ([IncomingItem]) -> Void
     @State private var monitor = Monitor()
 
     func body(content: Content) -> some View {
         content
             .onAppear {
-                monitor.isActive = isActive
+                monitor.isActive = canAttach && isFocused
                 monitor.onPaste = onPaste
                 monitor.start()
             }
-            .onChange(of: isActive) { _, active in monitor.isActive = active }
+            .onChange(of: canAttach && isFocused) { _, active in monitor.isActive = active }
+            // However the paste got in (⌘V, Edit > Paste, the field's own menu), copied files
+            // never stay in the message as their paths: take the text back out and attach them.
+            .onChange(of: text) { old, new in
+                guard canAttach, let files = monitor.pastedFiles(old: old, new: new) else { return }
+                text = files.text
+                if let items = files.items { onPaste(items) }
+            }
             .onDisappear { monitor.stop() }
     }
 
@@ -355,6 +368,12 @@ struct PasteAttachments: ViewModifier {
         var isActive = false
         var onPaste: (([IncomingItem]) -> Void)?
         private var token: Any?
+        /// The clipboard's change count when its files were last attached, so one paste
+        /// never attaches them twice.
+        private var attachedChange: Int?
+        /// The clipboard's file URLs, read once per change rather than on every keystroke.
+        private var seenChange: Int?
+        private var seenFiles: [URL] = []
 
         func start() {
             guard token == nil else { return }
@@ -365,12 +384,15 @@ struct PasteAttachments: ViewModifier {
         }
 
         private func handle(_ event: NSEvent) -> NSEvent? {
+            let pasteboard = NSPasteboard.general
             guard isActive,
                   event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                   event.charactersIgnoringModifiers?.lowercased() == "v",
-                  let items = Self.attachments(on: .general)
+                  let items = Self.attachments(on: pasteboard)
             else { return event }
+            attachedChange = pasteboard.changeCount
             onPaste?(items)
+            // The whole paste is Kip's: nothing goes on to the field.
             return nil
         }
 
@@ -379,8 +401,29 @@ struct PasteAttachments: ViewModifier {
             token = nil
         }
 
+        /// When the field's text just changed by pasting the clipboard's files as text: the
+        /// text without them, and the files to attach unless ⌘V already attached them.
+        func pastedFiles(old: String, new: String) -> (text: String, items: [IncomingItem]?)? {
+            // Typing adds a letter at a time; only a paste adds a whole path at once.
+            guard new.count - old.count > 1 else { return nil }
+            let pasteboard = NSPasteboard.general
+            let change = pasteboard.changeCount
+            if seenChange != change {
+                seenChange = change
+                seenFiles = Self.fileURLs(on: pasteboard)
+            }
+            guard let text = PastedFiles.textWithout(seenFiles, old: old, new: new) else { return nil }
+            if attachedChange == change { return (text, nil) }
+            attachedChange = change
+            return (text, seenFiles.map(IncomingItem.file))
+        }
+
+        static func fileURLs(on pasteboard: NSPasteboard) -> [URL] {
+            pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        }
+
         static func attachments(on pasteboard: NSPasteboard) -> [IncomingItem]? {
-            let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+            let urls = fileURLs(on: pasteboard)
             if !urls.isEmpty { return urls.map(IncomingItem.file) }
             if pasteboard.string(forType: .string) != nil { return nil }
             if let png = pasteboard.data(forType: .png) { return [.data(png, name: nil, type: .png)] }

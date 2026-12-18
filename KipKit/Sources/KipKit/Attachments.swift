@@ -107,6 +107,8 @@ public enum AttachmentLimits {
     public static let photoEdge = 2048
     /// The composer's and the bubbles' small previews.
     public static let thumbnailEdge = 400
+    /// The longest side of a picture on a preview card the agent sent.
+    public static let cardPictureEdge = 900
 }
 
 /// Why something couldn't be added to a message, in plain words.
@@ -152,5 +154,43 @@ public enum AttachmentNames {
         let kept = last.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && $0 != ":" }
         let trimmed = String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespaces)
         return trimmed.isEmpty || trimmed == "." || trimmed == ".." ? fallback : trimmed
+    }
+}
+
+/// Files pasted into the message field. A Mac text field pastes copied files as their paths;
+/// Kip takes the files as attachments instead and leaves the text as it was.
+public enum PastedFiles {
+    /// The text from before the paste, when the change from `old` to `new` only added `files`
+    /// written out as text (their paths, `file://` addresses or names, as one paste); nil for
+    /// anything else, like typing or pasting words.
+    public static func textWithout(_ files: [URL], old: String, new: String) -> String? {
+        guard !files.isEmpty, new.count > old.count else { return nil }
+        for written in forms(of: files) {
+            var start = new.startIndex
+            while let found = new.range(of: written, range: start..<new.endIndex) {
+                if new.replacingCharacters(in: found, with: "") == old { return old }
+                start = new.index(after: found.lowerBound)
+            }
+        }
+        return nil
+    }
+
+    /// How a text field may write out copied files, longest first so a path wins over its name.
+    static func forms(of files: [URL]) -> [String] {
+        let lists = [
+            files.map { $0.isFileURL ? $0.path(percentEncoded: false) : $0.absoluteString },
+            files.map(\.absoluteString),
+            files.map(\.lastPathComponent),
+        ]
+        var forms: [String] = []
+        for list in lists {
+            for separator in ["\n", "\r", " ", ", "] {
+                let joined = list.joined(separator: separator)
+                for form in [joined, joined + "\n"] where !form.isEmpty && !forms.contains(form) {
+                    forms.append(form)
+                }
+            }
+        }
+        return forms.sorted { $0.count > $1.count }
     }
 }

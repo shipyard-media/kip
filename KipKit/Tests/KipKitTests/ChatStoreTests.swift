@@ -143,6 +143,22 @@ final class ChatStoreTests: XCTestCase {
         store.apply(.approval(asked))
         XCTAssertTrue(store.approvals(in: "c").isEmpty)
     }
+
+    func testAPictureTheAgentMadeShowsOnItsCard() async {
+        let agent = RecordingAgent()
+        let store = ChatStore(service: agent)
+        let shot = AgentPreview(id: "pv_1", path: "shots/example.png", title: "example.png", kind: .image)
+        let data = await store.picture(for: shot)
+        XCTAssertEqual(data?.isEmpty, false)
+        // Kept once loaded, and fetched from the project folder, not as a checked page's picture.
+        _ = await store.picture(for: shot)
+        let calls = await agent.calls
+        XCTAssertEqual(calls, ["file shots/example.png"])
+        // A page nobody checked has no picture to show.
+        let page = AgentPreview(id: "pv_2", path: "demo/index.html", title: "Demo", kind: .page)
+        let none = await store.picture(for: page)
+        XCTAssertNil(none)
+    }
 }
 
 /// Records what Kip asks of the Mac.
@@ -163,5 +179,13 @@ private actor RecordingAgent: AgentService {
     func deny(_ id: String) async throws { calls.append("deny \(id)") }
     func answer(_ id: String, with text: String) async throws {}
     func removeAllowedSite(_ site: String) async throws { calls.append("remove \(site)") }
+    func projectFile(_ path: String, range: String?) async throws -> ProjectFile {
+        calls.append("file \(path)")
+        return ProjectFile(data: Data([0x89, 0x50, 0x4E, 0x47]), status: 200, headers: ["Content-Type": "image/png"])
+    }
+    func previewPicture(_ id: String) async throws -> Data {
+        calls.append("picture \(id)")
+        throw AgentError.notConnected
+    }
     nonisolated func events() -> AsyncStream<AgentStreamUpdate> { AsyncStream { $0.finish() } }
 }
