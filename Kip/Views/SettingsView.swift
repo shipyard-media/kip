@@ -8,8 +8,8 @@ import AppKit
 #endif
 
 /// Pairing with your Mac: a QR code from Kip on your Mac (or a link pasted here) pairs this
-/// device, and on the Mac itself, the devices paired with it. Then the accounts the agent can
-/// use, like GitHub.
+/// device, and on the Mac itself, the devices paired with it and the coding agents it can use.
+/// Then the accounts the agent can use, like GitHub.
 struct SettingsView: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
@@ -28,129 +28,186 @@ struct SettingsView: View {
     @State private var sites: [String]?
     /// GitHub and other accounts the agent can use, when your Mac knows about them.
     @State private var github: GitHubConnection?
+    #if os(macOS)
+    /// On the Mac itself, the coding agents it can use.
+    @State private var agents: CodingAgentList?
+    #endif
 
     var body: some View {
-        Form {
-            if store.isSetUp, let current = store.address {
-                Section {
-                    LabeledContent("Address", value: current.displayHost)
-                    LabeledContent("Status") {
-                        StatusText(connection: store.connection)
-                    }
-                } header: {
-                    Text("Your Mac")
-                }
-
-                DefaultModelSection()
-
-                PairedDevicesSection(devices: $devices)
-
-                AllowedSitesSection(sites: $sites)
-
-                ConnectionsSection(github: $github)
-
-                Section {
-                    Button("Disconnect", role: .destructive) {
-                        store.disconnect()
-                        navigator.selection = nil
-                    }
-                } footer: {
-                    Text("Kip on this device forgets your Mac. You can pair again anytime.")
-                }
-            } else if let pending {
-                Section {
-                    LabeledContent("Mac", value: pending.displayHost)
-                    Button {
-                        pair(pending)
-                    } label: {
-                        HStack {
-                            Text("Pair")
-                            if connecting {
-                                Spacer()
-                                ProgressView().controlSize(.small)
-                            }
-                        }
-                    }
-                    .disabled(connecting)
-                    Button("Cancel", role: .cancel) {
-                        self.pending = nil
-                        problem = nil
-                    }
-                    .disabled(connecting)
-                } header: {
-                    Text("Pair with Your Mac?")
-                } footer: {
-                    if let problem {
-                        Text(problem).foregroundStyle(.red)
-                    } else {
-                        Text("Pair only with your own Mac. It will do what you ask from this device.")
-                    }
-                }
-            } else {
-                Section {
-                    #if os(iOS)
-                    Button {
-                        scanning = true
-                    } label: {
-                        Label("Scan Code", systemImage: "qrcode.viewfinder")
-                    }
-                    #endif
-                    PasteButton(payloadType: String.self) { strings in
-                        guard let text = strings.first else { return }
-                        Task { @MainActor in fill(from: text) }
-                    }
-                } header: {
-                    Text("Pair with Your Mac")
-                } footer: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        #if os(macOS)
-                        Text("Paste the pairing link for this Mac.")
-                        #else
-                        Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Then tap Scan Code and point this device at the code, or copy the link on your Mac and paste it here.")
-                        #endif
-                        if let problem {
-                            Text(problem).foregroundStyle(.red)
-                        }
-                    }
+        content
+            .privateNetworkSignIn()
+            #if os(iOS)
+            .codeScanner(isPresented: $scanning) { link in
+                pending = link
+                problem = nil
+            }
+            #endif
+            .navigationTitle("Settings")
+            #if os(iOS)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
                 }
             }
-
-            PrivateNetworkSection()
-
-            DictationSection()
-
-            #if os(iOS)
-            AboutSection()
             #endif
+            .task(id: store.isConnected) {
+                devices = await PairedDevicesSection.load(from: store)
+                sites = await AllowedSitesSection.load(from: store)
+                github = await ConnectionsSection.load(from: store)
+                #if os(macOS)
+                agents = await CodingAgentsSection.load(from: store)
+                #endif
+            }
+            .onAppear(perform: takePairing)
+            .onChange(of: navigator.pairing) { takePairing() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if os(macOS)
+        if store.isSetUp, store.address != nil {
+            // Tabs, the way a Mac's Settings window looks, so no pane grows taller than the
+            // screen; each pane scrolls on its own.
+            TabView {
+                Form {
+                    yourMac
+                    DefaultModelSection()
+                    PrivateNetworkSection()
+                    DictationSection()
+                    disconnect
+                }
+                .formStyle(.grouped)
+                .tabItem { Label("General", systemImage: "gearshape") }
+                Form { CodingAgentsSection(list: $agents) }
+                    .formStyle(.grouped)
+                    .tabItem { Label("Coding Agents", systemImage: "hammer") }
+                Form {
+                    ConnectionsSection(github: $github)
+                    AllowedSitesSection(sites: $sites)
+                }
+                .formStyle(.grouped)
+                .tabItem { Label("Connections", systemImage: "link") }
+                Form { PairedDevicesSection(devices: $devices) }
+                    .formStyle(.grouped)
+                    .tabItem { Label("Devices", systemImage: "iphone") }
+            }
+            .frame(width: 520, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
+        } else {
+            Form {
+                pairing
+                PrivateNetworkSection()
+                DictationSection()
+            }
+            .formStyle(.grouped)
+            .frame(width: 460)
+            // As tall as the settings need, but never taller than the screen: the rest scrolls.
+            .frame(maxHeight: min(640, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        #else
+        Form {
+            if store.isSetUp, store.address != nil {
+                yourMac
+                DefaultModelSection()
+                PairedDevicesSection(devices: $devices)
+                AllowedSitesSection(sites: $sites)
+                ConnectionsSection(github: $github)
+                disconnect
+            } else {
+                pairing
+            }
+            PrivateNetworkSection()
+            DictationSection()
+            AboutSection()
         }
         .formStyle(.grouped)
-        .privateNetworkSignIn()
-        #if os(iOS)
-        .codeScanner(isPresented: $scanning) { link in
-            pending = link
-            problem = nil
-        }
         #endif
-        .navigationTitle("Settings")
-        #if os(macOS)
-        .frame(width: 460)
-        // As tall as the settings need, but never taller than the screen: the rest scrolls.
-        .frame(maxHeight: min(640, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
-        .fixedSize(horizontal: false, vertical: true)
-        #else
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }
+    }
+
+    @ViewBuilder
+    private var yourMac: some View {
+        if let current = store.address {
+            Section {
+                LabeledContent("Address", value: current.displayHost)
+                LabeledContent("Status") {
+                    StatusText(connection: store.connection)
+                }
+            } header: {
+                Text("Your Mac")
             }
         }
-        #endif
-        .task(id: store.isConnected) {
-            devices = await PairedDevicesSection.load(from: store)
-            sites = await AllowedSitesSection.load(from: store)
-            github = await ConnectionsSection.load(from: store)
+    }
+
+    private var disconnect: some View {
+        Section {
+            Button("Disconnect", role: .destructive) {
+                store.disconnect()
+                navigator.selection = nil
+            }
+        } footer: {
+            Text("Kip on this device forgets your Mac. You can pair again anytime.")
         }
-        .onAppear(perform: takePairing)
-        .onChange(of: navigator.pairing) { takePairing() }
+    }
+
+    @ViewBuilder
+    private var pairing: some View {
+        if let pending {
+            Section {
+                LabeledContent("Mac", value: pending.displayHost)
+                Button {
+                    pair(pending)
+                } label: {
+                    HStack {
+                        Text("Pair")
+                        if connecting {
+                            Spacer()
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(connecting)
+                Button("Cancel", role: .cancel) {
+                    self.pending = nil
+                    problem = nil
+                }
+                .disabled(connecting)
+            } header: {
+                Text("Pair with Your Mac?")
+            } footer: {
+                if let problem {
+                    Text(problem).foregroundStyle(.red)
+                } else {
+                    Text("Pair only with your own Mac. It will do what you ask from this device.")
+                }
+            }
+        } else {
+            Section {
+                #if os(iOS)
+                Button {
+                    scanning = true
+                } label: {
+                    Label("Scan Code", systemImage: "qrcode.viewfinder")
+                }
+                #endif
+                PasteButton(payloadType: String.self) { strings in
+                    guard let text = strings.first else { return }
+                    Task { @MainActor in fill(from: text) }
+                }
+            } header: {
+                Text("Pair with Your Mac")
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    #if os(macOS)
+                    Text("Paste the pairing link for this Mac.")
+                    #else
+                    Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Then tap Scan Code and point this device at the code, or copy the link on your Mac and paste it here.")
+                    #endif
+                    if let problem {
+                        Text(problem).foregroundStyle(.red)
+                    }
+                }
+            }
+        }
     }
 
     private func takePairing() {

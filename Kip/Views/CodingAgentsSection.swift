@@ -1,0 +1,247 @@
+#if os(macOS)
+import KipKit
+import SwiftUI
+
+/// On the Mac that runs your agent: the coding agents it can use. Add one with a click, keep
+/// it up to date, or remove it. Anywhere else your Mac refuses, and this section doesn't show.
+struct CodingAgentsSection: View {
+    @Environment(ChatStore.self) private var store
+
+    /// nil until loaded, and when this device may not manage them. Settings loads it with
+    /// `load(from:)`, as it does the paired devices.
+    @Binding var list: CodingAgentList?
+    @State private var working: Set<String> = []
+    @State private var problem: String?
+    @State private var showingRecipe = false
+    @State private var signingIn: CodingAgent?
+
+    var body: some View {
+        if let list {
+            Section {
+                ForEach(list.sorted) { agent in
+                    CodingAgentRow(agent: agent, busy: working.contains(agent.id)) { action in
+                        perform(action, on: agent)
+                    }
+                }
+                DisclosureGroup("Advanced") {
+                    Button("Add an Agent from a Recipe…") { showingRecipe = true }
+                }
+            } header: {
+                Text("Coding Agents")
+            } footer: {
+                if let problem {
+                    Text(problem).foregroundStyle(.red)
+                } else {
+                    Text("Only the agents you add are downloaded and kept up to date. Removing one keeps its sign-in.")
+                }
+            }
+            .task(id: list.isAdding) {
+                // While something downloads, look again every few seconds.
+                guard list.isAdding else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(3))
+                    guard let fresh = await Self.load(from: store) else { return }
+                    self.list = fresh
+                    if !fresh.isAdding { return }
+                }
+            }
+            .sheet(isPresented: $showingRecipe) {
+                RecipeSheet { refresh() }
+                    .environment(store)
+            }
+            .sheet(item: $signingIn) { agent in
+                SignInSheet(agent: agent) { refresh() }
+                    .environment(store)
+            }
+        } else {
+            Section {
+                Text("Coding agents are added and signed in with Kip on the Mac that runs them.")
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Coding Agents")
+            }
+        }
+    }
+
+    /// The agents on your Mac, or nil when this isn't the Mac (it refuses with
+    /// `AgentError.notAllowed`) or it can't be reached.
+    @MainActor
+    static func load(from store: ChatStore) async -> CodingAgentList? {
+        guard store.isConnected else { return nil }
+        return try? await store.codingAgents()
+    }
+
+    private func perform(_ action: CodingAgentRow.Action, on agent: CodingAgent) {
+        if action == .signIn {
+            signingIn = agent
+            return
+        }
+        working.insert(agent.id)
+        problem = nil
+        Task {
+            do {
+                switch action {
+                case .add: try await store.addCodingAgent(agent.id)
+                case .update: try await store.updateCodingAgent(agent.id)
+                case .remove: try await store.removeCodingAgent(agent.id)
+                case .signIn: break
+                }
+            } catch {
+                problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+            working.remove(agent.id)
+            refresh()
+        }
+    }
+
+    private func refresh() {
+        Task { if let fresh = await Self.load(from: store) { list = fresh } }
+    }
+}
+
+/// One agent: its name and what it is, and on the right what you can do with it.
+struct CodingAgentRow: View {
+    enum Action { case add, update, remove, signIn }
+
+    let agent: CodingAgent
+    let busy: Bool
+    let act: (Action) -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(agent.name)
+                    if agent.isDefault {
+                        Text("Default")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if !agent.summary.isEmpty {
+                    Text(agent.summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if !agent.checked {
+                    Label("Not checked", systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                if agent.state == .added && !agent.signedIn {
+                    Text("Not signed in yet")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if agent.state == .failed {
+                    Text("Couldn't add \(agent.name). Check your internet connection and try again.")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .help(agent.problem ?? "")
+                }
+            }
+            .accessibilityElement(children: .combine)
+            Spacer()
+            trailing
+        }
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        if busy || agent.state == .adding {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Adding…").foregroundStyle(.secondary)
+            }
+        } else if agent.state == .added {
+            HStack(spacing: 8) {
+                if !agent.signedIn {
+                    Button("Sign In…") { act(.signIn) }
+                        .accessibilityLabel("Sign in to \(agent.name)")
+                }
+                addedMenu
+            }
+        } else {
+            Button(agent.state == .failed ? "Try Again" : "Add") { act(.add) }
+                .accessibilityLabel("Add \(agent.name)")
+        }
+    }
+
+    private var addedMenu: some View {
+        Menu {
+            Button(agent.signedIn ? "Sign-In Settings…" : "Sign In…") { act(.signIn) }
+            Button("Update Now") { act(.update) }
+            Button("Remove", role: .destructive) { act(.remove) }
+        } label: {
+            Text("Added")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .accessibilityLabel("\(agent.name) options")
+    }
+}
+
+/// Advanced: add an agent Kip doesn't list, from a recipe someone gave you. Nobody has checked
+/// it, so Kip says so plainly and asks you to agree before adding it.
+private struct RecipeSheet: View {
+    @Environment(ChatStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let done: () -> Void
+
+    @State private var recipe = ""
+    @State private var understood = false
+    @State private var working = false
+    @State private var problem: String?
+
+    var body: some View {
+        Form {
+            Section {
+                TextEditor(text: $recipe)
+                    .font(.body.monospaced())
+                    .frame(minHeight: 180)
+                    .accessibilityLabel("Recipe")
+            } header: {
+                Text("Add an Agent from a Recipe")
+            } footer: {
+                Text("Paste the recipe. It says how to install the agent and which model services it uses. It can't change what the agent is allowed to reach.")
+            }
+            Section {
+                Toggle("I understand this agent hasn't been checked", isOn: $understood)
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Nobody has checked this agent. Downloading it runs its install steps on your Mac with internet access. Add it only if you trust where the recipe came from.")
+                    if let problem {
+                        Text(problem).foregroundStyle(.red)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(minWidth: 460, minHeight: 420)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Add", action: add)
+                    .disabled(!understood || working || recipe.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    private func add() {
+        working = true
+        problem = nil
+        Task {
+            do {
+                try await store.addUncheckedCodingAgent(recipe: recipe)
+                done()
+                dismiss()
+            } catch {
+                problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+            working = false
+        }
+    }
+}
+#endif

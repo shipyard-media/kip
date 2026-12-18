@@ -230,6 +230,62 @@ public final class ChatStore {
         return service
     }
 
+    // MARK: Coding agents (adding and removing: your Mac only)
+
+    public func codingAgents() async throws -> CodingAgentList {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.codingAgents()
+    }
+
+    public func addCodingAgent(_ id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.addCodingAgent(id)
+    }
+
+    public func addUncheckedCodingAgent(recipe: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.addUncheckedCodingAgent(recipe: recipe)
+    }
+
+    public func updateCodingAgent(_ id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.updateCodingAgent(id)
+    }
+
+    public func removeCodingAgent(_ id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.removeCodingAgent(id)
+    }
+
+    // MARK: Signing coding agents in (Kip on the Mac that runs them, only)
+
+    /// Keys are typed only on the Mac that runs the agents. Elsewhere this refuses before
+    /// anything is sent, and the Mac's agent refuses too.
+    private func macService() throws -> AgentService {
+        #if os(macOS)
+        guard let service else { throw AgentError.notConnected }
+        return service
+        #else
+        throw AgentError.notAllowed
+        #endif
+    }
+
+    public func signInStatus(_ id: String) async throws -> SignInStatus {
+        try await macService().signInStatus(id)
+    }
+
+    public func signIn(_ id: String, method: String, value: String) async throws -> SignInChange {
+        try await macService().signIn(id, method: method, value: value)
+    }
+
+    public func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus {
+        try await macService().startAccountSignIn(id, method: method)
+    }
+
+    public func signOut(_ id: String, method: String) async throws -> SignInChange {
+        try await macService().signOut(id, method: method)
+    }
+
     /// Forgets the token and stops listening.
     public func disconnect() {
         stop()
