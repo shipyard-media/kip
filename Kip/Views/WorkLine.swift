@@ -3,7 +3,7 @@ import SwiftUI
 
 /// What Kip did for one reply, folded into a single line above it: "Read 4 files and ran a
 /// command". While Kip works, the line says what it's doing right now ("Reading README.md")
-/// next to its tugboat puffing smoke. Tap it to see every step, and what you allowed.
+/// next to its boat puffing smoke. Tap it to see every step, and what you allowed.
 struct WorkLine: View {
     @Environment(ChatStore.self) private var store
     let conv: String
