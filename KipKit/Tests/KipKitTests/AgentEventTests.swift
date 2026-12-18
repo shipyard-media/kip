@@ -101,4 +101,40 @@ final class AgentEventTests: XCTestCase {
         XCTAssertEqual(list.conversations.first?.activeRun, "run_2")
         XCTAssertNil(list.conversations.last?.title)
     }
+
+    func testAnsweredQuestionsAndDecisionsStayInTheHistory() throws {
+        let json = #"""
+        {"id":"conv_1","messages":[
+          {"seq":1,"run":"run_1","role":"user","content":"plan my surf"},
+          {"seq":3,"run":"run_1","role":"assistant","content":"Which beach?","kind":"question","id":"tc_1"},
+          {"seq":4,"run":"run_1","role":"user","content":"Goldenwest","kind":"answer","id":"tc_1","state":"answered"},
+          {"seq":5,"run":"run_1","role":"assistant","content":"Checking the tide now.","kind":"note"},
+          {"seq":7,"run":"run_1","role":"user","content":"","kind":"approval","id":"tc_2","state":"approved","tool":"exeat.read","label":"exeat.read: README.md"},
+          {"seq":9,"run":"run_1","role":"user","content":"","kind":"approval","id":"ap_3f9c","state":"denied","tool":"exeat.run","label":"connect linkedin.com"},
+          {"seq":11,"run":"run_1","role":"user","content":"","kind":"answer","id":"tc_4","state":"expired"},
+          {"seq":12,"run":"run_1","role":"user","content":"","kind":"something_new"}
+        ]}
+        """#
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        let m = history.messages
+        XCTAssertEqual(m.count, 7, "a kind this Kip doesn't know is left out")
+        XCTAssertEqual(m[1].kind, .question)
+        XCTAssertEqual(m[1].role, .assistant)
+        XCTAssertEqual(m[2].kind, .answer)
+        XCTAssertEqual(m[2].text, "Goldenwest")
+        XCTAssertEqual(m[2].about, "tc_1")
+        XCTAssertEqual(m[3].kind, .message)
+        XCTAssertEqual(m[4].kind, .record(Record(outcome: .allowed, title: "Reading a file", target: "README.md")))
+        XCTAssertEqual(m[5].kind, .record(Record(outcome: .denied, title: "Connecting to a website", target: "linkedin.com")),
+                       "a sandbox request is named by its own label, not the tool that was running")
+        XCTAssertEqual(m[6].kind, .record(Record(outcome: .unanswered)))
+        XCTAssertFalse(m[4].isBubble)
+        XCTAssertTrue(m[2].isBubble)
+    }
+
+    func testASandboxRequestWithNoLabelNamesNoBuildingBlock() throws {
+        let json = #"{"id":"c","messages":[{"seq":1,"role":"user","content":"","kind":"approval","id":"ap_1","state":"expired","tool":"exeat.run","label":"exeat approval"}]}"#
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        XCTAssertEqual(history.messages.first?.kind, .record(Record(outcome: .unanswered, title: "Using a tool")))
+    }
 }

@@ -289,31 +289,37 @@ public final class ChatStore {
     }
 
     public func approve(_ approval: Approval) async {
-        await decide(approval) { try await $0.approve(approval.id) }
+        await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
     }
 
     /// "Always Allow" on a website ask: the agent can open that site from now on without
     /// asking, until it's removed in Settings.
     public func alwaysAllow(_ approval: Approval) async {
-        await decide(approval) { try await $0.approve(approval.id, always: true) }
+        await decide(approval, keeping: .allowed) { try await $0.approve(approval.id, always: true) }
     }
 
+    /// Don't Allow, or Decline to Answer for a question.
     public func deny(_ approval: Approval) async {
-        await decide(approval) { try await $0.deny(approval.id) }
+        let outcome: Record.Outcome = approval.kind == .question ? .declined : .denied
+        await decide(approval, keeping: outcome) { try await $0.deny(approval.id) }
     }
 
     public func answer(_ approval: Approval, with text: String) async {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        await decide(approval) { try await $0.answer(approval.id, with: text) }
+        await decide(approval, keeping: nil, answer: text) { try await $0.answer(approval.id, with: text) }
     }
 
-    private func decide(_ approval: Approval, _ call: (any AgentService) async throws -> Void) async {
+    /// Takes the card down, sends your decision, and keeps it in the conversation right away
+    /// (the agent's history has it too, and replaces this copy the next time it loads).
+    private func decide(_ approval: Approval, keeping outcome: Record.Outcome?, answer: String? = nil,
+                        _ call: (any AgentService) async throws -> Void) async {
         guard let service else { return }
         let before = approvals
         approvals.removeAll { $0.id == approval.id }
         do {
             try await call(service)
+            keep(approval, outcome: outcome, answer: answer)
         } catch {
             approvals = before
             alert = message(for: error)
@@ -361,9 +367,14 @@ public final class ChatStore {
             guard let conv else { return }
             activity[conv] = state == "finished" ? nil : tool
         case .approval(let approval):
+            let known = approvals.first { $0.id == approval.id }
             approvals.removeAll { $0.id == approval.id }
             if approval.isPending {
                 approvals.append(approval)
+            } else if let conv = approval.conv ?? known?.conv, opened.contains(conv) {
+                // Answered here or on another device, or ran out of time: the agent's history
+                // now says so, and the conversation shows it where the card was.
+                Task { await load(conv) }
             }
         case .notify(let conv, let run, let text):
             guard let conv else { return }
@@ -399,6 +410,42 @@ public final class ChatStore {
         guard var list = messages[conv] else { return }
         for i in list.indices where list[i].run == run && list[i].status == .streaming {
             list[i].status = .sent
+        }
+        messages[conv] = list
+    }
+
+    /// What you decided, as the conversation keeps it: the question and your answer as
+    /// messages, or one line ("Allowed", "Declined to answer"). Skips what's already there.
+    private func keep(_ approval: Approval, outcome: Record.Outcome?, answer: String?) {
+        guard let conv = approval.conv else { return }
+        var rows: [ChatMessage] = []
+        let now = Date()
+        if approval.kind == .question {
+            rows.append(ChatMessage(id: "asked-\(approval.id)", role: .assistant, text: approval.title, run: approval.run,
+                                    date: approval.created ?? now, kind: .question, about: approval.id))
+        }
+        if let answer {
+            rows.append(ChatMessage(id: "answer-\(approval.id)", role: .user, text: answer, run: approval.run,
+                                    date: now, kind: .answer, about: approval.id))
+        } else if let outcome {
+            let record: Record
+            switch approval.kind {
+            case .question:
+                record = Record(outcome: outcome)
+            case .site:
+                // The card's own question ("Allow Kip to open …?") reads oddly after the fact;
+                // keep it the way the agent's history words it.
+                record = Record(outcome: outcome, title: String(localized: "Opening a website"),
+                                target: approval.site)
+            default:
+                record = Record(outcome: outcome, title: approval.title, target: approval.target)
+            }
+            rows.append(ChatMessage(id: "record-\(approval.id)", role: .user, text: "", run: approval.run,
+                                    date: now, kind: .record(record), about: approval.id))
+        }
+        var list = messages[conv] ?? []
+        for row in rows where !list.contains(where: { $0.about == row.about && $0.role == row.role }) {
+            list.append(row)
         }
         messages[conv] = list
     }

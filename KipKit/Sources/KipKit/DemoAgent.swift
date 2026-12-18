@@ -63,8 +63,23 @@ public struct DemoAgent: AgentService {
                 (.assistant, "Here's a start: tent, sleeping bags, headlamps, a water filter, the camp stove, and layers for the cold nights.", 60 * 26),
             ]
         }
-        let messages = lines.enumerated().map { i, line in
+        var messages = lines.enumerated().map { i, line in
             ChatMessage(id: "\(conv)#\(i)", role: line.0, text: line.1, run: "run_demo_\(i / 2)", date: Self.ago(line.2))
+        }
+        if conv == Self.trip {
+            // A question you answered and something you allowed stay in the conversation.
+            let run = "run_demo_9"
+            messages += [
+                ChatMessage(id: "\(conv)#q", role: .assistant, text: "How many nights are you staying?", run: run,
+                            date: Self.ago(60 * 26 - 1), kind: .question, about: "tc_demo_nights"),
+                ChatMessage(id: "\(conv)#a", role: .user, text: "Two nights", run: run,
+                            date: Self.ago(60 * 26 - 2), kind: .answer, about: "tc_demo_nights"),
+                ChatMessage(id: "\(conv)#r", role: .user, text: "", run: run, date: Self.ago(60 * 26 - 2),
+                            kind: .record(Record(outcome: .allowed, title: "Saving to memory", target: "Camping pack list")),
+                            about: "tc_demo_memory"),
+                ChatMessage(id: "\(conv)#d", role: .assistant, text: "Saved. For two nights, add a second fuel canister and a warmer layer for Saturday.", run: run,
+                            date: Self.ago(60 * 26 - 3)),
+            ]
         }
         return ConversationHistory(id: conv, messages: messages)
     }
