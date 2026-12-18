@@ -8,7 +8,8 @@ import AppKit
 #endif
 
 /// Pairing with your Mac: a QR code from Kip on your Mac (or a link pasted here) pairs this
-/// device, and on the Mac itself, the devices paired with it.
+/// device, and on the Mac itself, the devices paired with it. Then the accounts the agent can
+/// use, like GitHub.
 struct SettingsView: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
@@ -25,6 +26,8 @@ struct SettingsView: View {
     @State private var scanning = false
     /// The websites you always allow.
     @State private var sites: [String]?
+    /// GitHub and other accounts the agent can use, when your Mac knows about them.
+    @State private var github: GitHubConnection?
 
     var body: some View {
         Form {
@@ -43,6 +46,8 @@ struct SettingsView: View {
                 PairedDevicesSection(devices: $devices)
 
                 AllowedSitesSection(sites: $sites)
+
+                ConnectionsSection(github: $github)
 
                 Section {
                     Button("Disconnect", role: .destructive) {
@@ -142,6 +147,7 @@ struct SettingsView: View {
         .task(id: store.isConnected) {
             devices = await PairedDevicesSection.load(from: store)
             sites = await AllowedSitesSection.load(from: store)
+            github = await ConnectionsSection.load(from: store)
         }
         .onAppear(perform: takePairing)
         .onChange(of: navigator.pairing) { takePairing() }

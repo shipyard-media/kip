@@ -1,0 +1,96 @@
+import XCTest
+@testable import KipKit
+
+final class ConnectionsTests: XCTestCase {
+    func testConnectedGitHubStatus() throws {
+        let json = #"{"provider":"github","name":"GitHub","configured":true,"state":"connected","install_url":"https://github.com/apps/kip-by-shipyard/installations/new","account":"toddw","account_name":"Todd","repositories":["shipyard-media/kip","shipyard-media/exeat"],"repositories_checked":"2026-12-18T04:10:00Z"}"#
+        let github = try JSONDecoder().decode(GitHubConnection.self, from: Data(json.utf8))
+        XCTAssertTrue(github.isConnected)
+        XCTAssertEqual(github.account, "toddw")
+        XCTAssertEqual(github.accountName, "Todd")
+        XCTAssertEqual(github.repositories, ["shipyard-media/kip", "shipyard-media/exeat"])
+        XCTAssertNotNil(github.repositoriesChecked)
+        XCTAssertEqual(github.chooseRepositoriesURL?.host, "github.com")
+        XCTAssertNil(github.signIn)
+    }
+
+    func testSigningInCarriesTheCode() throws {
+        let json = #"{"configured":true,"state":"signing_in","install_url":null,"sign_in":{"code":"WDJB-MJHT","url":"https://github.com/login/device","expires":"2026-12-18T04:25:00Z"}}"#
+        let github = try JSONDecoder().decode(GitHubConnection.self, from: Data(json.utf8))
+        XCTAssertEqual(github.state, .signingIn)
+        XCTAssertEqual(github.signIn?.code, "WDJB-MJHT")
+        XCTAssertEqual(github.signIn?.url.absoluteString, "https://github.com/login/device")
+        XCTAssertNotNil(github.signIn?.expires)
+    }
+
+    func testOnlyGitHubPagesAreOpened() throws {
+        let json = #"{"configured":true,"state":"signing_in","install_url":"https://evil.example/apps/x","sign_in":{"code":"AAAA-BBBB","url":"http://github.com/login/device"}}"#
+        let github = try JSONDecoder().decode(GitHubConnection.self, from: Data(json.utf8))
+        XCTAssertNil(github.chooseRepositoriesURL)
+        XCTAssertNil(github.signIn)
+    }
+
+    func testNotSetUpAndUnknownStates() throws {
+        let notSetUp = try JSONDecoder().decode(GitHubConnection.self, from: Data(#"{"configured":false,"state":"not_set_up","install_url":null}"#.utf8))
+        XCTAssertEqual(notSetUp.state, .notSetUp)
+        XCTAssertFalse(notSetUp.configured)
+        let later = try JSONDecoder().decode(GitHubConnection.self, from: Data(#"{"state":"something_new"}"#.utf8))
+        XCTAssertEqual(later.state, .unknown)
+    }
+
+    func testPullRequestLinksInAMessage() {
+        let text = "Opened https://github.com/shipyard-media/kip/pull/20 and (https://github.com/shipyard-media/exeat/pull/33). Same one again: https://github.com/shipyard-media/kip/pull/20/files"
+        let refs = PullRequestRef.find(in: text)
+        XCTAssertEqual(refs.map(\.id), ["shipyard-media/kip#20", "shipyard-media/exeat#33"])
+        XCTAssertEqual(refs.first?.url.absoluteString, "https://github.com/shipyard-media/kip/pull/20")
+    }
+
+    func testNotPullRequestLinksAreIgnored() {
+        XCTAssertTrue(PullRequestRef.find(in: "https://github.com/shipyard-media/kip/issues/4").isEmpty)
+        XCTAssertTrue(PullRequestRef.find(in: "https://github.com/../kip/pull/4").isEmpty)
+        XCTAssertTrue(PullRequestRef.find(in: "https://github.com/a/b/pull/x").isEmpty)
+        XCTAssertTrue(PullRequestRef.find(in: "https://gitlab.com/a/b/pull/4").isEmpty)
+        XCTAssertNil(PullRequestRef(owner: "a b", repo: "kip", number: 1))
+    }
+
+    func testPullRequestStatusAndMerge() throws {
+        let json = #"{"repo":"shipyard-media/kip","number":20,"title":"Connections","state":"open","merged":false,"draft":false,"mergeable":true,"mergeable_state":"clean","url":"https://github.com/shipyard-media/kip/pull/20","head":"claude/x","base":"main","checks":{"total":3,"passed":3,"failed":0,"running":0}}"#
+        let status = try JSONDecoder().decode(PullRequestStatus.self, from: Data(json.utf8))
+        XCTAssertTrue(status.isOpen)
+        XCTAssertTrue(status.canMerge)
+        XCTAssertEqual(status.checks.passed, 3)
+
+        var waiting = status
+        waiting.checks = .init(total: 3, passed: 1, failed: 0, running: 2)
+        XCTAssertFalse(waiting.canMerge)
+        var conflicted = status
+        conflicted.mergeable = false
+        XCTAssertFalse(conflicted.canMerge)
+        var unknown = status
+        unknown.mergeable = nil
+        XCTAssertTrue(unknown.canMerge)
+        var merged = status
+        merged.merged = true
+        XCTAssertFalse(merged.isOpen)
+    }
+
+    func testPullRequestApprovalShowsWhatItWouldOpen() {
+        let json = #"{"type":"approval","approval":{"id":"ap_9","label":"open a pull request in shipyard-media/kip","detail":"POST /repos/shipyard-media/kip/pulls","created":"2026-12-18T04:10:00Z","state":"pending","host":"api.github.com","expires":"2026-12-18T04:20:00Z","pull_request":{"repo":"shipyard-media/kip","title":"Add Connections","body":"Before: …","head":"claude/x","base":"main","draft":false}},"conv":"conv_1","run":"run_1"}"#
+        guard case .approval(let a)? = AgentEvent.decode(json) else { return XCTFail("not an approval") }
+        XCTAssertEqual(a.title, "Opening a pull request")
+        XCTAssertEqual(a.target, "shipyard-media/kip")
+        XCTAssertEqual(a.pullRequest?.title, "Add Connections")
+        XCTAssertEqual(a.pullRequest?.base, "main")
+    }
+
+    @MainActor
+    func testStoreWithoutAnAgentRefuses() async {
+        let store = ChatStore()
+        do {
+            _ = try await store.gitHub()
+            XCTFail("should throw")
+        } catch {
+            XCTAssertEqual(error as? AgentError, .notConnected)
+        }
+    }
+}

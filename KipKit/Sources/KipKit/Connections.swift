@@ -1,0 +1,230 @@
+import Foundation
+
+/// GitHub as your Mac sees it (`GET /v1/connections/github`): whether Kip is signed in, as
+/// whom, and which repositories you chose for Kip on GitHub.
+public struct GitHubConnection: Decodable, Hashable, Sendable {
+    public enum State: String, Hashable, Sendable {
+        /// This copy of Kip can't connect to GitHub yet.
+        case notSetUp = "not_set_up"
+        case notConnected = "not_connected"
+        /// Waiting for you to type the code on GitHub.
+        case signingIn = "signing_in"
+        case connected
+        /// The sign-in ran out (GitHub keeps it for six months unused); sign in again.
+        case needsSignIn = "needs_sign_in"
+        case unknown
+    }
+
+    /// The code to type on GitHub, and where.
+    public struct SignIn: Hashable, Sendable, Identifiable {
+        public var code: String
+        public var url: URL
+        public var expires: Date?
+
+        public init(code: String, url: URL, expires: Date? = nil) {
+            self.code = code
+            self.url = url
+            self.expires = expires
+        }
+
+        public var id: String { code }
+    }
+
+    public var configured: Bool
+    public var state: State
+    /// Your GitHub user name.
+    public var account: String?
+    public var accountName: String?
+    /// `owner/name`, the repositories you chose for Kip on GitHub.
+    public var repositories: [String]
+    public var repositoriesChecked: Date?
+    /// Where you choose which repositories Kip may use.
+    public var chooseRepositoriesURL: URL?
+    public var signIn: SignIn?
+    /// Why the last sign-in didn't finish, in plain words.
+    public var problem: String?
+
+    public init(configured: Bool = true, state: State, account: String? = nil, accountName: String? = nil, repositories: [String] = [], repositoriesChecked: Date? = nil, chooseRepositoriesURL: URL? = nil, signIn: SignIn? = nil, problem: String? = nil) {
+        self.configured = configured
+        self.state = state
+        self.account = account
+        self.accountName = accountName
+        self.repositories = repositories
+        self.repositoriesChecked = repositoriesChecked
+        self.chooseRepositoriesURL = chooseRepositoriesURL
+        self.signIn = signIn
+        self.problem = problem
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case configured, state, account, repositories, error
+        case accountName = "account_name"
+        case repositoriesChecked = "repositories_checked"
+        case installURL = "install_url"
+        case signIn = "sign_in"
+    }
+
+    struct WireSignIn: Decodable {
+        var code: String
+        var url: String
+        var expires: String?
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        configured = try c.decodeIfPresent(Bool.self, forKey: .configured) ?? false
+        state = State(rawValue: try c.decodeIfPresent(String.self, forKey: .state) ?? "") ?? .unknown
+        account = try c.decodeIfPresent(String.self, forKey: .account)
+        accountName = try c.decodeIfPresent(String.self, forKey: .accountName)
+        repositories = try c.decodeIfPresent([String].self, forKey: .repositories) ?? []
+        repositoriesChecked = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .repositoriesChecked))
+        chooseRepositoriesURL = Self.githubURL(try c.decodeIfPresent(String.self, forKey: .installURL))
+        problem = try c.decodeIfPresent(String.self, forKey: .error)
+        if let wire = try c.decodeIfPresent(WireSignIn.self, forKey: .signIn), let url = Self.githubURL(wire.url) {
+            signIn = SignIn(code: wire.code, url: url, expires: Timestamp.date(wire.expires))
+        } else {
+            signIn = nil
+        }
+    }
+
+    /// Kip opens only GitHub's own pages from here, whatever the Mac sends.
+    static func githubURL(_ text: String?) -> URL? {
+        guard let text, let url = URL(string: text), url.scheme == "https", url.host == "github.com" else { return nil }
+        return url
+    }
+
+    public var isConnected: Bool { state == .connected }
+}
+
+/// A pull request on GitHub, by repository and number.
+public struct PullRequestRef: Hashable, Sendable, Identifiable {
+    public var owner: String
+    public var repo: String
+    public var number: Int
+
+    public init?(owner: String, repo: String, number: Int) {
+        guard Self.isName(owner), Self.isName(repo), number > 0 else { return nil }
+        self.owner = owner
+        self.repo = repo
+        self.number = number
+    }
+
+    public var id: String { "\(owner)/\(repo)#\(number)" }
+    public var fullName: String { "\(owner)/\(repo)" }
+    public var url: URL { URL(string: "https://github.com/\(owner)/\(repo)/pull/\(number)")! }
+
+    /// Pull request links in a message, in order, each once.
+    public static func find(in text: String) -> [PullRequestRef] {
+        var found: [PullRequestRef] = []
+        var rest = Substring(text)
+        let marker = "https://github.com/"
+        while let start = rest.range(of: marker) {
+            rest = rest[start.upperBound...]
+            let tail = rest.prefix { !$0.isWhitespace && !")]>\"'`".contains($0) }
+            let parts = tail.split(separator: "/", omittingEmptySubsequences: false)
+            if parts.count >= 4, parts[2] == "pull",
+               let number = Int(parts[3].prefix { $0.isASCII && $0.isNumber }),
+               let ref = PullRequestRef(owner: String(parts[0]), repo: String(parts[1]), number: number),
+               !found.contains(ref) {
+                found.append(ref)
+            }
+        }
+        return found
+    }
+
+    /// GitHub's names: letters, digits, `-`, `_` and `.`, never `.` or `..` alone.
+    static func isName(_ s: String) -> Bool {
+        guard !s.isEmpty, s.count <= 100, s != ".", s != ".." else { return false }
+        return s.unicodeScalars.allSatisfy {
+            ($0.isASCII && CharacterSet.alphanumerics.contains($0)) || $0 == "-" || $0 == "_" || $0 == "."
+        }
+    }
+}
+
+/// Where a pull request stands, with its checks: `GET /v1/connections/github/pulls/{o}/{r}/{n}`.
+public struct PullRequestStatus: Decodable, Hashable, Sendable {
+    public struct Checks: Decodable, Hashable, Sendable {
+        public var total: Int
+        public var passed: Int
+        public var failed: Int
+        public var running: Int
+
+        public init(total: Int = 0, passed: Int = 0, failed: Int = 0, running: Int = 0) {
+            self.total = total
+            self.passed = passed
+            self.failed = failed
+            self.running = running
+        }
+    }
+
+    public var title: String
+    public var state: String
+    public var merged: Bool
+    public var draft: Bool
+    /// nil while GitHub is still working it out.
+    public var mergeable: Bool?
+    public var head: String
+    public var base: String
+    public var checks: Checks
+
+    public init(title: String, state: String = "open", merged: Bool = false, draft: Bool = false, mergeable: Bool? = true, head: String = "", base: String = "", checks: Checks = Checks()) {
+        self.title = title
+        self.state = state
+        self.merged = merged
+        self.draft = draft
+        self.mergeable = mergeable
+        self.head = head
+        self.base = base
+        self.checks = checks
+    }
+
+    enum CodingKeys: String, CodingKey { case title, state, merged, draft, mergeable, head, base, checks }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
+        merged = try c.decodeIfPresent(Bool.self, forKey: .merged) ?? false
+        draft = try c.decodeIfPresent(Bool.self, forKey: .draft) ?? false
+        mergeable = try c.decodeIfPresent(Bool.self, forKey: .mergeable)
+        head = try c.decodeIfPresent(String.self, forKey: .head) ?? ""
+        base = try c.decodeIfPresent(String.self, forKey: .base) ?? ""
+        checks = try c.decodeIfPresent(Checks.self, forKey: .checks) ?? Checks()
+    }
+
+    public var isOpen: Bool { state == "open" && !merged }
+    /// Whether Merge is worth offering. GitHub still has the last word.
+    public var canMerge: Bool { isOpen && !draft && mergeable != false && checks.running == 0 && checks.failed == 0 }
+}
+
+/// A pull request the agent wants to open, shown on its approval card.
+public struct PullRequestProposal: Decodable, Hashable, Sendable {
+    public var repo: String
+    public var title: String
+    /// The start of the description.
+    public var body: String
+    public var head: String
+    public var base: String
+    public var draft: Bool
+
+    public init(repo: String = "", title: String, body: String = "", head: String = "", base: String = "", draft: Bool = false) {
+        self.repo = repo
+        self.title = title
+        self.body = body
+        self.head = head
+        self.base = base
+        self.draft = draft
+    }
+
+    enum CodingKeys: String, CodingKey { case repo, title, body, head, base, draft }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        repo = try c.decodeIfPresent(String.self, forKey: .repo) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        head = try c.decodeIfPresent(String.self, forKey: .head) ?? ""
+        base = try c.decodeIfPresent(String.self, forKey: .base) ?? ""
+        draft = try c.decodeIfPresent(Bool.self, forKey: .draft) ?? false
+    }
+}

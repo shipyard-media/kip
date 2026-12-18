@@ -231,6 +231,12 @@ struct ConversationView: View {
                     Task { await store.retry(message, in: conv) }
                 }
                 .padding(.bottom, grouped ? 2 : 10)
+                if message.role == .assistant, message.status == .sent {
+                    ForEach(Array(PullRequestRef.find(in: message.text).prefix(3))) { ref in
+                        PullRequestCard(ref: ref)
+                            .padding(.bottom, 10)
+                    }
+                }
             }
         case .preview(let preview):
             PreviewCard(preview: preview)

@@ -289,8 +289,10 @@ public struct Approval: Identifiable, Hashable, Sendable {
     /// For a `.site` ask, the website as people know it: "linkedin.com", not
     /// "www.linkedin.com:443".
     public var site: String?
+    /// When the agent wants to open a pull request on GitHub: what it would open.
+    public var pullRequest: PullRequestProposal?
 
-    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil) {
+    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -303,6 +305,7 @@ public struct Approval: Identifiable, Hashable, Sendable {
         self.state = state
         self.timeoutSecs = timeoutSecs
         self.site = site
+        self.pullRequest = pullRequest
     }
 
     public var isPending: Bool { state == "pending" }
@@ -362,6 +365,7 @@ struct ExeatApproval: Decodable {
     var host: String?
     var expires: String?
     var site: String?
+    var pull_request: PullRequestProposal?
 
     var approval: Approval {
         let created = Timestamp.date(created)
@@ -382,7 +386,10 @@ struct ExeatApproval: Decodable {
                 site: site
             )
         }
-        let plain = ToolLabel.approval(tool: nil, label: label ?? host.map { "connect \($0)" })
+        var plain = ToolLabel.approval(tool: nil, label: label ?? host.map { "connect \($0)" })
+        if let pull_request {
+            plain = (String(localized: "Opening a pull request"), pull_request.repo.isEmpty ? nil : pull_request.repo)
+        }
         return Approval(
             id: id,
             kind: .sandbox,
@@ -391,7 +398,8 @@ struct ExeatApproval: Decodable {
             detail: detail,
             created: created,
             state: state ?? "pending",
-            timeoutSecs: timeout
+            timeoutSecs: timeout,
+            pullRequest: pull_request
         )
     }
 
@@ -427,13 +435,14 @@ struct EventApproval: Decodable {
     var host: String?
     var expires: String?
     var site: String?
+    var pull_request: PullRequestProposal?
 
     var isExeat: Bool { id.hasPrefix("ap_") }
 
     func approval(conv eventConv: String?, run eventRun: String?) -> Approval {
         var a: Approval
         if isExeat {
-            a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires, site: site).approval
+            a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires, site: site, pull_request: pull_request).approval
         } else {
             a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs).approval
         }
