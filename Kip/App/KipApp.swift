@@ -26,6 +26,9 @@ struct KipApp: App {
                     .keyboardShortcut("n")
                     .disabled(!store.isSetUp)
             }
+            CommandGroup(replacing: .appInfo) {
+                Button("About Kip") { AboutPanel.show() }
+            }
         }
         #endif
 

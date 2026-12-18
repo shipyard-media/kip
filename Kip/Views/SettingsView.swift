@@ -91,6 +91,10 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            #if os(iOS)
+            AboutSection()
+            #endif
         }
         .formStyle(.grouped)
         .navigationTitle("Settings")

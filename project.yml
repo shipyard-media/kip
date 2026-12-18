@@ -62,5 +62,15 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: YES
         LOCALIZATION_PREFERS_STRING_CATALOGS: YES
         ENABLE_PREVIEWS: YES
-        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        # Off so the build-info script below can read the git checkout (a worktree's lives
+        # outside the folder) and write the built Info.plist. It's the target's only script.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    postBuildScripts:
+      # Writes the build number, the build date and the commit into the built Info.plist on
+      # every build, before signing; Settings (iPhone, iPad) and About Kip (Mac) show them.
+      - name: Stamp build info
+        script: '"${SRCROOT}/scripts/stamp-build-info.sh"'
+        inputFiles:
+          - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)
+        basedOnDependencyAnalysis: false
     scheme: {}

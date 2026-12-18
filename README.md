@@ -54,6 +54,8 @@ open Kip.xcodeproj       # the Kip scheme runs on My Mac, an iPhone or an iPad
 
 The project signs ad hoc by default, so the Mac app and the Simulator run with no developer account. To run on your own iPhone or iPad, copy `Config/Signing.local.xcconfig.example` to `Config/Signing.local.xcconfig` (git-ignored) and set your team.
 
+Every build stamps which build it is into the app (`scripts/stamp-build-info.sh`, run by Xcode before signing): the build number is the checkout's commit count, plus the build date and the short commit, marked when there were changes that weren't committed. iPhone and iPad show them at the bottom of Settings, under About Kip; the Mac shows them in Kip > About Kip. The version itself is `MARKETING_VERSION` in `project.yml`.
+
 KipKit, the model and networking, builds and tests on its own:
 
 ```sh
@@ -67,7 +69,7 @@ swift test --package-path KipKit
 ## Layout
 
 - `Kip/`: the app (one target for the Mac, iPhone and iPad).
-  - `App/`: the app and its navigation.
+  - `App/`: the app, its navigation and the Mac's About window.
   - `Views/`: the sidebar, conversation, message bubbles, composer, approvals and settings.
   - `Resources/`: the asset catalog (the accent color, the incoming bubble color and the app icon), Info.plist additions, the Mac entitlements and the privacy manifest.
 - `KipKit/`: a Swift package with the planloopd client, its event stream, and `ChatStore`, the app's state.
