@@ -1,18 +1,49 @@
+import KipKit
 import SwiftUI
 
-/// The message field at the bottom of a conversation, with Send (or Stop while the agent works).
+/// The message field at the bottom of a conversation, with Send (or Stop while the agent works),
+/// and + for photos and files, which show above the text until you send.
 struct Composer: View {
     @Binding var text: String
+    @Binding var attachments: [OutgoingAttachment]
+    /// Whether your Mac takes photos and files; an older one doesn't, and + stays hidden.
+    var canAttach: Bool
     var isWorking: Bool
     var focus: FocusState<Bool>.Binding
     var onSend: () -> Void
     var onStop: () -> Void
+    var onAttach: ([IncomingItem]) -> Void = { _ in }
 
     private var canSend: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
     }
 
     var body: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            if canAttach {
+                AttachButton(remaining: AttachmentLimits.perMessage - attachments.count, onAdd: onAttach)
+                    #if os(macOS)
+                    .padding(.bottom, 2)
+                    #endif
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                if !attachments.isEmpty {
+                    AttachmentTray(attachments: $attachments)
+                }
+                field
+            }
+            .modifier(FieldBackground())
+        }
+        .animation(.snappy, value: attachments.map(\.id))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .modifier(BarBackground())
+        #if os(macOS)
+        .modifier(PasteAttachments(isActive: canAttach && focus.wrappedValue, onPaste: onAttach))
+        #endif
+    }
+
+    private var field: some View {
         HStack(alignment: .bottom, spacing: 8) {
             TextField("Message", text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
@@ -26,10 +57,6 @@ struct Composer: View {
                 .padding(.trailing, 4)
                 .padding(.bottom, 4)
         }
-        .modifier(FieldBackground())
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .modifier(BarBackground())
     }
 
     @ViewBuilder

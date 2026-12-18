@@ -91,14 +91,17 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     public var run: String?
     public var date: Date?
     public var status: Status
+    /// Photos and files sent with it.
+    public var attachments: [Attachment]
 
-    public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent) {
+    public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent, attachments: [Attachment] = []) {
         self.id = id
         self.role = role
         self.text = text
         self.run = run
         self.date = date
         self.status = status
+        self.attachments = attachments
     }
 }
 
@@ -113,7 +116,8 @@ public struct ConversationHistory: Decodable, Sendable {
         var ts: String?
         var run: String?
         var role: ChatMessage.Role
-        var content: String
+        var content: String?
+        var attachments: [Attachment]?
     }
 
     enum CodingKeys: String, CodingKey {
@@ -126,7 +130,8 @@ public struct ConversationHistory: Decodable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         let conv = id
         messages = try c.decode([Line].self, forKey: .messages).map {
-            ChatMessage(id: "\(conv)#\($0.seq)", role: $0.role, text: $0.content, run: $0.run, date: Timestamp.date($0.ts))
+            ChatMessage(id: "\(conv)#\($0.seq)", role: $0.role, text: $0.content ?? "", run: $0.run,
+                        date: Timestamp.date($0.ts), attachments: $0.attachments ?? [])
         }
         activeRun = try c.decodeIfPresent(String.self, forKey: .activeRun)
     }

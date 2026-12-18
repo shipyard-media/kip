@@ -17,6 +17,12 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
     case unreachable(String)
     case server(Int, String)
     case badResponse
+    /// Your Mac's agent is too old to take photos and files.
+    case attachmentsUnsupported
+    case attachmentTooLarge
+    /// It looks like a private key or certificate, which never leaves your devices.
+    case attachmentPrivate
+    case attachmentEmpty
 
     public var errorDescription: String? {
         switch self {
@@ -34,6 +40,14 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
             return message
         case .badResponse:
             return "Your Mac sent something Kip doesn't understand. Updating Kip on both devices may help."
+        case .attachmentsUnsupported:
+            return "Your Mac can't take photos or files yet. Updating Kip on your Mac may help."
+        case .attachmentTooLarge:
+            return "That's too big to send. Photos can be up to 20 MB and other files up to 50 MB."
+        case .attachmentPrivate:
+            return "That looks like a private key or certificate, so Kip didn't send it."
+        case .attachmentEmpty:
+            return "That file is empty."
         }
     }
 }
@@ -46,6 +60,12 @@ public protocol AgentService: Sendable {
     func history(_ conv: String) async throws -> ConversationHistory
     /// Posts a message; returns the run it started.
     func send(_ text: String, to conv: String) async throws -> String
+    /// Gives your Mac a photo or file for a message you're about to send in `conv`.
+    func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment
+    /// Posts a message with photos and files already uploaded; returns the run it started.
+    func send(_ text: String, attachments: [String], to conv: String) async throws -> String
+    /// A photo or file from a conversation, as it was sent.
+    func attachmentData(_ id: String, in conv: String) async throws -> Data
     func cancel(run: String) async throws
     func approvals() async throws -> [Approval]
     func approve(_ id: String) async throws
@@ -61,6 +81,19 @@ public protocol AgentService: Sendable {
 }
 
 public extension AgentService {
+    func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
+        throw AgentError.attachmentsUnsupported
+    }
+
+    func send(_ text: String, attachments: [String], to conv: String) async throws -> String {
+        guard attachments.isEmpty else { throw AgentError.attachmentsUnsupported }
+        return try await send(text, to: conv)
+    }
+
+    func attachmentData(_ id: String, in conv: String) async throws -> Data {
+        throw AgentError.attachmentsUnsupported
+    }
+
     func devices() async throws -> [PairedDevice] { throw AgentError.notAllowed }
     func newPairingCode() async throws -> PairingOffer { throw AgentError.notAllowed }
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
@@ -191,6 +224,64 @@ public struct AgentClient: AgentService {
         struct Started: Decodable { var run: String }
         let safe = try Self.segment(conv)
         return try await (send("POST", "v1/conversations/\(safe)/messages", body: ["content": text]) as Started).run
+    }
+
+    public func send(_ text: String, attachments: [String], to conv: String) async throws -> String {
+        struct Body: Encodable { var content: String; var attachments: [String] }
+        struct Started: Decodable { var run: String }
+        let safe = try Self.segment(conv)
+        for id in attachments { _ = try Self.segment(id) }
+        let body = Body(content: text, attachments: attachments)
+        return try await (send("POST", "v1/conversations/\(safe)/messages", body: body) as Started).run
+    }
+
+    public func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
+        let safe = try Self.segment(conv)
+        var request = makeRequest("POST", "v1/conversations/\(safe)/attachments")
+        request.url = Self.withName(attachment.name, request.url!)
+        request.setValue(attachment.type, forHTTPHeaderField: "Content-Type")
+        // A 50 MB file over a phone's connection takes a while.
+        request.timeoutInterval = 5 * 60
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.upload(for: request, from: attachment.data)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        try Self.check(response, body: data)
+        do {
+            return try JSONDecoder().decode(Attachment.self, from: data)
+        } catch {
+            throw AgentError.badResponse
+        }
+    }
+
+    public func attachmentData(_ id: String, in conv: String) async throws -> Data {
+        let safeConv = try Self.segment(conv)
+        let safe = try Self.segment(id)
+        var request = makeRequest("GET", "v1/conversations/\(safeConv)/attachments/\(safe)", accept: "*/*")
+        request.timeoutInterval = 5 * 60
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        try Self.check(response, body: data)
+        return data
+    }
+
+    /// `?name=` with everything but letters, digits and `-._~` escaped: your Mac reads `+` as
+    /// a space, so "a+b.txt" has to go as `a%2Bb.txt`.
+    static func withName(_ name: String, _ url: URL) -> URL {
+        var allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        allowed.insert(charactersIn: "-._~")
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        parts?.percentEncodedQuery = "name=" + encoded
+        return parts?.url ?? url
     }
 
     public func cancel(run: String) async throws {
@@ -356,9 +447,14 @@ public struct AgentClient: AgentService {
         case "bad_code": throw AgentError.badCode
         case "not_admin": throw AgentError.notAllowed
         case "unpaired": throw AgentError.unauthorized
+        case "too_large": throw AgentError.attachmentTooLarge
+        case "secret_file": throw AgentError.attachmentPrivate
+        case "empty": throw AgentError.attachmentEmpty
         default: break
         }
         if http.statusCode == 401 { throw AgentError.unauthorized }
+        // Too big for your Mac to even read: no code, only the status.
+        if http.statusCode == 413 { throw AgentError.attachmentTooLarge }
         let message = problem?.error ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
         throw AgentError.server(http.statusCode, message)
     }

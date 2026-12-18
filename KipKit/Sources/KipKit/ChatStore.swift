@@ -30,11 +30,18 @@ public final class ChatStore {
     public private(set) var approvals: [Approval] = []
     /// A failed action to show once (approving after it expired, for instance).
     public var alert: String?
+    /// Small previews of photos in conversations, by attachment id.
+    public private(set) var previews: [String: Data] = [:]
 
     private var service: (any AgentService)?
     private var streamTask: Task<Void, Never>?
     private let saved: AddressStore?
     private var opened: Set<String> = []
+    /// Photos and files in messages that haven't reached your Mac yet, kept for Try Again.
+    private var outgoing: [String: OutgoingAttachment] = [:]
+    /// Copies of photos and files opened from a conversation, for Quick Look.
+    private var files: [String: URL] = [:]
+    private var loadingPreviews: Set<String> = []
 
     /// A store with no agent and nothing saved: for previews and tests.
     public init(service: (any AgentService)? = nil, address: AgentAddress? = nil) {
@@ -73,6 +80,9 @@ public final class ChatStore {
     public var isConnected: Bool { connection == .connected }
 
     public var pendingApprovals: [Approval] { approvals.filter(\.isPending) }
+
+    /// Whether your Mac takes photos and files. An older agent doesn't, so Kip doesn't offer them.
+    public var canAttach: Bool { agent?.capabilities.contains("attachments") ?? false }
 
     // MARK: Connecting
 
@@ -151,6 +161,9 @@ public final class ChatStore {
         activeRuns = [:]
         activity = [:]
         opened = []
+        previews = [:]
+        outgoing = [:]
+        files = [:]
     }
 
     /// Reloads the conversation list, the approvals and every open conversation.
@@ -208,17 +221,18 @@ public final class ChatStore {
         }
     }
 
-    /// Sends a message, starting a conversation first when `conv` is nil. Returns the
-    /// conversation it went to.
+    /// Sends a message, with any photos and files, starting a conversation first when `conv`
+    /// is nil. Returns the conversation it went to.
     @discardableResult
-    public func send(_ text: String, in conv: String?) async -> String? {
+    public func send(_ text: String, attachments: [OutgoingAttachment] = [], in conv: String?) async -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let service else { return conv }
+        guard !text.isEmpty || !attachments.isEmpty, let service else { return conv }
+        let title = text.isEmpty ? attachments.first?.name ?? "" : text
         var target = conv
         if target == nil {
             do {
                 let id = try await service.createConversation()
-                conversations.insert(ConversationSummary(id: id, title: String(text.prefix(60)), updated: Date()), at: 0)
+                conversations.insert(ConversationSummary(id: id, title: String(title.prefix(60)), updated: Date()), at: 0)
                 opened.insert(id)
                 messages[id] = []
                 target = id
@@ -228,27 +242,103 @@ public final class ChatStore {
             }
         }
         guard let target else { return nil }
-        let local = ChatMessage(id: "local-\(UUID().uuidString)", role: .user, text: text, date: Date(), status: .sending)
+        for a in attachments {
+            outgoing[a.id] = a
+            if let thumbnail = a.thumbnail { previews[a.id] = thumbnail }
+        }
+        let local = ChatMessage(id: "local-\(UUID().uuidString)", role: .user, text: text, date: Date(),
+                                status: .sending, attachments: attachments.map(\.attachment))
         messages[target, default: []].append(local)
         runErrors[target] = nil
-        bump(target, title: text)
+        bump(target, title: title)
+        await deliver(local.id, in: target)
+        return target
+    }
+
+    /// Uploads what's still only on this device, then posts the message. A failure leaves
+    /// the message to try again, keeping what already reached your Mac.
+    private func deliver(_ id: String, in conv: String) async {
+        guard let service, let local = messages[conv]?.first(where: { $0.id == id }) else { return }
         do {
-            let run = try await service.send(text, to: target)
-            update(local.id, in: target) {
+            var ids: [String] = []
+            for attachment in local.attachments {
+                guard attachment.isLocal else {
+                    ids.append(attachment.id)
+                    continue
+                }
+                guard let pending = outgoing[attachment.id] else { throw AttachmentProblem.unreadable(attachment.name) }
+                let uploaded = try await service.upload(pending, to: conv)
+                ids.append(uploaded.id)
+                if let preview = previews[attachment.id] { previews[uploaded.id] = preview }
+                outgoing[attachment.id] = nil
+                update(id, in: conv) { message in
+                    if let i = message.attachments.firstIndex(where: { $0.id == attachment.id }) {
+                        message.attachments[i] = uploaded
+                    }
+                }
+            }
+            let run: String
+            if ids.isEmpty {
+                run = try await service.send(local.text, to: conv)
+            } else {
+                run = try await service.send(local.text, attachments: ids, to: conv)
+            }
+            update(id, in: conv) {
                 $0.status = .sent
                 $0.run = run
             }
-            if activeRuns[target] == nil { activeRuns[target] = run }
+            if activeRuns[conv] == nil { activeRuns[conv] = run }
         } catch {
-            update(local.id, in: target) { $0.status = .failed(self.message(for: error)) }
+            update(id, in: conv) { $0.status = .failed(self.message(for: error)) }
         }
-        return target
     }
 
     /// Sends a message that failed again.
     public func retry(_ message: ChatMessage, in conv: String) async {
-        messages[conv]?.removeAll { $0.id == message.id }
-        await send(message.text, in: conv)
+        guard let i = messages[conv]?.firstIndex(where: { $0.id == message.id }) else { return }
+        var again = messages[conv]!.remove(at: i)
+        again.status = .sending
+        again.date = Date()
+        messages[conv, default: []].append(again)
+        runErrors[conv] = nil
+        await deliver(again.id, in: conv)
+    }
+
+    // MARK: Photos and files
+
+    /// A small preview of a photo in a conversation, fetched from your Mac the first time.
+    public func loadPreview(of attachment: Attachment, in conv: String) async {
+        guard attachment.isImage, previews[attachment.id] == nil, !attachment.isLocal,
+              !loadingPreviews.contains(attachment.id), let service else { return }
+        loadingPreviews.insert(attachment.id)
+        defer { loadingPreviews.remove(attachment.id) }
+        guard let data = try? await service.attachmentData(attachment.id, in: conv) else { return }
+        #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        previews[attachment.id] = AttachmentPreparer.thumbnail(of: data) ?? data
+        #else
+        previews[attachment.id] = data
+        #endif
+    }
+
+    /// A copy of a photo or file on this device, named as it was sent, for Quick Look and
+    /// Share. Throws when your Mac can't be reached.
+    public func file(for attachment: Attachment, in conv: String) async throws -> URL {
+        if let url = files[attachment.id], FileManager.default.fileExists(atPath: url.path) { return url }
+        let data: Data
+        if let pending = outgoing[attachment.id] {
+            data = pending.data
+        } else {
+            guard let service else { throw AgentError.notConnected }
+            data = try await service.attachmentData(attachment.id, in: conv)
+        }
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Attachments", isDirectory: true)
+            .appendingPathComponent(attachment.id, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(AttachmentNames.clean(attachment.name, fallback: attachment.displayName))
+        try data.write(to: url, options: .atomic)
+        files[attachment.id] = url
+        return url
     }
 
     /// Asks the agent to stop the run in this conversation.

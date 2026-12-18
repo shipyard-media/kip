@@ -46,6 +46,9 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Kip
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Kip connects to your agent on your own network."
+        # Take Photo on iPhone and iPad. Photos you pick from your library go through Apple's
+        # picker, which needs no permission, and the Mac app never uses the camera.
+        "INFOPLIST_KEY_NSCameraUsageDescription[sdk=iphone*]": "Kip uses the camera to take photos you send in a message."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
@@ -55,7 +58,7 @@ targets:
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
-        # The Mac app is sandboxed with outgoing network access only.
+        # The Mac app is sandboxed: outgoing network access, and reading the files you choose to send.
         CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: Kip/Resources/Kip.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor

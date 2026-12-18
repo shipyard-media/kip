@@ -10,6 +10,7 @@ What it does today:
 - **What the agent is doing:** a typing indicator, and what it's doing in plain words ("Reading a file", "Running a command").
 - **Approvals:** when the agent wants your OK, asks you a question, or wants access to something, it shows up in the conversation and under Approvals in the sidebar.
 - **Pairing:** Kip on the Mac shows a QR code; an iPhone or iPad pairs by pointing its Camera at it. Each device gets its own token, and the Mac can remove any of them.
+- **Photos and files:** + beside the message field adds photos (Photo Library, or Take Photo on iPhone and iPad) and files; on the Mac and iPad you can also drag them into a conversation, and on the Mac paste them with ⌘V. They show above the text until you send, and in your message after. Photos are resized to at most 2048 pixels on the long edge and lose their location before they leave the device (`AttachmentPreparer`); your Mac copies everything into the agent's project folder so its tools can open it, and shows photos to models that can see. Up to 10 a message, photos up to 20 MB, other files up to 50 MB. + only shows when your Mac's agent takes attachments.
 
 Kip never names the pieces the agent is built from (planloop, exeat, musterbook) in what it shows: tool names become plain words (`ToolLabel`), and the agent's error codes become plain sentences (`AgentError`).
 - **Stop:** stops a run in progress.

@@ -21,7 +21,7 @@ public struct DemoAgent: AgentService {
     private static let dentist = "conv_demo_dentist"
 
     public func health() async throws -> AgentHealth {
-        AgentHealth(name: "planloop", version: "0.1.0", apiVersion: 1, capabilities: ["history"])
+        AgentHealth(name: "planloop", version: "0.1.0", apiVersion: 1, capabilities: ["history", "attachments"])
     }
 
     public func conversations() async throws -> [ConversationSummary] {
@@ -71,6 +71,15 @@ public struct DemoAgent: AgentService {
 
     public func send(_ text: String, to conv: String) async throws -> String {
         "run_demo_\(UUID().uuidString.prefix(8).lowercased())"
+    }
+
+    public func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
+        Attachment(id: "att_demo_\(UUID().uuidString.prefix(8).lowercased())", name: attachment.name,
+                   type: attachment.type, size: attachment.data.count, kind: attachment.kind)
+    }
+
+    public func send(_ text: String, attachments: [String], to conv: String) async throws -> String {
+        try await send(text, to: conv)
     }
 
     public func cancel(run: String) async throws {}

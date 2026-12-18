@@ -9,6 +9,8 @@ struct ConversationView: View {
     let conv: String?
 
     @State private var draft = ""
+    @State private var attachments: [OutgoingAttachment] = []
+    @State private var dropping = false
     @FocusState private var composing: Bool
 
     var body: some View {
@@ -48,20 +50,37 @@ struct ConversationView: View {
             }
         }
         .overlay {
-            if conv == nil, draft.isEmpty {
+            if conv == nil, draft.isEmpty, attachments.isEmpty {
                 ContentUnavailableView("New Message", systemImage: "square.and.pencil",
                                        description: Text("Ask your agent anything."))
                     .allowsHitTesting(false)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Composer(text: $draft, isWorking: conv.map(store.isWorking(in:)) ?? false, focus: $composing) {
+            Composer(text: $draft, attachments: $attachments, canAttach: store.canAttach,
+                     isWorking: conv.map(store.isWorking(in:)) ?? false, focus: $composing) {
                 send()
             } onStop: {
                 guard let conv else { return }
                 Task { await store.stopRun(in: conv) }
+            } onAttach: { items in
+                attach(items)
             }
             .disabled(!store.isSetUp)
+        }
+        // Drop photos and files anywhere in the conversation to add them to your message.
+        .onDrop(of: [.fileURL, .image], isTargeted: $dropping) { providers in
+            guard store.canAttach, store.isSetUp else { return false }
+            attach(providers.map(IncomingItem.provider))
+            return true
+        }
+        .overlay {
+            if dropping, store.canAttach {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                    .padding(4)
+                    .allowsHitTesting(false)
+            }
         }
         .navigationTitle(conv.map(store.title(of:)) ?? String(localized: "New Message"))
         #if os(iOS)
@@ -118,7 +137,7 @@ struct ConversationView: View {
                 .padding(.bottom, 6)
                 .frame(maxWidth: .infinity)
         case .message(let message, let grouped):
-            MessageBubble(message: message) {
+            MessageBubble(message: message, conv: conv) {
                 guard let conv else { return }
                 Task { await store.retry(message, in: conv) }
             }
@@ -165,15 +184,28 @@ struct ConversationView: View {
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        let files = attachments
+        guard !text.isEmpty || !files.isEmpty else { return }
         draft = ""
+        attachments = []
         let current = conv
         Task {
-            if let sentTo = await store.send(text, in: current), current == nil {
+            if let sentTo = await store.send(text, attachments: files, in: current), current == nil {
                 navigator.selection = .conversation(sentTo)
             } else if current == nil {
                 draft = text
+                attachments = files
             }
+        }
+    }
+
+    /// Adds photos and files to the message you're writing, and says why any couldn't be.
+    private func attach(_ items: [IncomingItem]) {
+        Task {
+            if let problem = await AttachmentIntake.add(items, to: $attachments) {
+                store.alert = problem.localizedDescription
+            }
+            composing = true
         }
     }
 }
