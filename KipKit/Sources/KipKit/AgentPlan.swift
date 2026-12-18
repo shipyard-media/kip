@@ -95,12 +95,3 @@ public struct AgentPlan: Decodable, Hashable, Sendable {
         isWorthShowing && (working || !isFinished)
     }
 }
-
-/// Decodes a value, or nil when that one element doesn't decode.
-private struct Lenient<T: Decodable>: Decodable {
-    var value: T?
-
-    init(from decoder: Decoder) throws {
-        value = try? T(from: decoder)
-    }
-}
