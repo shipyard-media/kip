@@ -85,20 +85,69 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
         case streaming
     }
 
+    /// Most rows are plain messages. The rest keep what waited for you in the conversation
+    /// once it's answered: the agent's question, your answer, or what you decided.
+    public enum Kind: Hashable, Sendable {
+        case message
+        /// The agent asked you this (the text). Shown as its message once you've answered.
+        case question
+        /// Your answer to a question (the text).
+        case answer
+        /// One line on what became of something that waited for you: "Allowed", "Not answered".
+        case record(Record)
+    }
+
     public var id: String
     public var role: Role
     public var text: String
     public var run: String?
     public var date: Date?
     public var status: Status
+    public var kind: Kind
+    /// The question or approval a question, answer or record is about.
+    public var about: String?
 
-    public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent) {
+    public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent, kind: Kind = .message, about: String? = nil) {
         self.id = id
         self.role = role
         self.text = text
         self.run = run
         self.date = date
         self.status = status
+        self.kind = kind
+        self.about = about
+    }
+
+    /// A bubble, as opposed to a one-line record.
+    public var isBubble: Bool {
+        if case .record = kind { return false }
+        return true
+    }
+}
+
+/// What became of something that waited for you, kept in the conversation as one line.
+public struct Record: Hashable, Sendable {
+    public enum Outcome: Hashable, Sendable {
+        /// You allowed it.
+        case allowed
+        /// You didn't allow it.
+        case denied
+        /// You chose not to answer the question.
+        case declined
+        /// Nobody answered in time, or the agent stopped first, so it didn't go ahead.
+        case unanswered
+    }
+
+    public var outcome: Outcome
+    /// What it was, in plain words ("Reading a file"). Nil for a question: its text is above.
+    public var title: String?
+    /// What it was about, when there's one thing: "README.md".
+    public var target: String?
+
+    public init(outcome: Outcome, title: String? = nil, target: String? = nil) {
+        self.outcome = outcome
+        self.title = title
+        self.target = target
     }
 }
 
@@ -108,12 +157,53 @@ public struct ConversationHistory: Decodable, Sendable {
     public var messages: [ChatMessage]
     public var activeRun: String?
 
+    /// A row of the history. Notes the agent sent mid-run, questions you answered and
+    /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
+    /// approvals a `state`; approvals add the `tool` and `label` they were asked with.
     struct Line: Decodable {
         var seq: Int
         var ts: String?
         var run: String?
         var role: ChatMessage.Role
-        var content: String
+        var content: String?
+        var kind: String?
+        var id: String?
+        var state: String?
+        var tool: String?
+        var label: String?
+
+        /// The row as Kip shows it, or nil for a kind this Kip doesn't know.
+        func message(in conv: String) -> ChatMessage? {
+            let kind: ChatMessage.Kind
+            switch self.kind {
+            case nil, "message", "note":
+                kind = .message
+            case "question":
+                kind = .question
+            case "answer":
+                switch state {
+                case nil, "answered": kind = .answer
+                case "declined": kind = .record(Record(outcome: .declined))
+                default: kind = .record(Record(outcome: .unanswered))
+                }
+            case "approval":
+                let outcome: Record.Outcome
+                switch state {
+                case "approved": outcome = .allowed
+                case "denied": outcome = .denied
+                default: outcome = .unanswered
+                }
+                // A sandbox's approvals (ap_) carry the tool that was running when it asked;
+                // their label alone says what it was.
+                let sandbox = id?.hasPrefix("ap_") ?? false
+                let plain = ToolLabel.approval(tool: sandbox ? nil : tool, label: ToolLabel.isPlaceholder(label) ? nil : label)
+                kind = .record(Record(outcome: outcome, title: plain.title, target: plain.target))
+            default:
+                return nil
+            }
+            return ChatMessage(id: "\(conv)#\(seq)", role: role, text: content ?? "", run: run, date: Timestamp.date(ts),
+                               kind: kind, about: id)
+        }
     }
 
     enum CodingKeys: String, CodingKey {
@@ -125,9 +215,7 @@ public struct ConversationHistory: Decodable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         let conv = id
-        messages = try c.decode([Line].self, forKey: .messages).map {
-            ChatMessage(id: "\(conv)#\($0.seq)", role: $0.role, text: $0.content, run: $0.run, date: Timestamp.date($0.ts))
-        }
+        messages = try c.decode([Line].self, forKey: .messages).compactMap { $0.message(in: conv) }
         activeRun = try c.decodeIfPresent(String.self, forKey: .activeRun)
     }
 }

@@ -84,4 +84,42 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertFalse(store.isSetUp)
         XCTAssertEqual(store.connection, .notSetUp)
     }
+
+    func testAnAnsweredQuestionStaysInTheConversation() async {
+        let store = ChatStore.live(environment: ["KIP_DEMO": "1"])
+        await store.refresh()
+        let question = store.pendingApprovals.first { $0.kind == .question }!
+        let conv = question.conv!
+        await store.open(conv)
+        let before = store.messages[conv]?.count ?? 0
+        await store.answer(question, with: "The family one")
+        XCTAssertTrue(store.approvals(in: conv).isEmpty)
+        let added = Array(store.messages[conv]!.dropFirst(before))
+        XCTAssertEqual(added.map(\.kind), [.question, .answer])
+        XCTAssertEqual(added.map(\.role), [.assistant, .user])
+        XCTAssertEqual(added.map(\.text), [question.title, "The family one"])
+    }
+
+    func testADecisionStaysAsOneLine() async {
+        let store = ChatStore.live(environment: ["KIP_DEMO": "1"])
+        await store.refresh()
+        let ask = store.pendingApprovals.first { $0.kind == .tool }!
+        let conv = ask.conv!
+        await store.open(conv)
+        await store.deny(ask)
+        await store.deny(ask)
+        let records = store.messages[conv]!.filter { !$0.isBubble }
+        XCTAssertEqual(records.map(\.kind), [.record(Record(outcome: .denied, title: ask.title, target: ask.target))],
+                       "kept once, even if the decision arrives twice")
+    }
+
+    func testAnAnswerFromAnotherDeviceTakesTheCardDown() {
+        let store = ChatStore()
+        var asked = Approval(id: "tc_1", kind: .question, title: "Which beach?", conv: "c")
+        store.apply(.approval(asked))
+        XCTAssertEqual(store.approvals(in: "c").count, 1)
+        asked.state = "answered"
+        store.apply(.approval(asked))
+        XCTAssertTrue(store.approvals(in: "c").isEmpty)
+    }
 }

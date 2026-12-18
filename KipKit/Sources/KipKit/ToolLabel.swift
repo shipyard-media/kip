@@ -95,6 +95,12 @@ public enum ToolLabel {
         return (label, nil)
     }
 
+    /// The label the agent's history falls back to when a sandbox request came without one.
+    /// It names a building block and says nothing in plain words, so Kip leaves it out.
+    static func isPlaceholder(_ label: String?) -> Bool {
+        label?.trimmingCharacters(in: .whitespaces).lowercased() == "exeat approval"
+    }
+
     /// `exeat.read`, `musterbook__memory_search`: one word with a dot or `__` in it.
     static func looksLikeToolName(_ text: String) -> Bool {
         guard !text.isEmpty, !text.contains(" ") else { return false }
