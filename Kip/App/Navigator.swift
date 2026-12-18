@@ -47,8 +47,11 @@ final class Navigator {
         if renaming?.id == conv { renaming = nil }
         if deleting?.id == conv { deleting = nil }
     }
+    /// Words to start a new message with, from a suggestion on the welcome screen.
+    var seed: String?
 
-    func newMessage() {
+    func newMessage(startingWith seed: String? = nil) {
+        self.seed = seed
         selection = .newMessage
         compactColumn = .detail
     }

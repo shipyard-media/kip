@@ -21,6 +21,8 @@ struct ConversationView: View {
     /// Whether you're reading the latest messages. Only then does the conversation follow new
     /// messages, the keyboard and a growing field; scroll up and it stays where you are.
     @State private var atBottom = true
+    /// Counts replies Kip finished while you watched, for the tap on iPhone.
+    @State private var finishedReplies = 0
 
     var body: some View {
         GeometryReader { geometry in
@@ -71,9 +73,10 @@ struct ConversationView: View {
         }
         .overlay {
             if conv == nil, draft.isEmpty, attachments.isEmpty, pending == nil {
-                ContentUnavailableView("New Message", systemImage: "square.and.pencil",
-                                       description: Text("Ask your agent anything."))
-                    .allowsHitTesting(false)
+                WelcomeView { suggestion in
+                    draft = suggestion
+                    composing = true
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -145,7 +148,20 @@ struct ConversationView: View {
         }
         #endif
         .onAppear {
-            if conv == nil { composing = true }
+            if conv == nil {
+                if let seed = navigator.seed {
+                    draft = seed
+                    navigator.seed = nil
+                }
+                composing = true
+            }
+        }
+        // A light tap when Kip finishes a reply, as Messages taps when one arrives.
+        #if os(iOS)
+        .sensoryFeedback(.impact(weight: .light), trigger: finishedReplies)
+        #endif
+        .onChange(of: conv.map(store.isWorking(in:)) ?? false) { was, now in
+            if was, !now { finishedReplies += 1 }
         }
     }
 
@@ -159,15 +175,20 @@ struct ConversationView: View {
 
     private enum Row: Identifiable {
         case time(Date)
-        case message(ChatMessage, groupedWithNext: Bool)
+        /// `actions`: the last thing Kip said for a request, which gets Copy, Try Again and
+        /// the thumbs under it. `latest` when it's the conversation's newest reply.
+        case message(ChatMessage, groupedWithNext: Bool, actions: Bool, latest: Bool)
         /// Something the agent made, just before what it said about it.
         case preview(AgentPreview)
+        /// What Kip did for a request, with what you allowed along the way, above its reply.
+        case work(run: String, records: [Record])
 
         var id: String {
             switch self {
             case .time(let date): return "time-\(date.timeIntervalSince1970)"
-            case .message(let m, _): return m.id
+            case .message(let m, _, _, _): return m.id
             case .preview(let p): return "preview-\(p.id)"
+            case .work(let run, _): return "work-\(run)"
             }
         }
     }
@@ -179,22 +200,44 @@ struct ConversationView: View {
         if conv == nil, let pending {
             let message = ChatMessage(id: "pending", role: .user, text: pending, status: .sending,
                                       attachments: pendingFiles.map(\.attachment))
-            return [.message(message, groupedWithNext: false)]
+            return [.message(message, groupedWithNext: false, actions: false, latest: false)]
         }
         guard let conv, var messages = store.messages[conv] else { return [] }
         let waiting = Set(store.approvals(in: conv).map(\.id))
         messages.removeAll { $0.kind == .question && waiting.contains($0.about ?? "") }
         var lastReply: [String: Int] = [:]
+        var lastText: [String: Int] = [:]
         for (i, message) in messages.enumerated() where message.role == .assistant {
-            if let run = message.run { lastReply[run] = i }
+            guard let run = message.run else { continue }
+            lastReply[run] = i
+            if message.kind == .message, !message.text.isEmpty { lastText[run] = i }
         }
+        let newest = lastText.values.max()
+        let live = store.activeRuns[conv]
         var rows: [Row] = []
         var lastDate: Date?
+        var worked = Set<String>()
         for (i, message) in messages.enumerated() {
             if let date = message.date, lastDate.map({ date.timeIntervalSince($0) > 15 * 60 }) ?? true {
                 rows.append(.time(date))
             }
             if let date = message.date { lastDate = date }
+            // Kip's side of a request starts with one line on what it did.
+            if let run = message.run, !worked.contains(run), message.role == .assistant || !message.isBubble {
+                worked.insert(run)
+                let records = messages.compactMap { m -> Record? in
+                    guard m.run == run, case .record(let record) = m.kind else { return nil }
+                    return record
+                }
+                if run == live || !records.isEmpty || !store.work(in: conv, run: run).isEmpty {
+                    rows.append(.work(run: run, records: records))
+                }
+            }
+            // What you decided along the way is in that line.
+            if !message.isBubble, let run = message.run, worked.contains(run),
+               rows.contains(where: { $0.id == "work-\(run)" }) {
+                continue
+            }
             if let run = message.run, lastReply[run] == i {
                 for preview in store.previews(in: conv, run: run) {
                     rows.append(.preview(preview))
@@ -202,7 +245,9 @@ struct ConversationView: View {
             }
             let next = i + 1 < messages.count ? messages[i + 1] : nil
             let grouped = message.isBubble && next?.isBubble == true && next?.role == message.role
-            rows.append(.message(message, groupedWithNext: grouped))
+            let finished = message.run != live && message.status != .streaming
+            let actions = finished && message.run.map { lastText[$0] == i } == true
+            rows.append(.message(message, groupedWithNext: grouped, actions: actions, latest: newest == i))
         }
         // Shown while the agent is still working, before it says anything about it.
         for preview in store.previewsWithoutReply(in: conv) {
@@ -215,28 +260,37 @@ struct ConversationView: View {
     private func rowView(_ row: Row) -> some View {
         switch row {
         case .time(let date):
-            Text(date, format: Date.FormatStyle(date: .abbreviated, time: .shortened))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            TimeHeader(date: date)
                 .padding(.top, 14)
                 .padding(.bottom, 6)
                 .frame(maxWidth: .infinity)
-        case .message(let message, let grouped):
+        case .message(let message, let grouped, let actions, let latest):
             if case .record(let record) = message.kind {
                 RecordLine(record: record)
                     .padding(.bottom, 10)
             } else {
-                MessageBubble(message: message, conv: conv) {
-                    guard let conv else { return }
-                    Task { await store.retry(message, in: conv) }
+                VStack(alignment: .leading, spacing: 6) {
+                    MessageBubble(message: message, conv: conv) {
+                        guard let conv else { return }
+                        Task { await store.retry(message, in: conv) }
+                    }
+                    if actions, let conv, let run = message.run {
+                        ReplyActions(message: message, conv: conv, run: run, alwaysShown: latest)
+                    }
                 }
-                .padding(.bottom, grouped ? 2 : 10)
+                .padding(.bottom, grouped ? 2 : (message.role == .assistant ? 16 : 10))
                 if message.role == .assistant, message.status == .sent {
                     ForEach(Array(PullRequestRef.find(in: message.text).prefix(3))) { ref in
                         PullRequestCard(ref: ref)
                             .padding(.bottom, 10)
                     }
                 }
+            }
+        case .work(let run, let records):
+            if let conv {
+                WorkLine(conv: conv, run: run, records: records)
+                    .padding(.top, 2)
+                    .padding(.bottom, 10)
             }
         case .preview(let preview):
             PreviewCard(preview: preview)
@@ -246,20 +300,15 @@ struct ConversationView: View {
 
     @ViewBuilder
     private func footer(for conv: String) -> some View {
-        if store.isThinking(in: conv) {
-            TypingIndicator(activity: store.activity[conv], agent: store.activityAgent[conv])
-                .padding(.bottom, 10)
-        } else if let tool = store.activity[conv] {
-            ActivityCaption(tool: tool, agent: store.activityAgent[conv])
+        // Kip is working and hasn't said anything yet: its line, live, where the reply will go.
+        if let run = store.activeRuns[conv], !rows.contains(where: { $0.id == "work-\(run)" }) {
+            WorkLine(conv: conv, run: run)
+                .padding(.top, 2)
                 .padding(.bottom, 10)
         }
         if let error = store.runErrors[conv] {
-            Label(error, systemImage: "exclamationmark.circle")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .multilineTextAlignment(.center)
-                .padding(.vertical, 8)
+            RunErrorCard(error: error, conv: conv)
+                .padding(.vertical, 6)
         }
         ForEach(store.approvals(in: conv)) { approval in
             ApprovalCard(approval: approval)
@@ -286,6 +335,7 @@ struct ConversationView: View {
             messages.last?.text.count ?? 0,
             store.previews[conv]?.count ?? 0,
             store.isThinking(in: conv) ? 1 : 0,
+            store.work[conv]?.count ?? 0,
             store.approvals(in: conv).count,
             store.modelOffers(in: conv).count,
             store.timedOut(in: conv).count,
@@ -411,65 +461,26 @@ private struct ConversationNaming: ViewModifier {
     }
 }
 
-/// The agent is working but hasn't started its reply: an incoming bubble with an animated
-/// ellipsis, and what it's doing underneath.
-struct TypingIndicator: View {
-    var activity: String?
-    var agent: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Image(systemName: "ellipsis")
-                .font(.title2.weight(.semibold))
-                .symbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating)
-                .foregroundStyle(.secondary)
-                .frame(width: 56, height: 36)
-                .background(Color("IncomingBubble"), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            if let activity {
-                ActivityCaption(tool: activity, agent: agent)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(activity.map { ToolLabel.describe($0, agent: agent) } ?? String(localized: "Your agent is writing"))
-    }
-}
-
-/// "Reading a web page", under the agent's side of the conversation. Never the tool's own name.
-struct ActivityCaption: View {
-    let tool: String
-    var agent: String?
-
-    var body: some View {
-        Label {
-            Text(ToolLabel.describe(tool, agent: agent))
-        } icon: {
-            Image(systemName: "gearshape.2")
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, 4)
-    }
-}
-
 /// What became of something that waited for you, kept where it happened in the conversation:
 /// one centered line, the way Messages notes a change to a group.
 struct RecordLine: View {
     let record: Record
+    /// In a work line's list of steps, lined up with them instead of centered.
+    var leading = false
 
     var body: some View {
         Label {
             Text(text)
         } icon: {
             Image(systemName: symbol)
+                .frame(width: leading ? 18 : nil)
         }
-        .font(.caption)
+        .font(leading ? .footnote : .caption)
         .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 24)
-        .padding(.top, 4)
+        .multilineTextAlignment(leading ? .leading : .center)
+        .frame(maxWidth: .infinity, alignment: leading ? .leading : .center)
+        .padding(.horizontal, leading ? 0 : 24)
+        .padding(.top, leading ? 0 : 4)
         .accessibilityElement(children: .combine)
     }
 
@@ -498,5 +509,86 @@ struct RecordLine: View {
         case .denied, .declined: return "xmark.circle"
         case .unanswered: return "clock"
         }
+    }
+}
+
+/// The time between messages, as Messages shows it: "Today 10:46 AM", the day in bold.
+struct TimeHeader: View {
+    let date: Date
+
+    var body: some View {
+        (Text(day).fontWeight(.semibold) + Text(" ") + Text(date, format: .dateTime.hour().minute()))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    private var day: String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return String(localized: "Today") }
+        if calendar.isDateInYesterday(date) { return String(localized: "Yesterday") }
+        if let days = calendar.dateComponents([.day], from: date, to: Date()).day, days < 7 {
+            return date.formatted(.dateTime.weekday(.wide))
+        }
+        return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+    }
+}
+
+/// When a request couldn't be finished: what happened in plain words, a way to try again,
+/// and the agent's own message out of the way under Details.
+struct RunErrorCard: View {
+    @Environment(ChatStore.self) private var store
+    let error: String
+    let conv: String
+
+    @State private var showingDetails = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "exclamationmark.bubble")
+                    .foregroundStyle(Color("Sunset"))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Kip couldn\u{2019}t finish that")
+                        .font(.subheadline.weight(.semibold))
+                    Text("You can send it again, or say it a different way.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 12) {
+                if let run = lastRequestRun {
+                    Button("Try Again") {
+                        Task { await store.tryAgain(run: run, in: conv) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                Button(showingDetails ? "Hide Details" : "Details") {
+                    withAnimation(.snappy) { showingDetails.toggle() }
+                }
+                .buttonStyle(.borderless)
+                .font(.footnote)
+            }
+            .padding(.leading, 28)
+            if showingDetails {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 28)
+                    #if os(macOS)
+                    .textSelection(.enabled)
+                    #endif
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    /// The request the error is about: your newest message that started something.
+    private var lastRequestRun: String? {
+        guard let message = store.messages[conv]?.last(where: { $0.role == .user && $0.kind == .message && $0.run != nil }),
+              let run = message.run, store.request(for: run, in: conv) != nil else { return nil }
+        return run
     }
 }

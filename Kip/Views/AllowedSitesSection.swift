@@ -35,7 +35,7 @@ struct AllowedSitesSection: View {
                 if let problem {
                     Text(problem).foregroundStyle(.red)
                 } else {
-                    Text("When you tap Always Allow, the site is listed here. The agent asks again before opening a site you remove.")
+                    Text("When you tap Always Allow, the site is listed here. Kip asks again before opening a site you remove.")
                 }
             }
         }

@@ -86,7 +86,7 @@ struct PreviewCard: View {
             if let summary = preview.checkSummary {
                 Label(summary, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color("Sunset"))
                     .lineLimit(1)
                     .padding(.top, 2)
             }

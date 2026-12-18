@@ -46,12 +46,7 @@ struct PlanBar: View {
                     .transition(.opacity)
             }
         }
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-        }
-        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+        .modifier(PlanCardBackground())
     }
 
     /// The folded line.
@@ -183,5 +178,30 @@ private struct ProgressRing: View {
         .frame(width: 22, height: 22)
         .animation(.smooth, value: fraction)
         .accessibilityHidden(true)
+    }
+}
+
+/// Liquid Glass where the OS has it, as the message field has; a material card before that.
+private struct PlanCardBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, macOS 26, *) {
+            content.glassEffect(.regular, in: .rect(cornerRadius: 14))
+        } else {
+            material(content)
+        }
+        #else
+        material(content)
+        #endif
+    }
+
+    private func material(_ content: Content) -> some View {
+        content
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            }
+            .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
     }
 }

@@ -24,6 +24,8 @@ public final class ChatStore {
     public private(set) var activeRuns: [String: String] = [:]
     /// What the agent is doing right now in a conversation ("Using shell.exec").
     public private(set) var activity: [String: String] = [:]
+    /// What the agent did in each conversation, reply by reply, oldest first.
+    public private(set) var work: [String: [WorkStep]] = [:]
     /// The steps the agent is working through in each conversation, for its latest request.
     public private(set) var plans: [String: AgentPlan] = [:]
     /// The coding agent working on your project in a conversation, by the name people know it
@@ -437,6 +439,11 @@ public final class ChatStore {
             if let plan = history.plan { plans[conv] = plan }
             let shown = history.previews
             previews[conv] = shown + (previews[conv] ?? []).filter { p in !shown.contains { $0.id == p.id } }
+            let done = history.work.filter { !Self.isQuiet($0.tool) }
+            if !done.isEmpty || work[conv] == nil {
+                // Keep steps of a run that's still going which the history doesn't have yet.
+                work[conv] = done + (work[conv] ?? []).filter { step in !done.contains { $0.id == step.id } }
+            }
         } catch {
             note(error)
         }
@@ -519,6 +526,18 @@ public final class ChatStore {
         } catch {
             update(id, in: conv) { $0.status = .failed(self.message(for: error)) }
         }
+    }
+
+    /// Asks again for what started `run`, as a new message with the same words, for when a
+    /// reply missed the mark. Photos and files aren't sent twice.
+    public func tryAgain(run: String, in conv: String) async {
+        guard let request = request(for: run, in: conv) else { return }
+        await send(request.text, in: conv)
+    }
+
+    /// The message of yours that started a run, if it had words.
+    public func request(for run: String, in conv: String) -> ChatMessage? {
+        messages[conv]?.first { $0.run == run && $0.role == .user && $0.kind == .message && !$0.text.isEmpty }
     }
 
     /// Sends a message that failed again.
@@ -604,6 +623,17 @@ public final class ChatStore {
     public func visiblePlan(in conv: String) -> AgentPlan? {
         guard let plan = plans[conv], plan.isShown(whileWorking: isWorking(in: conv)) else { return nil }
         return plan
+    }
+
+    /// What the agent did for one reply, oldest first.
+    public func work(in conv: String, run: String) -> [WorkStep] {
+        (work[conv] ?? []).filter { $0.run == run }
+    }
+
+    /// What the agent is doing right now, if it's in the middle of a step.
+    public func currentStep(in conv: String) -> WorkStep? {
+        guard let run = activeRuns[conv] else { return nil }
+        return work[conv]?.last { $0.run == run && !$0.finished }
     }
 
     /// True while the agent is working but hasn't started writing its reply.
@@ -709,6 +739,7 @@ public final class ChatStore {
         plans[conv] = nil
         previews[conv] = nil
         modelOffers[conv] = nil
+        work[conv] = nil
     }
 
     // MARK: Approvals
@@ -881,6 +912,10 @@ public final class ChatStore {
                 if activeRuns[run.conv] == run.id { activeRuns[run.conv] = nil }
                 activity[run.conv] = nil
                 activityAgent[run.conv] = nil
+                if var steps = work[run.conv] {
+                    for i in steps.indices where steps[i].run == run.id { steps[i].finished = true }
+                    work[run.conv] = steps
+                }
                 finish(run: run.id, in: run.conv)
                 if run.state == "error" {
                     runErrors[run.conv] = AgentWords.error(run.error ?? "")
@@ -889,7 +924,7 @@ public final class ChatStore {
             }
         case .message(let conv, let run, let delta, let content):
             receive(conv: conv, run: run, delta: delta, content: content)
-        case .tool(let conv, _, let tool, let state, _, _, let agent):
+        case .tool(let conv, let run, let tc, let tool, let target, let state, let ok, _, let agent):
             guard let conv else { return }
             if state == "finished" {
                 activity[conv] = nil
@@ -899,6 +934,7 @@ public final class ChatStore {
                 activity[conv] = tool
                 if let agent { activityAgent[conv] = agent }
             }
+            note(step: tool, tc: tc, run: run, target: target, finished: state == "finished", ok: ok, agent: agent, in: conv)
         case .approval(let approval):
             let known = approvals.first { $0.id == approval.id }
             approvals.removeAll { $0.id == approval.id }
@@ -1040,6 +1076,35 @@ public final class ChatStore {
     }
 
     // MARK: Helpers
+
+    /// The checklist and talking to you show up in their own ways, not as steps.
+    static func isQuiet(_ tool: String) -> Bool {
+        tool.hasPrefix("plan.") || WorkKind(tool: tool) == .ask
+    }
+
+    /// Adds a step as it starts, and marks it done when it finishes.
+    private func note(step tool: String, tc: String?, run: String?, target: String?, finished: Bool, ok: Bool?, agent: String? = nil, in conv: String) {
+        guard !Self.isQuiet(tool) else { return }
+        var steps = work[conv] ?? []
+        let index: Int?
+        if let tc {
+            index = steps.lastIndex { $0.id == tc }
+        } else {
+            index = steps.lastIndex { $0.run == run && $0.tool == tool && !$0.finished }
+        }
+        if let index {
+            if let target, steps[index].target == nil { steps[index].target = target }
+            if let agent { steps[index].agent = agent }
+            if finished {
+                steps[index].finished = true
+                steps[index].ok = ok
+            }
+        } else {
+            steps.append(WorkStep(id: tc ?? "step-\(UUID().uuidString)", run: run, tool: tool, target: target,
+                                  ok: finished ? ok : nil, finished: finished, agent: agent))
+        }
+        work[conv] = steps
+    }
 
     private func update(_ id: String, in conv: String, _ change: (inout ChatMessage) -> Void) {
         guard let i = messages[conv]?.firstIndex(where: { $0.id == id }) else { return }

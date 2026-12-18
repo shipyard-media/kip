@@ -81,6 +81,8 @@ struct SidebarView: View {
         .onDeleteCommand {
             if let id = navigator.selectedConversation { navigator.delete(id, in: store) }
         }
+        // A little air under the title bar before the first conversation.
+        .contentMargins(.top, 10, for: .scrollContent)
         #else
         .listStyle(.plain)
         #endif
@@ -96,8 +98,8 @@ struct SidebarView: View {
             #endif
             if store.isSetUp, conversations.isEmpty {
                 if search.isEmpty {
-                    ContentUnavailableView("No Conversations", systemImage: "bubble.left.and.bubble.right",
-                                           description: Text("Messages you send your agent appear here."))
+                    ContentUnavailableView("No Conversations Yet", systemImage: "bubble.left.and.bubble.right",
+                                           description: Text("When you talk with Kip, your conversations show up here."))
                 } else {
                     ContentUnavailableView.search(text: search)
                 }
@@ -176,10 +178,12 @@ private struct ConnectionFooter: View {
         case .connecting:
             return String(localized: "Connecting…")
         case .connected:
-            if let host = store.address?.displayHost {
-                return String(localized: "Connected to \(host)")
-            }
-            return String(localized: "Connected")
+            #if os(macOS)
+            // Kip on the Mac runs here, so there's nothing to report while all is well.
+            return nil
+            #else
+            return String(localized: "Connected to your Mac")
+            #endif
         case .offline(let why):
             return why
         }

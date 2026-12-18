@@ -12,13 +12,19 @@ struct ApprovalCard: View {
 
     @State private var answer = ""
     @State private var working = false
+    @State private var showingDetails = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Label(kindTitle, systemImage: kindSymbol)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                Label {
+                    Text(kindTitle)
+                } icon: {
+                    Image(systemName: kindSymbol)
+                        .foregroundStyle(Color("Sunset"))
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
                 Spacer()
                 if let expires = approval.expires, expires > .now {
                     TimeLeft(until: expires)
@@ -43,7 +49,7 @@ struct ApprovalCard: View {
             }
             .accessibilityElement(children: .combine)
             if approval.kind == .site {
-                Text("Some sites only show their pages to people who are signed in, so the agent may still see little there.")
+                Text("Some sites only show their pages to people who are signed in, so Kip may still see little there.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -51,15 +57,27 @@ struct ApprovalCard: View {
             if let pull = approval.pullRequest {
                 PullRequestPreview(proposal: pull)
             } else if let detail = approval.detail, !detail.isEmpty {
-                Text(detail)
-                    .font(.callout.monospaced())
-                    .lineLimit(8)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    #if os(macOS)
-                    .textSelection(.enabled)
-                    #endif
+                // The exact request, for anyone who wants to check it, folded away by default.
+                Button {
+                    withAnimation(.snappy) { showingDetails.toggle() }
+                } label: {
+                    Label(showingDetails ? "Hide Details" : "Details", systemImage: "chevron.right")
+                        .labelStyle(DisclosureLabelStyle(expanded: showingDetails))
+                }
+                .buttonStyle(.borderless)
+                .font(.footnote)
+                if showingDetails {
+                    Text(detail)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(8)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        #if os(macOS)
+                        .textSelection(.enabled)
+                        #endif
+                }
             }
 
             if approval.kind == .question {
@@ -137,10 +155,10 @@ struct ApprovalCard: View {
 
     private var kindTitle: LocalizedStringKey {
         switch approval.kind {
-        case .tool: return "Wants your OK"
-        case .question: return "Asks you"
-        case .sandbox: return "Wants access"
-        case .site: return "Wants to open a website"
+        case .tool: return "Kip would like your OK"
+        case .question: return "Kip has a question"
+        case .sandbox: return "Kip would like access"
+        case .site: return "Kip would like to open a website"
         }
     }
 
@@ -274,10 +292,24 @@ struct ApprovalsView: View {
         .overlay {
             if store.pendingApprovals.isEmpty {
                 ContentUnavailableView("No Approvals", systemImage: "checkmark.shield",
-                                       description: Text("When your agent needs your OK, it shows up here."))
+                                       description: Text("When Kip needs your OK, it shows up here."))
             }
         }
         .navigationTitle("Approvals")
         .refreshable { await store.refresh() }
+    }
+}
+
+/// A disclosure triangle that turns as it opens, then the title.
+private struct DisclosureLabelStyle: LabelStyle {
+    let expanded: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon
+                .font(.caption2.weight(.semibold))
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+            configuration.title
+        }
     }
 }

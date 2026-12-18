@@ -14,14 +14,14 @@ struct ConversationRow: View {
         let waiting = store.approvals(in: conversation.id)
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Circle()
-                .fill(waiting.isEmpty ? Color.clear : Color.orange)
+                .fill(waiting.isEmpty ? Color.clear : Color("Sunset"))
                 .frame(width: Self.dotColumn, height: Self.dotColumn)
                 .accessibilityHidden(waiting.isEmpty)
                 .accessibilityLabel(Text("Needs your approval"))
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(conversation.title ?? String(localized: "New Message"))
-                        .font(.headline)
+                        .font(.body.weight(.medium))
                         .lineLimit(1)
                     Spacer(minLength: 8)
                     if let date = conversation.updated {
@@ -39,7 +39,9 @@ struct ConversationRow: View {
             // The separator starts where the text does, as in Messages.
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         }
-        .padding(.vertical, 4)
+        // Room to breathe between rows, as in Mail and Messages.
+        .padding(.vertical, 7)
+        .padding(.horizontal, 2)
         .task(id: conversation.id) {
             // Loads the messages behind the preview once; opening the conversation reuses them.
             await store.open(conversation.id)
@@ -53,7 +55,7 @@ struct ConversationRow: View {
             return waiting.count == 1 ? what : String(localized: "\(what), and \(waiting.count - 1) more")
         }
         if store.isWorking(in: conversation.id) {
-            return String(localized: "Working…")
+            return store.currentStep(in: conversation.id).map { "\($0.present)\u{2026}" } ?? String(localized: "Kip is on it\u{2026}")
         }
         if let last = store.messages[conversation.id]?.last(where: { !$0.text.isEmpty }) {
             return PlainText.preview(last.text)

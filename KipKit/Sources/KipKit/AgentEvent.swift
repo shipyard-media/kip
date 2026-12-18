@@ -6,9 +6,10 @@ public enum AgentEvent: Sendable, Equatable {
     case run(RunInfo)
     /// Part of the agent's reply (`delta`), or the whole of it once the turn ends (`content`).
     case message(conv: String, run: String, delta: String?, content: String?)
-    /// A tool started or finished. `agent` names the coding agent doing the work, the way people
-    /// call it ("Grok Build"), when the tool hands a job to one.
-    case tool(conv: String?, run: String?, tool: String, state: String, ok: Bool?, summary: String?, agent: String? = nil)
+    /// A tool started or finished. `tc` is the call's id, and `target` what it's about in a
+    /// few words ("README.md"), from an agent that sends them. `agent` names the coding agent
+    /// doing the work, the way people call it ("Grok Build"), when the tool hands a job to one.
+    case tool(conv: String?, run: String?, tc: String? = nil, tool: String, target: String? = nil, state: String, ok: Bool?, summary: String?, agent: String? = nil)
     /// Something waiting for you, or an update to it (approved, denied, expired).
     case approval(Approval)
     /// The agent sent you a picture, video or file, with a line about it.
@@ -48,6 +49,7 @@ public enum AgentEvent: Sendable, Equatable {
         var ok: Bool?
         var summary: String?
         var agent_name: String?
+        var target: String?
         var approval: EventApproval?
         var message: String?
         var missed: Int?
@@ -99,7 +101,8 @@ public enum AgentEvent: Sendable, Equatable {
         case "tool":
             guard let tool = raw.tool else { return nil }
             let agent = raw.agent_name?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return .tool(conv: raw.conv, run: raw.run?.id, tool: tool, state: raw.state ?? "", ok: raw.ok, summary: raw.summary,
+            return .tool(conv: raw.conv, run: raw.run?.id, tc: raw.tc, tool: tool, target: raw.target,
+                         state: raw.state ?? "", ok: raw.ok, summary: raw.summary,
                          agent: agent?.isEmpty == false ? agent : nil)
         case "approval":
             guard let a = raw.approval else { return nil }

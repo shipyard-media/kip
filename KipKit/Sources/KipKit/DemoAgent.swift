@@ -94,7 +94,16 @@ public struct DemoAgent: AgentService {
                             date: Self.ago(60 * 26 - 3)),
             ]
         }
-        return ConversationHistory(id: conv, messages: messages)
+        var history = ConversationHistory(id: conv, messages: messages)
+        if conv == Self.weather {
+            // What Kip did for the first answer, for the line above it.
+            history.work = [
+                WorkStep(id: "tc_demo_w1", run: "run_demo_0", tool: "web.get", target: "weather.gov", ok: true, finished: true),
+                WorkStep(id: "tc_demo_w2", run: "run_demo_0", tool: "web.get", target: "forecast.weather.gov", ok: true, finished: true),
+                WorkStep(id: "tc_demo_w3", run: "run_demo_0", tool: "memory.search", target: "home town", ok: true, finished: true),
+            ]
+        }
+        return history
     }
 
     public func renameConversation(_ conv: String, to title: String?) async throws -> ConversationSummary {
