@@ -19,6 +19,12 @@ public enum ToolLabel {
                 return String(localized: "Checking its memory")
             }
         }
+        if name == "user.show" {
+            return String(localized: "Showing you what it made")
+        }
+        if name == "preview.check" {
+            return String(localized: "Trying it out on your Mac")
+        }
         if name.hasPrefix("user.") {
             return verb == "notify"
                 ? String(localized: "Letting you know")

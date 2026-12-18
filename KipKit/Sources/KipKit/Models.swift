@@ -158,6 +158,8 @@ public struct ConversationHistory: Decodable, Sendable {
     public var id: String
     public var messages: [ChatMessage]
     public var activeRun: String?
+    /// What the agent showed you, oldest first. Empty from an agent too old to show anything.
+    public var previews: [AgentPreview]
 
     /// A row of the history. Notes the agent sent mid-run, questions you answered and
     /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
@@ -209,7 +211,7 @@ public struct ConversationHistory: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, messages
+        case id, messages, previews
         case activeRun = "active_run"
         case plan
     }
@@ -221,6 +223,8 @@ public struct ConversationHistory: Decodable, Sendable {
         messages = try c.decode([Line].self, forKey: .messages).compactMap { $0.message(in: conv) }
         activeRun = try c.decodeIfPresent(String.self, forKey: .activeRun)
         plan = try? c.decodeIfPresent(AgentPlan.self, forKey: .plan)
+        // One card the app can't read shouldn't hide the conversation.
+        previews = (try? c.decodeIfPresent([Lenient<AgentPreview>].self, forKey: .previews))?.compactMap(\.value) ?? []
     }
 }
 

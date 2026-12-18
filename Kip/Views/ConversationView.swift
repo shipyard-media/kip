@@ -7,6 +7,8 @@ struct ConversationView: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
     let conv: String?
+    /// The viewer on iPhone and iPad, and the share link sheet on the Mac.
+    @State private var opener = PreviewOpener()
 
     @State private var draft = ""
     @FocusState private var composing: Bool
@@ -94,6 +96,20 @@ struct ConversationView: View {
         .task(id: conv) {
             if let conv { await store.open(conv) }
         }
+        .environment(opener)
+        #if os(iOS)
+        .fullScreenCover(item: $opener.presented) { preview in
+            NavigationStack {
+                PreviewViewer(preview: preview)
+            }
+            .environment(store)
+        }
+        #else
+        .sheet(item: $opener.sharing) { preview in
+            ShareLinkSheet(preview: preview)
+                .environment(store)
+        }
+        #endif
         .onAppear {
             if conv == nil { composing = true }
         }
@@ -106,17 +122,21 @@ struct ConversationView: View {
     private enum Row: Identifiable {
         case time(Date)
         case message(ChatMessage, groupedWithNext: Bool)
+        /// Something the agent made, just before what it said about it.
+        case preview(AgentPreview)
 
         var id: String {
             switch self {
             case .time(let date): return "time-\(date.timeIntervalSince1970)"
             case .message(let m, _): return m.id
+            case .preview(let p): return "preview-\(p.id)"
             }
         }
     }
 
     /// Messages with a time between any two that are more than 15 minutes apart, as Messages does.
-    /// A question still waiting for you shows as its card below, not here.
+    /// A question still waiting for you shows as its card below, not here. What the agent showed
+    /// in a run comes just before its last reply in that run.
     private var rows: [Row] {
         if conv == nil, let pending {
             return [.message(ChatMessage(id: "pending", role: .user, text: pending, status: .sending), groupedWithNext: false)]
@@ -124,6 +144,10 @@ struct ConversationView: View {
         guard let conv, var messages = store.messages[conv] else { return [] }
         let waiting = Set(store.approvals(in: conv).map(\.id))
         messages.removeAll { $0.kind == .question && waiting.contains($0.about ?? "") }
+        var lastReply: [String: Int] = [:]
+        for (i, message) in messages.enumerated() where message.role == .assistant {
+            if let run = message.run { lastReply[run] = i }
+        }
         var rows: [Row] = []
         var lastDate: Date?
         for (i, message) in messages.enumerated() {
@@ -131,9 +155,18 @@ struct ConversationView: View {
                 rows.append(.time(date))
             }
             if let date = message.date { lastDate = date }
+            if let run = message.run, lastReply[run] == i {
+                for preview in store.previews(in: conv, run: run) {
+                    rows.append(.preview(preview))
+                }
+            }
             let next = i + 1 < messages.count ? messages[i + 1] : nil
             let grouped = message.isBubble && next?.isBubble == true && next?.role == message.role
             rows.append(.message(message, groupedWithNext: grouped))
+        }
+        // Shown while the agent is still working, before it says anything about it.
+        for preview in store.previewsWithoutReply(in: conv) {
+            rows.append(.preview(preview))
         }
         return rows
     }
@@ -159,6 +192,9 @@ struct ConversationView: View {
                 }
                 .padding(.bottom, grouped ? 2 : 10)
             }
+        case .preview(let preview):
+            PreviewCard(preview: preview)
+                .padding(.bottom, 4)
         }
     }
 
@@ -192,6 +228,7 @@ struct ConversationView: View {
         return [
             messages.count,
             messages.last?.text.count ?? 0,
+            store.previews[conv]?.count ?? 0,
             store.isThinking(in: conv) ? 1 : 0,
             store.approvals(in: conv).count,
         ]
