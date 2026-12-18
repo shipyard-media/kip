@@ -70,6 +70,13 @@ jobs:
               sort -u
           done
 
+      - name: Simulators
+        run: |
+          echo "::group::iOS device types"
+          xcrun simctl list devicetypes | grep -i -E "iphone|ipad"
+          echo "::endgroup::"
+          xcrun simctl list runtimes
+
       - name: Screenshots
         run: |
           scripts/screenshots.sh
@@ -79,9 +86,9 @@ jobs:
           for f in build/shots/*.png; do
             echo "::notice title=Screenshot::$(basename "$f") $(sips -g pixelWidth -g pixelHeight "$f" | awk '/pixel/ {printf "%s ", $2}')$(( $(stat -f %z "$f") / 1024 )) KB"
           done
-          # The Mac shots are small; print them into the log too, so they can be read without
-          # downloading the artifact.
-          for f in build/shots/mac-*.png; do
+          # Print every shot into the log too, folded, so they can be read without downloading
+          # the artifact.
+          for f in build/shots/*.png; do
             [ -s "$f" ] || continue
             echo "::group::$(basename "$f") as base64"
             base64 -i "$f"
