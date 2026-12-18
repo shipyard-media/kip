@@ -153,6 +153,8 @@ public struct Record: Hashable, Sendable {
 
 /// `GET /v1/conversations/{id}/messages`.
 public struct ConversationHistory: Decodable, Sendable {
+    /// The steps for the latest request, from an agent that sends them.
+    public var plan: AgentPlan? = nil
     public var id: String
     public var messages: [ChatMessage]
     public var activeRun: String?
@@ -209,6 +211,7 @@ public struct ConversationHistory: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, messages
         case activeRun = "active_run"
+        case plan
     }
 
     public init(from decoder: Decoder) throws {
@@ -217,6 +220,7 @@ public struct ConversationHistory: Decodable, Sendable {
         let conv = id
         messages = try c.decode([Line].self, forKey: .messages).compactMap { $0.message(in: conv) }
         activeRun = try c.decodeIfPresent(String.self, forKey: .activeRun)
+        plan = try? c.decodeIfPresent(AgentPlan.self, forKey: .plan)
     }
 }
 

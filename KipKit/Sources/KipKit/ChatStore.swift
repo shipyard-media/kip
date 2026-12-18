@@ -24,6 +24,8 @@ public final class ChatStore {
     public private(set) var activeRuns: [String: String] = [:]
     /// What the agent is doing right now in a conversation ("Using shell.exec").
     public private(set) var activity: [String: String] = [:]
+    /// The steps the agent is working through in each conversation, for its latest request.
+    public private(set) var plans: [String: AgentPlan] = [:]
     /// The last run's error, shown under the conversation until you send again.
     public private(set) var runErrors: [String: String] = [:]
     /// Pending approvals and questions, oldest first.
@@ -223,6 +225,7 @@ public final class ChatStore {
                 !saved.contains { $0.run == m.run && $0.role == m.role && $0.text == m.text }
             }
             if let run = history.activeRun { activeRuns[conv] = run }
+            if let plan = history.plan { plans[conv] = plan }
         } catch {
             note(error)
         }
@@ -283,6 +286,13 @@ public final class ChatStore {
 
     public func isWorking(in conv: String) -> Bool {
         activeRuns[conv] != nil
+    }
+
+    /// The steps to show above a conversation right now, if any: while the agent works on a
+    /// request it broke into steps, and afterwards while some are left undone.
+    public func visiblePlan(in conv: String) -> AgentPlan? {
+        guard let plan = plans[conv], plan.isShown(whileWorking: isWorking(in: conv)) else { return nil }
+        return plan
     }
 
     /// True while the agent is working but hasn't started writing its reply.
@@ -392,6 +402,8 @@ public final class ChatStore {
             )
         case .lagged:
             Task { await refresh() }
+        case .plan(let conv, _, let plan):
+            plans[conv] = plan
         }
     }
 

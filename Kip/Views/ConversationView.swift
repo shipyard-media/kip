@@ -81,6 +81,13 @@ struct ConversationView: View {
             .disabled(!store.isSetUp)
         }
         .navigationTitle(conv.map(store.title(of:)) ?? String(localized: "New Message"))
+        // The steps the agent is working through, pinned under the title so you can always
+        // see where it is, however far you scroll.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let conv {
+                PlanBar(conv: conv)
+            }
+        }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
