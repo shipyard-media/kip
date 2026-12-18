@@ -1,5 +1,6 @@
 import KipKit
 import Observation
+import os
 import SwiftUI
 
 /// What Kip shows about its private network (Tailscale, joined by Kip itself) and what
@@ -57,7 +58,13 @@ final class PrivateNetworkController {
         self.store = store
         guard PrivateNetworkNode.isAvailable, ProcessInfo.processInfo.environment["KIP_DEMO"] != "1" else { return }
         store.network = node
-        if PrivateNetworkNode.hasSignedIn { reconnect() }
+        if PrivateNetworkNode.hasSignedIn {
+            PrivateNetworkNode.log.notice("At launch: this device signed in before, joining again")
+            reconnect()
+        } else {
+            let folder = PrivateNetworkNode.directory.path(percentEncoded: false)
+            PrivateNetworkNode.log.notice("At launch: no saved sign-in in \(folder, privacy: .public)")
+        }
     }
 
     /// Starts joining because you asked. While it waits for you, `phase` is `.needsSignIn`
@@ -84,6 +91,8 @@ final class PrivateNetworkController {
         } catch {
             // Starting again right after stopping can fail while the old node winds down:
             // try again shortly rather than look signed out.
+            let why = Self.describe(error)
+            PrivateNetworkNode.log.error("Start failed, trying again: \(why, privacy: .public)")
             phase = .starting
             watcher?.cancel()
             watcher = nil
@@ -92,6 +101,7 @@ final class PrivateNetworkController {
                 for attempt in 1...5 {
                     try? await Task.sleep(for: .seconds(attempt))
                     guard let self, !Task.isCancelled else { return }
+                    PrivateNetworkNode.log.notice("Start, try \(attempt + 1)")
                     if (try? self.node.start(hostName: self.hostName)) != nil {
                         self.restartTask = nil
                         self.watch()
@@ -101,6 +111,7 @@ final class PrivateNetworkController {
                 guard let self, !Task.isCancelled else { return }
                 self.restartTask = nil
                 self.phase = .failed(Self.describe(error))
+                PrivateNetworkNode.log.error("Gave up starting after 6 tries")
             }
         }
     }
@@ -108,6 +119,7 @@ final class PrivateNetworkController {
     /// Leaves the network and forgets the sign-in on this device. Paired devices stay paired;
     /// they just can't reach each other through it until you sign in again.
     func signOut() {
+        PrivateNetworkNode.log.notice("Signing out")
         watcher?.cancel()
         watcher = nil
         restartTask?.cancel()
@@ -127,11 +139,13 @@ final class PrivateNetworkController {
         guard phase != .unavailable, ProcessInfo.processInfo.environment["KIP_DEMO"] != "1" else { return }
         if node.isRunning {
             if node.needsRestart() {
+                PrivateNetworkNode.log.notice("Back from the background with the connection gone: starting again")
                 node.stop()
                 reconnect()
             }
         } else if PrivateNetworkNode.hasSignedIn, restartTask == nil {
             // An earlier start failed: try again instead of looking signed out.
+            PrivateNetworkNode.log.notice("Back in front, not joined but signed in before: joining again")
             reconnect()
         }
     }
@@ -169,6 +183,13 @@ final class PrivateNetworkController {
     /// it's connected.
     @discardableResult
     private func refresh() -> Bool {
+        let before = phase
+        defer {
+            if phase != before {
+                let now = Self.label(phase)
+                PrivateNetworkNode.log.notice("Now \(now, privacy: .public)")
+            }
+        }
         guard node.isRunning else {
             if phase != .off { phase = .off }
             return false
@@ -218,6 +239,19 @@ final class PrivateNetworkController {
             doorProblem = Self.describe(error)
         }
         #endif
+    }
+
+    /// The phase in a few words for the log, without the sign-in page's address.
+    private static func label(_ phase: Phase) -> String {
+        switch phase {
+        case .unavailable: "built without the private network"
+        case .off: "off (not signed in)"
+        case .starting: "starting"
+        case .needsSignIn: "waiting for sign-in"
+        case .needsApproval: "waiting for approval"
+        case .connected: "connected"
+        case .failed(let why): "failed: \(why)"
+        }
     }
 
     private static func describe(_ error: Error) -> String {

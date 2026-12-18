@@ -1,6 +1,7 @@
 import Foundation
 import KipKit
 import Network
+import os
 #if canImport(Libtailscale)
 import Libtailscale
 #endif
@@ -44,9 +45,12 @@ final class PrivateNetworkNode: PrivateNetwork, @unchecked Sendable {
     }
 
     /// Whether this device has signed in before, so the node can start by itself at launch.
-    static var hasSignedIn: Bool {
-        FileManager.default.fileExists(atPath: directory.appending(path: "tailscaled.state").path())
-    }
+    static var hasSignedIn: Bool { PrivateNetworkStateFile.exists(in: directory) }
+
+    /// What Kip's private network writes to the system log (Console, or
+    /// `log stream --predicate 'subsystem == "com.toddw.Kip" && category == "PrivateNetwork"'`).
+    /// Paths, states and errors only: never keys, sign-in pages or what's sent.
+    static let log = Logger(subsystem: "com.toddw.Kip", category: "PrivateNetwork")
 
     var isRunning: Bool { lock.withLock { handle != 0 } }
 
@@ -64,24 +68,37 @@ final class PrivateNetworkNode: PrivateNetwork, @unchecked Sendable {
             values.isExcludedFromBackup = true
             try? dir.setResourceValues(values)
             #if os(iOS)
-            try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: dir.path())
+            try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: dir.path(percentEncoded: false))
             #endif
             // A phone that hangs up mid-reply must not take Kip down with it.
             signal(SIGPIPE, SIG_IGN)
+            let folder = dir.path(percentEncoded: false)
+            let saved = PrivateNetworkStateFile.size(in: dir).map { "found, \($0) bytes" } ?? "not found"
+            Self.log.notice("Starting as \(hostName, privacy: .public) in \(folder, privacy: .public); saved sign-in \(saved, privacy: .public)")
             let h = tailscale_new()
-            guard h > 0 else { throw NodeError("Kip couldn't start its private network.") }
+            guard h > 0 else {
+                Self.log.error("tailscale_new failed")
+                throw NodeError("Kip couldn't start its private network.")
+            }
             _ = tailscale_set_logfd(h, -1)
             _ = tailscale_set_dir(h, dir.path(percentEncoded: false))
             _ = tailscale_set_hostname(h, hostName)
             guard tailscale_start(h) == 0 else {
                 let why = Self.message(h)
+                Self.log.error("tailscale_start failed: \(why, privacy: .public)")
                 _ = tailscale_close(h)
                 throw NodeError(why)
             }
             handle = h
             Thread.detachNewThread {
                 // Returns once signed in and connected, or with an error once closed.
-                _ = tailscale_up(h)
+                let result = tailscale_up(h)
+                if result == 0 {
+                    Self.log.notice("Joined the private network")
+                } else {
+                    let why = Self.message(h)
+                    Self.log.notice("Stopped joining: \(why, privacy: .public)")
+                }
             }
         }
         #else
@@ -106,6 +123,8 @@ final class PrivateNetworkNode: PrivateNetwork, @unchecked Sendable {
         #if canImport(Libtailscale)
         if h != 0 { _ = tailscale_close(h) }
         #endif
+        let what = forget ? "Stopped, and forgot the sign-in" : "Stopped, sign-in kept"
+        Self.log.notice("\(what, privacy: .public)")
         if forget {
             try? FileManager.default.removeItem(at: Self.directory)
         }

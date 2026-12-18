@@ -122,3 +122,26 @@ public func privateNetworkHostName(for deviceName: String) -> String {
     let name = "kip-" + (trimmed.isEmpty ? "device" : trimmed)
     return String(name.prefix(63)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
 }
+
+/// Where the private network keeps its sign-in: `tailscaled.state` in its folder, the name
+/// Tailscale's library uses. Read through a plain file path (never a percent-encoded one), since
+/// the folder sits under "Application Support", whose space a URL's default `path()` turns into
+/// `%20` and then no file is ever found.
+public enum PrivateNetworkStateFile {
+    public static let name = "tailscaled.state"
+
+    public static func url(in directory: URL) -> URL {
+        directory.appending(path: name, directoryHint: .notDirectory)
+    }
+
+    /// The file's size in bytes, or nil when there's no file (this device never signed in).
+    public static func size(in directory: URL) -> Int? {
+        let path = url(in: directory).path(percentEncoded: false)
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
+        return (attributes[.size] as? NSNumber)?.intValue
+    }
+
+    public static func exists(in directory: URL) -> Bool {
+        size(in: directory) != nil
+    }
+}

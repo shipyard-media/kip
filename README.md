@@ -29,6 +29,7 @@ How it fits together:
 - Kip on the Mac has to be open for phones to reach it.
 - The connection is plain HTTP inside Tailscale's encrypted tunnel, which App Transport Security allows for `ts.net` names (Info.plist).
 - Kip's Tailscale sign-in is kept in `Application Support/PrivateNetwork`, left out of backups, and never in the agent's sandbox.
+- Kip notes what its Tailscale node does in the system log, without keys or sign-in pages: whether it found a saved sign-in at launch, each start, and each change of state. On the Mac, `log stream --predicate 'subsystem == "com.toddw.Kip" && category == "PrivateNetwork"'`; for an iPhone, Console on the Mac with the phone selected.
 
 The agent itself never puts a Mac-only address (`127.0.0.1`) in a pairing link, and Kip won't show or open one.
 
