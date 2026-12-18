@@ -137,4 +137,28 @@ final class AgentEventTests: XCTestCase {
         let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
         XCTAssertEqual(history.messages.first?.kind, .record(Record(outcome: .unanswered, title: "Using a tool")))
     }
+
+    func testConversationListEvents() {
+        XCTAssertEqual(
+            AgentEvent.decode(#"{"type":"conversation","change":"renamed","conv":"c","title":"Dog demo","renamed":true}"#),
+            .conversationRenamed(conv: "c", title: "Dog demo", renamed: true)
+        )
+        XCTAssertEqual(
+            AgentEvent.decode(#"{"type":"conversation","change":"titled","conv":"c","title":"Three.js dog demo","renamed":false}"#),
+            .conversationRenamed(conv: "c", title: "Three.js dog demo", renamed: false)
+        )
+        XCTAssertEqual(AgentEvent.decode(#"{"type":"conversation","change":"deleted","conv":"c"}"#), .conversationDeleted("c"))
+        XCTAssertEqual(
+            AgentEvent.decode(#"{"type":"conversations","change":"reordered","order":["b","a"]}"#),
+            .conversationsReordered(["b", "a"])
+        )
+        XCTAssertNil(AgentEvent.decode(#"{"type":"conversation","change":"pinned","conv":"c"}"#))
+    }
+
+    func testARenamedRowSaysSo() throws {
+        let json = #"{"conversations":[{"id":"c","title":"Dog demo","renamed":true,"runs":1},{"id":"d","runs":0}]}"#
+        struct List: Decodable { var conversations: [ConversationSummary] }
+        let rows = try JSONDecoder().decode(List.self, from: Data(json.utf8)).conversations
+        XCTAssertEqual(rows.map(\.renamed), [true, false])
+    }
 }

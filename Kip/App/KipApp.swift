@@ -46,6 +46,16 @@ struct KipApp: App {
                 Button("New Message") { navigator.newMessage() }
                     .keyboardShortcut("n")
                     .disabled(!store.isSetUp)
+                Divider()
+                Button("Rename Conversation…") {
+                    if let id = navigator.selectedConversation { navigator.rename(id, in: store) }
+                }
+                .disabled(navigator.selectedConversation == nil)
+                Button("Delete Conversation…") {
+                    if let id = navigator.selectedConversation { navigator.delete(id, in: store) }
+                }
+                .keyboardShortcut(.delete, modifiers: .command)
+                .disabled(navigator.selectedConversation == nil)
             }
             CommandGroup(replacing: .appInfo) {
                 Button("About Kip") { AboutPanel.show() }

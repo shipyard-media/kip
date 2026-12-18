@@ -103,7 +103,7 @@ struct ConversationView: View {
                     .allowsHitTesting(false)
             }
         }
-        .navigationTitle(conv.map(store.title(of:)) ?? String(localized: "New Message"))
+        .modifier(ConversationTitle(conv: conv))
         // The steps the agent is working through, pinned under the title so you can always
         // see where it is, however far you scroll.
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -343,6 +343,35 @@ private struct TrackBottom: ViewModifier {
                 }
         } else {
             content
+        }
+    }
+}
+
+/// The conversation's name as the title. Like a document's, it's a menu with Rename, which
+/// edits the title in place, and Delete. A new message has a plain title until it's sent.
+private struct ConversationTitle: ViewModifier {
+    @Environment(ChatStore.self) private var store
+    @Environment(Navigator.self) private var navigator
+    let conv: String?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let conv {
+            content
+                .navigationTitle(Binding(
+                    get: { store.title(of: conv) },
+                    set: { name in Task { await store.rename(conv, to: name) } }
+                ))
+                .toolbarTitleMenu {
+                    RenameButton()
+                    Divider()
+                    Button("Delete Conversation…", systemImage: "trash", role: .destructive) {
+                        navigator.delete(conv, in: store)
+                    }
+                }
+        } else {
+            content
+                .navigationTitle(String(localized: "New Message"))
         }
     }
 }

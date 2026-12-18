@@ -20,6 +20,13 @@ public enum AgentEvent: Sendable, Equatable {
     case preview(conv: String, AgentPreview)
     /// The stream dropped events; reload what is on screen.
     case lagged(Int)
+    /// A conversation got a new name (yours, or the agent's suggestion), on this device or
+    /// another one. `title` nil goes back to the first message.
+    case conversationRenamed(conv: String, title: String?, renamed: Bool)
+    /// A conversation was deleted, here or on another device.
+    case conversationDeleted(String)
+    /// The list's order changed, top first.
+    case conversationsReordered([String])
 
     struct Raw: Decodable {
         var type: String
@@ -39,6 +46,10 @@ public enum AgentEvent: Sendable, Equatable {
         var tc: String?
         var attachments: [Attachment]?
         var preview: Lenient<AgentPreview>?
+        var change: String?
+        var title: String?
+        var renamed: Bool?
+        var order: [String]?
     }
 
     /// `run` is a run id string on most events and the whole run record on `run` events.
@@ -95,6 +106,19 @@ public enum AgentEvent: Sendable, Equatable {
         case "plan":
             guard let conv = raw.conv, let plan = raw.plan else { return nil }
             return .plan(conv: conv, run: raw.run?.id, plan: plan)
+        case "conversation":
+            guard let conv = raw.conv else { return nil }
+            switch raw.change {
+            case "renamed", "titled":
+                return .conversationRenamed(conv: conv, title: raw.title, renamed: raw.renamed ?? false)
+            case "deleted":
+                return .conversationDeleted(conv)
+            default:
+                return nil
+            }
+        case "conversations":
+            guard raw.change == "reordered", let order = raw.order else { return nil }
+            return .conversationsReordered(order)
         default:
             return nil
         }

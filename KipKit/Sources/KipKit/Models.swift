@@ -37,20 +37,23 @@ public struct AgentHealth: Decodable, Hashable, Sendable {
 public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
     public var id: String
     public var title: String?
+    /// The title is a name you gave it, not the agent's suggestion or the first message.
+    public var renamed: Bool
     public var runs: Int
     public var lastRun: String?
     public var updated: Date?
     public var activeRun: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, runs, updated
+        case id, title, renamed, runs, updated
         case lastRun = "last_run"
         case activeRun = "active_run"
     }
 
-    public init(id: String, title: String?, runs: Int = 0, lastRun: String? = nil, updated: Date? = nil, activeRun: String? = nil) {
+    public init(id: String, title: String?, renamed: Bool = false, runs: Int = 0, lastRun: String? = nil, updated: Date? = nil, activeRun: String? = nil) {
         self.id = id
         self.title = title
+        self.renamed = renamed
         self.runs = runs
         self.lastRun = lastRun
         self.updated = updated
@@ -61,6 +64,7 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         title = try c.decodeIfPresent(String.self, forKey: .title)
+        renamed = try c.decodeIfPresent(Bool.self, forKey: .renamed) ?? false
         runs = try c.decodeIfPresent(Int.self, forKey: .runs) ?? 0
         lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)
         updated = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .updated))
