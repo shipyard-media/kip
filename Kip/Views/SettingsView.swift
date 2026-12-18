@@ -3,6 +3,9 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
+#if os(macOS)
+import AppKit
+#endif
 
 /// Pairing with your Mac: a QR code from Kip on your Mac (or a link pasted here) pairs this
 /// device, and on the Mac itself, the devices paired with it.
@@ -120,6 +123,8 @@ struct SettingsView: View {
         .navigationTitle("Settings")
         #if os(macOS)
         .frame(width: 460)
+        // As tall as the settings need, but never taller than the screen: the rest scrolls.
+        .frame(maxHeight: min(640, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
         .fixedSize(horizontal: false, vertical: true)
         #else
         .toolbar {
