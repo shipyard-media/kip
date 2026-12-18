@@ -1,7 +1,7 @@
 import KipKit
 import SwiftUI
 
-/// What you see before a conversation starts: Kip's tugboat, a greeting, and a few things to
+/// What you see before a conversation starts: Kip's boat, a greeting, and a few things to
 /// ask, so the first screen says what Kip is for instead of showing an empty list.
 /// Tapping a suggestion puts its words in the message field for you to finish or send.
 struct WelcomeView: View {
