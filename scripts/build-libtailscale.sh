@@ -7,6 +7,8 @@ set -eu
 
 # The commit Kip is built and tested against. Change it on purpose, in its own pull request.
 LIBTAILSCALE_COMMIT=6e39932dde8ba75d13a79281cb0792d78e74e79f
+# Bump when Kip's own change to the library (below) changes, so it's rebuilt.
+PATCH_VERSION=1
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work="$root/build/libtailscale"
@@ -15,7 +17,7 @@ out="$root/Vendor/Libtailscale.xcframework"
 command -v go >/dev/null || { echo "Go is needed: brew install go" >&2; exit 1; }
 command -v xcodebuild >/dev/null || { echo "Xcode is needed." >&2; exit 1; }
 
-if [ -f "$out/.commit" ] && [ "$(cat "$out/.commit")" = "$LIBTAILSCALE_COMMIT" ]; then
+if [ -f "$out/.commit" ] && [ "$(cat "$out/.commit")" = "$LIBTAILSCALE_COMMIT $PATCH_VERSION" ]; then
     echo "Vendor/Libtailscale.xcframework is up to date."
     exit 0
 fi
@@ -30,7 +32,24 @@ git -C src fetch -q --depth 1 origin "$LIBTAILSCALE_COMMIT"
 git -C src checkout -q --force FETCH_HEAD
 cd src
 
+# Tailscale's peer service (used for sending files between devices, which Kip doesn't use)
+# would otherwise open a real TCP port on every network interface of the Mac and iPhone. Kip's
+# node lives entirely inside the app (netstack), which already answers peers on the private
+# network itself, so take the same path Tailscale takes on Android: no real port at all.
+# The library's source is vendored and this one line is patched; the build stops if the line
+# has moved.
+go mod vendor
+peerapi=vendor/tailscale.com/ipn/ipnlocal/peerapi.go
+chmod u+w "$peerapi"
+grep -q '^	case "android":$' "$peerapi" || {
+    echo "Tailscale's peer service code changed; update the patch in $0." >&2
+    exit 1
+}
+sed -i '' 's/^	case "android":$/	case "android", "darwin", "ios":/' "$peerapi"
+grep -q '^	case "android", "darwin", "ios":$' "$peerapi"
+
 export CGO_ENABLED=1
+export GOFLAGS=-mod=vendor
 # Kip runs on macOS 14 and iOS 17.
 export MACOS_TARGET=14.0
 mac_sdk=$(xcrun --sdk macosx --show-sdk-path)
@@ -71,5 +90,5 @@ xcodebuild -create-xcframework \
     -library libtailscale_ios_sim.a -headers "$headers" \
     -output "$out"
 cp LICENSE "$out/LICENSE"
-echo "$LIBTAILSCALE_COMMIT" > "$out/.commit"
-echo "Made Vendor/Libtailscale.xcframework ($LIBTAILSCALE_COMMIT)."
+echo "$LIBTAILSCALE_COMMIT $PATCH_VERSION" > "$out/.commit"
+echo "Made Vendor/Libtailscale.xcframework ($LIBTAILSCALE_COMMIT, Kip patch $PATCH_VERSION)."

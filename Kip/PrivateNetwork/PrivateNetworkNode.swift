@@ -126,12 +126,10 @@ final class PrivateNetworkNode: PrivateNetwork, @unchecked Sendable {
     }
 
     /// iOS can take back the proxy's port while Kip is in the background. When it has, the
-    /// node starts again (its sign-in is kept), and the next request gets a fresh session.
-    func wake(hostName: String) {
-        let port = lock.withLock { cached?.proxyPort }
-        guard let port, !Self.canConnect(toLoopbackPort: port) else { return }
-        stop()
-        try? start(hostName: hostName)
+    /// node has to start again (its sign-in is kept), and the next request gets a fresh session.
+    func needsRestart() -> Bool {
+        guard let port = lock.withLock({ cached?.proxyPort }) else { return false }
+        return !Self.canConnect(toLoopbackPort: port)
     }
 
     // MARK: PrivateNetwork

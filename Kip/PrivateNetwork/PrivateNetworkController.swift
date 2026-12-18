@@ -45,6 +45,7 @@ final class PrivateNetworkController {
     @ObservationIgnored private let hostName: String
     @ObservationIgnored private weak var store: ChatStore?
     @ObservationIgnored private var watcher: Task<Void, Never>?
+    @ObservationIgnored private var restartTask: Task<Void, Never>?
 
     init() {
         hostName = privateNetworkHostName(for: SettingsView.deviceName)
@@ -56,19 +57,51 @@ final class PrivateNetworkController {
         self.store = store
         guard PrivateNetworkNode.isAvailable, ProcessInfo.processInfo.environment["KIP_DEMO"] != "1" else { return }
         store.network = node
-        if PrivateNetworkNode.hasSignedIn { join() }
+        if PrivateNetworkNode.hasSignedIn { reconnect() }
     }
 
-    /// Starts joining. While it waits for you, `phase` is `.needsSignIn` with the page to open.
+    /// Starts joining because you asked. While it waits for you, `phase` is `.needsSignIn`
+    /// and the sign-in page opens.
     func join() {
         guard phase != .unavailable else { return }
         wantsSignIn = true
+        start()
+    }
+
+    /// Joins again with the sign-in this device already has: at launch, and when iOS took the
+    /// network's connection while Kip was in the background. It never opens the sign-in page
+    /// by itself; if Tailscale really wants you to sign in again, Settings says so.
+    private func reconnect() {
+        guard phase != .unavailable else { return }
+        start()
+    }
+
+    private func start() {
         do {
             try node.start(hostName: hostName)
             phase = .starting
             watch()
         } catch {
-            phase = .failed(Self.describe(error))
+            // Starting again right after stopping can fail while the old node winds down:
+            // try again shortly rather than look signed out.
+            phase = .starting
+            watcher?.cancel()
+            watcher = nil
+            restartTask?.cancel()
+            restartTask = Task { [weak self] in
+                for attempt in 1...5 {
+                    try? await Task.sleep(for: .seconds(attempt))
+                    guard let self, !Task.isCancelled else { return }
+                    if (try? self.node.start(hostName: self.hostName)) != nil {
+                        self.restartTask = nil
+                        self.watch()
+                        return
+                    }
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.restartTask = nil
+                self.phase = .failed(Self.describe(error))
+            }
         }
     }
 
@@ -77,6 +110,8 @@ final class PrivateNetworkController {
     func signOut() {
         watcher?.cancel()
         watcher = nil
+        restartTask?.cancel()
+        restartTask = nil
         node.stop(forget: true)
         status = nil
         wantsSignIn = false
@@ -89,9 +124,16 @@ final class PrivateNetworkController {
 
     /// When Kip comes back to the front: iOS may have taken the network's connection back.
     func wake() {
-        guard node.isRunning else { return }
-        node.wake(hostName: hostName)
-        watch()
+        guard phase != .unavailable, ProcessInfo.processInfo.environment["KIP_DEMO"] != "1" else { return }
+        if node.isRunning {
+            if node.needsRestart() {
+                node.stop()
+                reconnect()
+            }
+        } else if PrivateNetworkNode.hasSignedIn, restartTask == nil {
+            // An earlier start failed: try again instead of looking signed out.
+            reconnect()
+        }
     }
 
     /// Shows the sign-in page again (Continue Signing In).
