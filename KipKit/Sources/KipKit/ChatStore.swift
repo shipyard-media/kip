@@ -28,6 +28,12 @@ public final class ChatStore {
     public private(set) var runErrors: [String: String] = [:]
     /// Pending approvals and questions, oldest first.
     public private(set) var approvals: [Approval] = []
+    /// What the agent showed you in each conversation, oldest first.
+    public private(set) var previews: [String: [AgentPreview]] = [:]
+    /// Where a browser on your other devices reaches this Mac (its address on Kip's private
+    /// network), for share links. The app sets it on the Mac; nil elsewhere.
+    @ObservationIgnored public var shareBase: (@MainActor () -> URL?)?
+    @ObservationIgnored private var pictures: [String: Data] = [:]
     /// A failed action to show once (approving after it expired, for instance).
     public var alert: String?
 
@@ -115,6 +121,7 @@ public final class ChatStore {
         agent = health
         conversations = []
         messages = [:]
+        previews = [:]
         opened = []
         approvals = []
         start()
@@ -156,6 +163,8 @@ public final class ChatStore {
         connection = .notSetUp
         conversations = []
         messages = [:]
+        previews = [:]
+        pictures = [:]
         approvals = []
         activeRuns = [:]
         activity = [:]
@@ -212,6 +221,8 @@ public final class ChatStore {
                 !saved.contains { $0.run == m.run && $0.role == m.role && $0.text == m.text }
             }
             if let run = history.activeRun { activeRuns[conv] = run }
+            let shown = history.previews
+            previews[conv] = shown + (previews[conv] ?? []).filter { p in !shown.contains { $0.id == p.id } }
         } catch {
             note(error)
         }
@@ -315,6 +326,62 @@ public final class ChatStore {
         }
     }
 
+    // MARK: What the agent made
+
+    /// The cards for one run, in the order the agent showed them.
+    public func previews(in conv: String, run: String?) -> [AgentPreview] {
+        (previews[conv] ?? []).filter { $0.run == run }
+    }
+
+    /// Cards whose run has no reply in the conversation (yet), so they still get a place.
+    public func previewsWithoutReply(in conv: String) -> [AgentPreview] {
+        let runs = Set((messages[conv] ?? []).filter { $0.role == .assistant }.compactMap(\.run))
+        return (previews[conv] ?? []).filter { $0.run == nil || !runs.contains($0.run!) }
+    }
+
+    public func projectFile(_ path: String, range: String? = nil) async throws -> ProjectFile {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.projectFile(path, range: range)
+    }
+
+    /// The picture your Mac took of a page, kept once loaded.
+    public func picture(for preview: AgentPreview) async -> Data? {
+        guard preview.hasPicture, let service else { return nil }
+        if let data = pictures[preview.id] { return data }
+        guard let data = try? await service.previewPicture(preview.id) else { return nil }
+        pictures[preview.id] = data
+        return data
+    }
+
+    /// Whether this device can make share links: the Mac that runs the agent, once it has an
+    /// address other devices can reach.
+    public var canShareLinks: Bool { shareBase?() != nil }
+
+    /// A 24-hour link to the page's folder for a browser on your other devices.
+    public func shareLink(for preview: AgentPreview) async throws -> (link: SharedLink, url: URL) {
+        guard let service else { throw AgentError.notConnected }
+        guard let base = shareBase?() else { throw AgentError.privateNetworkOff }
+        let link = try await service.share(preview.path)
+        guard let url = link.url(on: base) else { throw AgentError.badResponse }
+        return (link, url)
+    }
+
+    public func stopSharing(_ link: SharedLink) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.stopSharing(link.id)
+    }
+
+    /// For Kip on the Mac's page checker: the next page to open, or nil when none came.
+    public func nextPageCheck() async throws -> PageCheckRequest? {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.nextPageCheck()
+    }
+
+    public func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.reportPageCheck(id, result: result, picture: picture)
+    }
+
     // MARK: Events
 
     func handle(_ update: AgentStreamUpdate) {
@@ -362,6 +429,14 @@ public final class ChatStore {
             messages[conv, default: []].append(
                 ChatMessage(id: "note-\(UUID().uuidString)", role: .assistant, text: text, run: run, date: Date())
             )
+        case .preview(let conv, let preview):
+            var list = previews[conv] ?? []
+            if let i = list.firstIndex(where: { $0.id == preview.id }) {
+                list[i] = preview
+            } else {
+                list.append(preview)
+            }
+            previews[conv] = list
         case .lagged:
             Task { await refresh() }
         }

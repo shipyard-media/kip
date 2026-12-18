@@ -22,6 +22,8 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
     case unreachableLink
     case server(Int, String)
     case badResponse
+    /// The agent on your Mac is too old for this.
+    case needsUpdate
 
     public var errorDescription: String? {
         switch self {
@@ -43,6 +45,8 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
             return message
         case .badResponse:
             return "Your Mac sent something Kip doesn't understand. Updating Kip on both devices may help."
+        case .needsUpdate:
+            return "Kip on your Mac needs an update for this."
         }
     }
 }
@@ -67,12 +71,36 @@ public protocol AgentService: Sendable {
     /// A new one-time code for pairing another device. Only the Mac itself may ask.
     func newPairingCode() async throws -> PairingOffer
     func removeDevice(_ id: String) async throws
+
+    // What the agent made (see `AgentPreview`).
+
+    /// A file from the project folder on your Mac. `range` is an HTTP Range value
+    /// (`bytes=0-`), for video. A refusal comes back as a `ProjectFile` with its status, so the
+    /// viewer can say why in its own words.
+    func projectFile(_ path: String, range: String?) async throws -> ProjectFile
+    /// The picture your Mac took of a page it checked.
+    func previewPicture(_ id: String) async throws -> Data
+    /// A 24-hour link to a page's folder that a browser on your other devices can open. Only
+    /// the Mac itself may ask.
+    func share(_ path: String) async throws -> SharedLink
+    func stopSharing(_ id: String) async throws
+    /// The next page the agent wants Kip on the Mac to look at, or nil when none came in a
+    /// while. Only the Mac itself may ask.
+    func nextPageCheck() async throws -> PageCheckRequest?
+    /// What Kip on the Mac saw, with the picture it took.
+    func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws
 }
 
 public extension AgentService {
     func devices() async throws -> [PairedDevice] { throw AgentError.notAllowed }
     func newPairingCode() async throws -> PairingOffer { throw AgentError.notAllowed }
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
+    func projectFile(_ path: String, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
+    func previewPicture(_ id: String) async throws -> Data { throw AgentError.needsUpdate }
+    func share(_ path: String) async throws -> SharedLink { throw AgentError.notAllowed }
+    func stopSharing(_ id: String) async throws { throw AgentError.notAllowed }
+    func nextPageCheck() async throws -> PageCheckRequest? { throw AgentError.notAllowed }
+    func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws { throw AgentError.notAllowed }
 }
 
 /// A device paired with your Mac: `{id, name, admin, created, current}`.
@@ -274,6 +302,132 @@ public struct AgentClient: AgentService {
         let paired: Paired = try await client.send("POST", "v1/pair", body: Body(code: invite.code, name: name))
         guard !paired.token.isEmpty else { throw AgentError.badResponse }
         return AgentAddress(url: invite.url, token: paired.token)
+    }
+
+    // MARK: What the agent made
+
+    public func projectFile(_ path: String, range: String?) async throws -> ProjectFile {
+        guard let encoded = Self.filePath(path),
+              let url = Self.url(on: address.url, percentEncodedPath: "v1/files/" + encoded) else {
+            return ProjectFile(data: Data(#"{"code":"bad_path"}"#.utf8), status: 400, headers: [:])
+        }
+        var request = makeRequest("GET", "", accept: "*/*", timeout: 120)
+        request.url = url
+        if let range { request.setValue(range, forHTTPHeaderField: "Range") }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await urlSession().data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else { throw AgentError.badResponse }
+        if http.statusCode == 401 { throw AgentError.unauthorized }
+        var headers: [String: String] = [:]
+        for name in ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"] {
+            if let value = http.value(forHTTPHeaderField: name) { headers[name] = value }
+        }
+        return ProjectFile(data: data, status: http.statusCode, headers: headers)
+    }
+
+    public func previewPicture(_ id: String) async throws -> Data {
+        let safe = try Self.segment(id)
+        let request = makeRequest("GET", "v1/previews/\(safe)/image", accept: "image/png")
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await urlSession().data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        try Self.check(response, body: data)
+        return data
+    }
+
+    public func share(_ path: String) async throws -> SharedLink {
+        try await send("POST", "v1/shares", body: ["path": path])
+    }
+
+    public func stopSharing(_ id: String) async throws {
+        let safe = try Self.segment(id)
+        var request = makeRequest("DELETE", "v1/shares/\(safe)")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await urlSession().data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        // Already stopped or expired is what you wanted.
+        if (response as? HTTPURLResponse)?.statusCode == 404 { return }
+        try Self.check(response, body: data)
+    }
+
+    public func nextPageCheck() async throws -> PageCheckRequest? {
+        // The agent holds the request for up to 25 seconds when there's nothing to check.
+        let request = makeRequest("GET", "v1/renders/next", timeout: 40)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await urlSession().data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else { throw AgentError.badResponse }
+        if http.statusCode == 204 { return nil }
+        if http.statusCode == 404 { throw AgentError.needsUpdate }
+        try Self.check(response, body: data)
+        do {
+            return try JSONDecoder().decode(PageCheckRequest.self, from: data)
+        } catch {
+            throw AgentError.badResponse
+        }
+    }
+
+    public func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws {
+        let safe = try Self.segment(id)
+        // The picture first: the agent goes on as soon as it has the result.
+        if let picture {
+            var request = makeRequest("POST", "v1/renders/\(safe)/image")
+            request.setValue("image/png", forHTTPHeaderField: "Content-Type")
+            request.httpBody = picture
+            do {
+                let (data, response) = try await urlSession().data(for: request)
+                try Self.check(response, body: data)
+            } catch let error as URLError {
+                throw AgentError.unreachable(error.localizedDescription)
+            }
+        }
+        let _: [String: Bool] = try await send("POST", "v1/renders/\(safe)", body: result)
+    }
+
+    /// A project path for a URL: each part percent-encoded, nothing that climbs out. A
+    /// trailing `/` stays, for a folder's page. nil for `..`, `.`, empty parts or a leading `/`.
+    static func filePath(_ path: String) -> String? {
+        var parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let trailing = parts.count > 1 && parts.last == ""
+        if trailing { parts.removeLast() }
+        if parts == [""] { return "" }
+        guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("\0") }) else {
+            return nil
+        }
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let encoded = parts.compactMap { $0.addingPercentEncoding(withAllowedCharacters: allowed) }
+        guard encoded.count == parts.count else { return nil }
+        return encoded.joined(separator: "/") + (trailing ? "/" : "")
+    }
+
+    /// `base` with `path` (already percent-encoded) after the base's own path.
+    static func url(on base: URL, percentEncodedPath path: String) -> URL? {
+        guard var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        var prefix = c.percentEncodedPath
+        if !prefix.hasSuffix("/") { prefix += "/" }
+        c.percentEncodedPath = prefix + path
+        c.query = nil
+        c.fragment = nil
+        return c.url
     }
 
     // MARK: Events

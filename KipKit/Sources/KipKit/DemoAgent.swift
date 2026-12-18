@@ -121,9 +121,10 @@ public struct DemoAgent: AgentService {
 
 extension ConversationHistory {
     /// For the demo agent and tests.
-    public init(id: String, messages: [ChatMessage], activeRun: String? = nil) {
+    public init(id: String, messages: [ChatMessage], activeRun: String? = nil, previews: [AgentPreview] = []) {
         self.id = id
         self.messages = messages
         self.activeRun = activeRun
+        self.previews = previews
     }
 }

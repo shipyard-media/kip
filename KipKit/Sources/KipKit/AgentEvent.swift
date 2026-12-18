@@ -12,6 +12,8 @@ public enum AgentEvent: Sendable, Equatable {
     case approval(Approval)
     /// The agent sent you a note mid-run.
     case notify(conv: String?, run: String?, message: String)
+    /// The agent put something it made in front of you: a page, a picture, a document.
+    case preview(conv: String, AgentPreview)
     /// The stream dropped events; reload what is on screen.
     case lagged(Int)
 
@@ -29,6 +31,7 @@ public enum AgentEvent: Sendable, Equatable {
         var approval: EventApproval?
         var message: String?
         var missed: Int?
+        var preview: Lenient<AgentPreview>?
     }
 
     /// `run` is a run id string on most events and the whole run record on `run` events.
@@ -73,6 +76,10 @@ public enum AgentEvent: Sendable, Equatable {
         case "notify":
             guard let m = raw.message else { return nil }
             return .notify(conv: raw.conv, run: raw.run?.id, message: m)
+        case "preview":
+            guard let conv = raw.conv, var p = raw.preview?.value else { return nil }
+            if p.run == nil { p.run = raw.run?.id }
+            return .preview(conv: conv, p)
         case "lagged":
             return .lagged(raw.missed ?? 0)
         default:

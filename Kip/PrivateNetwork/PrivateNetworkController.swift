@@ -56,6 +56,10 @@ final class PrivateNetworkController {
     /// Gives the store its way to the network, and joins again if this device signed in before.
     func attach(to store: ChatStore) {
         self.store = store
+        #if os(macOS)
+        // Share links put this Mac's address on the private network in front.
+        store.shareBase = { [weak self] in self?.addressForOtherDevices }
+        #endif
         guard PrivateNetworkNode.isAvailable, ProcessInfo.processInfo.environment["KIP_DEMO"] != "1" else { return }
         store.network = node
         if PrivateNetworkNode.hasSignedIn {

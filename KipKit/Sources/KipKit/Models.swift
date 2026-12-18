@@ -107,6 +107,8 @@ public struct ConversationHistory: Decodable, Sendable {
     public var id: String
     public var messages: [ChatMessage]
     public var activeRun: String?
+    /// What the agent showed you, oldest first. Empty from an agent too old to show anything.
+    public var previews: [AgentPreview]
 
     struct Line: Decodable {
         var seq: Int
@@ -117,7 +119,7 @@ public struct ConversationHistory: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, messages
+        case id, messages, previews
         case activeRun = "active_run"
     }
 
@@ -129,6 +131,16 @@ public struct ConversationHistory: Decodable, Sendable {
             ChatMessage(id: "\(conv)#\($0.seq)", role: $0.role, text: $0.content, run: $0.run, date: Timestamp.date($0.ts))
         }
         activeRun = try c.decodeIfPresent(String.self, forKey: .activeRun)
+        // One card the app can't read shouldn't hide the conversation.
+        previews = (try? c.decodeIfPresent([Lenient<AgentPreview>].self, forKey: .previews))?.compactMap(\.value) ?? []
+    }
+}
+
+/// Decodes what it can and leaves out the rest.
+struct Lenient<T: Decodable>: Decodable {
+    var value: T?
+    init(from decoder: Decoder) throws {
+        value = try? T(from: decoder)
     }
 }
 
