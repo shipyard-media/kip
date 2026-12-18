@@ -23,6 +23,11 @@ settings:
 packages:
   KipKit:
     path: KipKit
+  # Argmax's WhisperKit (MIT): Whisper speech recognition on Apple silicon, for dictation on
+  # the Mac. Only the Mac app links it.
+  WhisperKit:
+    url: https://github.com/argmaxinc/WhisperKit
+    exactVersion: 1.1.1
 targets:
   Kip:
     # One app target for the Mac, iPhone and iPad, like Xcode's Multiplatform template.
@@ -37,6 +42,9 @@ targets:
       # Made by scripts/build-libtailscale.sh (git-ignored). Static: linked in, not embedded.
       - framework: Vendor/Libtailscale.xcframework
         embed: false
+      - package: WhisperKit
+        product: WhisperKit
+        platformFilters: [macOS]
     settings:
       base:
         PRODUCT_NAME: Kip
@@ -50,6 +58,8 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Kip
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Kip connects to your agent on your own network."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Kip listens when you tap the microphone, so you can say your message instead of typing it."
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Kip turns what you say into text on your own devices. Your voice isn't saved."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES

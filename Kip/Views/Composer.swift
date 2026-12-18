@@ -2,11 +2,14 @@ import SwiftUI
 
 /// The message field at the bottom of a conversation, with Send (or Stop while the agent works).
 struct Composer: View {
+    @Environment(DictationController.self) private var dictation
     @Binding var text: String
     var isWorking: Bool
     var focus: FocusState<Bool>.Binding
     var onSend: () -> Void
     var onStop: () -> Void
+    /// Which conversation this field belongs to, for dictation.
+    @Environment(\.dictationOwner) private var dictationOwner
 
     /// Counts sends, so each one gives a light tap of haptic feedback on iPhone.
     @State private var sends = 0
@@ -24,7 +27,7 @@ struct Composer: View {
         // the last line once the message wraps, as in Messages. Anything without a guide of its
         // own (Send, Stop, the microphone) is centred on that line.
         HStack(alignment: .composerLine, spacing: 6) {
-            TextField("Message", text: $text, axis: .vertical)
+            TextField(isListening ? LocalizedStringKey("Listening…") : LocalizedStringKey("Message"), text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(1...6)
                 .focused(focus)
@@ -35,9 +38,15 @@ struct Composer: View {
                 .padding(.vertical, ComposerMetrics.inset + max(0, (control - Self.lineHeight) / 2))
                 .alignmentGuide(.composerLine) { d in d[.bottom] - ComposerMetrics.inset - control / 2 }
 
+            // Like Messages: the microphone while the field is empty, and while you dictate.
+            if !canSend || dictation.isActive(for: dictationOwner) {
+                DictationButton(owner: dictationOwner, text: text)
+            }
+
             button
                 .padding(.trailing, ComposerMetrics.inset)
         }
+        .dictationField(owner: dictationOwner, text: $text)
         .modifier(FieldBackground())
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -74,9 +83,14 @@ struct Composer: View {
         }
     }
 
+    private var isListening: Bool {
+        dictation.isActive(for: dictationOwner) && dictation.phase == .listening
+    }
+
     private func send() {
         guard canSend else { return }
         sends += 1
+        dictation.stopNow(owner: dictationOwner)
         onSend()
     }
 

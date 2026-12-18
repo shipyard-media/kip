@@ -77,6 +77,7 @@ struct ConversationView: View {
                 guard let conv else { return }
                 Task { await store.stopRun(in: conv) }
             }
+            .environment(\.dictationOwner, conv ?? "new")
             .disabled(!store.isSetUp)
         }
         .navigationTitle(conv.map(store.title(of:)) ?? String(localized: "New Message"))

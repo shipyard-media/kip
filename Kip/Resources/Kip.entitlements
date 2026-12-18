@@ -10,5 +10,8 @@
 	     lets your iPhone and iPad reach this Mac's agent through it. -->
 	<key>com.apple.security.network.server</key>
 	<true/>
+	<!-- The microphone, only while you dictate. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
 </dict>
 </plist>
