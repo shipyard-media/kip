@@ -66,7 +66,7 @@ struct WorkLine: View {
 
     private var liveText: String {
         if let step = store.currentStep(in: conv) { return step.present }
-        if let tool = store.activity[conv] { return ToolLabel.describe(tool) }
+        if let tool = store.activity[conv] { return ToolLabel.describe(tool, agent: store.activityAgent[conv]) }
         return String(localized: "Kip is on it")
     }
 
