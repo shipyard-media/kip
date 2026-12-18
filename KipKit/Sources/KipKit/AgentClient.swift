@@ -31,7 +31,7 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
         case .unreachable(let detail):
             return "Kip can't reach your Mac. " + detail
         case .server(_, let message):
-            return message
+            return AgentWords.error(message)
         case .badResponse:
             return "Your Mac sent something Kip doesn't understand. Updating Kip on both devices may help."
         }
@@ -187,10 +187,12 @@ public struct AgentClient: AgentService {
         return try await get("v1/conversations/\(safe)/messages")
     }
 
+    /// `client: "kip"` tells the agent the message comes from Kip: it answers as Kip, names the
+    /// model it's using, and never the parts it's built from.
     public func send(_ text: String, to conv: String) async throws -> String {
         struct Started: Decodable { var run: String }
         let safe = try Self.segment(conv)
-        return try await (send("POST", "v1/conversations/\(safe)/messages", body: ["content": text]) as Started).run
+        return try await (send("POST", "v1/conversations/\(safe)/messages", body: ["content": text, "client": "kip"]) as Started).run
     }
 
     public func cancel(run: String) async throws {
