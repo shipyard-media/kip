@@ -10,7 +10,7 @@ final class AgentEventTests: XCTestCase {
     func testToolEventNamesTheCodingAgent() {
         XCTAssertEqual(
             AgentEvent.decode(#"{"type":"tool","conv":"c","run":"r","tc":"tc_1","tool":"exeat.run","state":"running","sandbox":"sbx_1","agent":"claude","agent_name":"Claude Code","agent_note":"Grok Build isn't signed in, so Claude Code ran this instead."}"#),
-            .tool(conv: "c", run: "r", tool: "exeat.run", state: "running", ok: nil, summary: nil, agent: "Claude Code")
+            .tool(conv: "c", run: "r", tc: "tc_1", tool: "exeat.run", state: "running", ok: nil, summary: nil, agent: "Claude Code")
         )
         XCTAssertEqual(
             AgentEvent.decode(#"{"type":"tool","conv":"c","run":"r","tool":"exeat.read","state":"started"}"#),
