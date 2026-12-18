@@ -111,6 +111,10 @@ struct SettingsView: View {
             PrivateNetworkSection()
 
             DictationSection()
+
+            #if os(iOS)
+            AboutSection()
+            #endif
         }
         .formStyle(.grouped)
         .privateNetworkSignIn()
