@@ -34,6 +34,12 @@ final class PrivateNetworkController {
     private(set) var isLettingDevicesIn = false
     /// On the Mac: why not, when Kip tried and couldn't.
     private(set) var doorProblem: String?
+    /// Tailscale's sign-in page, waiting to be shown (`PrivateNetworkSignIn` shows it).
+    private(set) var pageToShow: URL?
+    /// Whether you asked to sign in, so the page opens by itself once it's ready. A sign-in
+    /// that ran out while Kip was closed waits for you to ask.
+    @ObservationIgnored private var wantsSignIn = false
+    @ObservationIgnored private var shownPage: URL?
 
     @ObservationIgnored let node = PrivateNetworkNode()
     @ObservationIgnored private let hostName: String
@@ -56,6 +62,7 @@ final class PrivateNetworkController {
     /// Starts joining. While it waits for you, `phase` is `.needsSignIn` with the page to open.
     func join() {
         guard phase != .unavailable else { return }
+        wantsSignIn = true
         do {
             try node.start(hostName: hostName)
             phase = .starting
@@ -72,6 +79,9 @@ final class PrivateNetworkController {
         watcher = nil
         node.stop(forget: true)
         status = nil
+        wantsSignIn = false
+        shownPage = nil
+        pageToShow = nil
         isLettingDevicesIn = false
         doorProblem = nil
         phase = .off
@@ -82,6 +92,16 @@ final class PrivateNetworkController {
         guard node.isRunning else { return }
         node.wake(hostName: hostName)
         watch()
+    }
+
+    /// Shows the sign-in page again (Continue Signing In).
+    func showSignInPage() {
+        if case .needsSignIn(let url?) = phase { pageToShow = url }
+    }
+
+    /// The page was shown, or closed.
+    func signInPageDismissed() {
+        pageToShow = nil
     }
 
     /// Where another device reaches your agent through this Mac, when it can.
@@ -116,8 +136,15 @@ final class PrivateNetworkController {
         switch now?.state {
         case .connected:
             phase = .connected
+            wantsSignIn = false
+            pageToShow = nil
         case .needsSignIn(let url):
             phase = .needsSignIn(url)
+            // Open each new sign-in page once, by itself, when you asked to sign in.
+            if wantsSignIn, let url, url != shownPage {
+                shownPage = url
+                pageToShow = url
+            }
         case .needsApproval:
             phase = .needsApproval
         case .starting, .stopped, nil:

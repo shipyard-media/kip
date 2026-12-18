@@ -8,15 +8,11 @@ import SafariServices
 /// Mac from anywhere, with no other app.
 struct PrivateNetworkSection: View {
     @Environment(PrivateNetworkController.self) private var network
-    @Environment(\.openURL) private var openURL
-    /// The sign-in page, once it's been opened, so it opens once.
-    @State private var opened: URL?
-    #if os(iOS)
-    @State private var signInPage: SignInPage?
-    #endif
 
     var body: some View {
         if network.phase != .unavailable {
+            // No sheet or onChange here: in a Form they'd attach to every row, and two sheets
+            // on one binding close each other at once. `PrivateNetworkSignIn` shows the page.
             Section {
                 rows
             } header: {
@@ -24,22 +20,6 @@ struct PrivateNetworkSection: View {
             } footer: {
                 footer
             }
-            .onChange(of: network.phase) { _, phase in
-                if case .needsSignIn(let url?) = phase, url != opened {
-                    opened = url
-                    show(url)
-                }
-                if phase == .connected {
-                    #if os(iOS)
-                    signInPage = nil
-                    #endif
-                }
-            }
-            #if os(iOS)
-            .sheet(item: $signInPage) { page in
-                SafariView(url: page.url).ignoresSafeArea()
-            }
-            #endif
         }
     }
 
@@ -57,8 +37,8 @@ struct PrivateNetworkSection: View {
                 ProgressView().controlSize(.small)
             }
         case .needsSignIn(let url):
-            if let url {
-                Button("Continue Signing In…") { show(url) }
+            if url != nil {
+                Button("Continue Signing In…") { network.showSignInPage() }
             } else {
                 HStack {
                     Text("Opening Tailscale…").foregroundStyle(.secondary)
@@ -108,13 +88,41 @@ struct PrivateNetworkSection: View {
         }
     }
 
-    private func show(_ url: URL) {
+}
+
+/// Shows Tailscale's sign-in page when Kip has one to show: inside Kip on iPhone and iPad, so
+/// Kip stays awake to finish joining, and in the browser on the Mac. Put it once on a view that
+/// stays on screen (the Settings form), never on a row.
+struct PrivateNetworkSignIn: ViewModifier {
+    @Environment(PrivateNetworkController.self) private var network
+    @Environment(\.openURL) private var openURL
+
+    func body(content: Content) -> some View {
         #if os(iOS)
-        signInPage = SignInPage(url: url)
+        content.sheet(item: page, onDismiss: network.signInPageDismissed) { page in
+            SafariView(url: page.url).ignoresSafeArea()
+        }
         #else
-        openURL(url)
+        content.onChange(of: network.pageToShow) { _, url in
+            guard let url else { return }
+            openURL(url)
+            network.signInPageDismissed()
+        }
         #endif
     }
+
+    #if os(iOS)
+    private var page: Binding<SignInPage?> {
+        Binding(
+            get: { network.pageToShow.map(SignInPage.init(url:)) },
+            set: { if $0 == nil { network.signInPageDismissed() } }
+        )
+    }
+    #endif
+}
+
+extension View {
+    func privateNetworkSignIn() -> some View { modifier(PrivateNetworkSignIn()) }
 }
 
 #if os(iOS)
