@@ -67,6 +67,25 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
             return "Kip on your Mac needs an update for this."
         }
     }
+
+    /// A request that never got an answer, in plain words with what to do: never the system's
+    /// own wording ("A server with the specified hostname could not be found"), which says
+    /// nothing a person can act on. `address` is where Kip was going: this Mac's own agent
+    /// (a loopback address) or a Mac elsewhere.
+    public static func couldNotReach(_ error: URLError, at address: URL) -> AgentError {
+        .unreachable(reason(for: error.code, onThisMac: PrivateNetworkAddress.isLoopback(address)))
+    }
+
+    static func reason(for code: URLError.Code, onThisMac: Bool) -> String {
+        switch code {
+        case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .callIsActive:
+            return "This device is offline. Check Wi-Fi or cellular data, then try again."
+        default:
+            return onThisMac
+                ? "Kip's agent on this Mac isn't answering. Quit Kip and open it again."
+                : "Make sure your Mac is on, awake and connected to the internet, then try again."
+        }
+    }
 }
 
 /// The calls Kip makes. `ChatStore` talks to this, so previews and tests can stand in a fake.
@@ -334,7 +353,12 @@ public enum AgentStreamUpdate: Sendable, Equatable {
 /// Talks to planloopd's HTTP API over the network listener (`PLANLOOP_LISTEN`).
 public struct AgentClient: AgentService {
     public var address: AgentAddress
-    private let session: URLSession
+    /// For an address that isn't on Kip's private network (this Mac itself, or a Mac on the
+    /// same Wi-Fi). Never use it directly: every request goes through `urlSession()`, which
+    /// picks the private network's session for a `ts.net` or `100.x` address. The system
+    /// itself can't find those names, so a request sent straight fails with "a server with the
+    /// specified hostname could not be found" while everything else works.
+    private let directSession: URLSession
     /// Carries requests to an address on Kip's private network (`PrivateNetworkAddress`).
     private let network: (any PrivateNetwork)?
 
@@ -342,13 +366,13 @@ public struct AgentClient: AgentService {
         self.address = address
         self.network = network
         if let session {
-            self.session = session
+            self.directSession = session
         } else {
             let config = URLSessionConfiguration.ephemeral
             config.timeoutIntervalForRequest = 20
             config.waitsForConnectivity = false
             config.httpAdditionalHeaders = ["Accept": "application/json"]
-            self.session = URLSession(configuration: config)
+            self.directSession = URLSession(configuration: config)
         }
     }
 
@@ -424,9 +448,9 @@ public struct AgentClient: AgentService {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.upload(for: request, from: attachment.data)
+            (data, response) = try await urlSession().upload(for: request, from: attachment.data)
         } catch let error as URLError {
-            throw AgentError.unreachable(error.localizedDescription)
+            throw AgentError.couldNotReach(error, at: address.url)
         }
         try Self.check(response, body: data)
         do {
@@ -444,9 +468,9 @@ public struct AgentClient: AgentService {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
-            throw AgentError.unreachable(error.localizedDescription)
+            throw AgentError.couldNotReach(error, at: address.url)
         }
         try Self.check(response, body: data)
         return data
@@ -508,9 +532,9 @@ public struct AgentClient: AgentService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let response: URLResponse
         do {
-            (_, response) = try await session.data(for: request)
+            (_, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
-            throw AgentError.unreachable(error.localizedDescription)
+            throw AgentError.couldNotReach(error, at: address.url)
         }
         do {
             try Self.check(response, body: nil)
@@ -532,9 +556,9 @@ public struct AgentClient: AgentService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let response: URLResponse
         do {
-            (_, response) = try await session.data(for: request)
+            (_, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
-            throw AgentError.unreachable(error.localizedDescription)
+            throw AgentError.couldNotReach(error, at: address.url)
         }
         do {
             try Self.check(response, body: nil)
@@ -612,7 +636,7 @@ public struct AgentClient: AgentService {
         do {
             (_, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
-            throw AgentError.unreachable(error.localizedDescription)
+            throw AgentError.couldNotReach(error, at: address.url)
         }
         try Self.check(response, body: nil)
     }
@@ -697,7 +721,7 @@ public struct AgentClient: AgentService {
     func signInDoor() async throws -> AgentClient {
         let mac: ThisMac = try await get("v1/devices/this-mac")
         guard let url = ThisMac.loopback(mac.signInURL) else { throw AgentError.signInUnavailable }
-        return AgentClient(address: AgentAddress(url: url, token: address.token), session: session)
+        return AgentClient(address: AgentAddress(url: url, token: address.token), session: directSession)
     }
 
     public func signInStatus(_ id: String) async throws -> SignInStatus {
@@ -756,7 +780,7 @@ public struct AgentClient: AgentService {
         do {
             (data, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
-            throw AgentError.unreachable(error.localizedDescription)
+            throw AgentError.couldNotReach(error, at: address.url)
         }
         guard let http = response as? HTTPURLResponse else { throw AgentError.badResponse }
         if http.statusCode == 401 { throw AgentError.unauthorized }
@@ -775,7 +799,7 @@ public struct AgentClient: AgentService {
         do {
             (data, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
-            throw AgentError.unreachable(error.localizedDescription)
+            throw AgentError.couldNotReach(error, at: address.url)
         }
         try Self.check(response, body: data)
         return data
@@ -794,7 +818,7 @@ public struct AgentClient: AgentService {
         do {
             (data, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
-            throw AgentError.unreachable(error.localizedDescription)
+            throw AgentError.couldNotReach(error, at: address.url)
         }
         // Already stopped or expired is what you wanted.
         if (response as? HTTPURLResponse)?.statusCode == 404 { return }
@@ -809,7 +833,7 @@ public struct AgentClient: AgentService {
         do {
             (data, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
-            throw AgentError.unreachable(error.localizedDescription)
+            throw AgentError.couldNotReach(error, at: address.url)
         }
         guard let http = response as? HTTPURLResponse else { throw AgentError.badResponse }
         if http.statusCode == 204 { return nil }
@@ -833,7 +857,7 @@ public struct AgentClient: AgentService {
                 let (data, response) = try await urlSession().data(for: request)
                 try Self.check(response, body: data)
             } catch let error as URLError {
-                throw AgentError.unreachable(error.localizedDescription)
+                throw AgentError.couldNotReach(error, at: address.url)
             }
         }
         let _: [String: Bool] = try await send("POST", "v1/renders/\(safe)", body: result)
@@ -895,6 +919,9 @@ public struct AgentClient: AgentService {
                     } catch let error as AgentError {
                         continuation.yield(.disconnected(error.localizedDescription))
                         if error == .unauthorized { break }
+                    } catch let error as URLError {
+                        if Task.isCancelled { break }
+                        continuation.yield(.disconnected(AgentError.couldNotReach(error, at: client.address.url).localizedDescription))
                     } catch {
                         if Task.isCancelled { break }
                         continuation.yield(.disconnected(error.localizedDescription))
@@ -916,7 +943,7 @@ public struct AgentClient: AgentService {
         if let network, PrivateNetworkAddress.contains(address.url) {
             return try await network.session()
         }
-        return session
+        return directSession
     }
 
     /// Ids go into paths; planloop's are `c_…`, `r_…`, `tc_…`, exeat's similar. Refuse anything else.
@@ -957,9 +984,9 @@ public struct AgentClient: AgentService {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
-            throw AgentError.unreachable(error.localizedDescription)
+            throw AgentError.couldNotReach(error, at: address.url)
         }
         try Self.check(response, body: data)
     }
@@ -975,7 +1002,7 @@ public struct AgentClient: AgentService {
         do {
             (data, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
-            throw AgentError.unreachable(error.localizedDescription)
+            throw AgentError.couldNotReach(error, at: address.url)
         }
         try Self.check(response, body: data)
         do {
