@@ -18,6 +18,8 @@ struct SettingsView: View {
     @State private var problem: String?
     /// On the Mac itself, the devices paired with it.
     @State private var devices: [PairedDevice]?
+    /// Scan Code's camera is open (iPhone and iPad).
+    @State private var scanning = false
 
     var body: some View {
         Form {
@@ -72,6 +74,13 @@ struct SettingsView: View {
                 }
             } else {
                 Section {
+                    #if os(iOS)
+                    Button {
+                        scanning = true
+                    } label: {
+                        Label("Scan Code", systemImage: "qrcode.viewfinder")
+                    }
+                    #endif
                     PasteButton(payloadType: String.self) { strings in
                         guard let text = strings.first else { return }
                         Task { @MainActor in fill(from: text) }
@@ -83,7 +92,7 @@ struct SettingsView: View {
                         #if os(macOS)
                         Text("Paste the pairing link for this Mac.")
                         #else
-                        Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Point this device's camera at the code and tap the link, or copy the link on your Mac and paste it here.")
+                        Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Then tap Scan Code and point this device at the code, or copy the link on your Mac and paste it here.")
                         #endif
                         if let problem {
                             Text(problem).foregroundStyle(.red)
@@ -96,6 +105,12 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .privateNetworkSignIn()
+        #if os(iOS)
+        .codeScanner(isPresented: $scanning) { link in
+            pending = link
+            problem = nil
+        }
+        #endif
         .navigationTitle("Settings")
         #if os(macOS)
         .frame(width: 460)

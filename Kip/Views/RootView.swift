@@ -75,6 +75,10 @@ struct RootView: View {
 /// What Kip shows before it's paired with your Mac: in the detail column, and on iPhone, where
 /// the list comes first, in place of the empty list.
 struct PairPrompt: View {
+    #if os(iOS)
+    @Environment(Navigator.self) private var navigator
+    @State private var scanning = false
+    #endif
     let openSettings: () -> Void
 
     var body: some View {
@@ -84,11 +88,28 @@ struct PairPrompt: View {
             #if os(macOS)
             Text("Open the pairing link for this Mac, or paste it in Settings.")
             #else
-            Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Then point this device's camera at the code.")
+            Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Then tap Scan Code and point this device at the code.")
             #endif
         } actions: {
+            #if os(iOS)
+            Button {
+                scanning = true
+            } label: {
+                Label("Scan Code", systemImage: "qrcode.viewfinder")
+            }
+            .buttonStyle(.borderedProminent)
+            Button("Open Settings", action: openSettings)
+            #else
             Button("Open Settings", action: openSettings)
                 .buttonStyle(.borderedProminent)
+            #endif
         }
+        #if os(iOS)
+        // What the camera finds waits in Settings for you to tap Pair, as a link does.
+        .codeScanner(isPresented: $scanning) { link in
+            navigator.pairing = link
+            openSettings()
+        }
+        #endif
     }
 }

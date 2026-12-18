@@ -9,7 +9,7 @@ What it does today:
 - **Conversations:** the list of your conversations with the agent, and each one's messages, with the agent's reply streaming in as it writes.
 - **What the agent is doing:** a typing indicator, and what it's doing in plain words ("Reading a file", "Running a command").
 - **Approvals:** when the agent wants your OK, asks you a question, or wants access to something, it shows up in the conversation and under Approvals in the sidebar.
-- **Pairing:** Kip on the Mac shows a QR code; an iPhone or iPad pairs by pointing its Camera at it. Each device gets its own token, and the Mac can remove any of them.
+- **Pairing:** Kip on the Mac shows a QR code; an iPhone or iPad pairs by tapping **Scan Code** in Kip and pointing it at the code (the Camera app works too). Each device gets its own token, and the Mac can remove any of them.
 
 Kip never names the pieces the agent is built from (planloop, exeat, musterbook) in what it shows: tool names become plain words (`ToolLabel`), and the agent's error codes become plain sentences (`AgentError`).
 - **Stop:** stops a run in progress.
@@ -20,7 +20,7 @@ Kip joins your Tailscale network by itself, on the Mac and on each iPhone and iP
 
 1. In Kip on the Mac, open Settings and choose **Sign In with Tailscale…** under Reach Your Mac from Anywhere. Sign in on the page that opens.
 2. Do the same in Kip on each iPhone or iPad, with the same Tailscale account.
-3. On the Mac, choose **Pair iPhone or iPad…**. The QR code now carries the Mac's address on your Tailscale network (`http://kip-<mac>.<tailnet>.ts.net`). Scan it with the phone's Camera and tap **Pair**.
+3. On the Mac, choose **Pair iPhone or iPad…**. The QR code now carries the Mac's address on your Tailscale network (`http://kip-<mac>.<tailnet>.ts.net`). Scan it with **Scan Code** in Kip on the phone and tap **Pair**.
 
 How it fits together:
 
@@ -49,7 +49,7 @@ open "kip://pair?url=http%3A%2F%2F127.0.0.1%3A7878&token=<that token>"
 
 Kip on the Mac talks to the agent at `127.0.0.1`, on this Mac only; that's also what lets Kip open the door for phones.
 
-**Pairing an iPhone or iPad.** In Kip on the Mac, open Settings and choose **Pair iPhone or iPad…**. Point the iPhone's Camera at the QR code, tap the link, and tap **Pair** in Kip. The code works once, for ten minutes; the iPhone trades it for its own token, which Kip keeps in the Keychain. The Mac lists every paired device and can remove one without touching the others. `planloopd --pair` prints the same kind of one-time link.
+**Pairing an iPhone or iPad.** In Kip on the Mac, open Settings and choose **Pair iPhone or iPad…**. In Kip on the iPhone, tap **Scan Code** (on the pairing screen or in Settings), point it at the QR code, and tap **Pair**. The Camera app's link still works the same way. Scan Code uses VisionKit's scanner, or AVFoundation on iPads too old for it, and only reads `kip://pair` links; it never pairs by itself. The code works once, for ten minutes; the iPhone trades it for its own token, which Kip keeps in the Keychain. The Mac lists every paired device and can remove one without touching the others. `planloopd --pair` prints the same kind of one-time link.
 
 Opening a link only fills in Settings; Kip never pairs with a new address without your tap.
 

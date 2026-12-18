@@ -50,6 +50,9 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Kip
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Kip connects to your agent on your own network."
+        # Scan Code on iPhone and iPad reads the pairing code your Mac shows. The Mac app never
+        # uses the camera.
+        "INFOPLIST_KEY_NSCameraUsageDescription[sdk=iphone*]": "Kip uses the camera to scan the pairing code on your Mac."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
