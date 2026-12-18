@@ -55,6 +55,15 @@ Opening a link only fills in Settings; Kip never pairs with a new address withou
 
 planloopd can also listen on the Mac's Tailscale or home network address directly (`PLANLOOP_LISTEN=100.64.0.7:7878`), but that is plain HTTP to an IP address, which App Transport Security blocks by default on iOS 17 and macOS 14. Use the https address above.
 
+## Dictation
+
+The microphone in the message field turns what you say into text as you speak. Nothing is recorded or saved, and audio never leaves your own devices.
+
+- **iPhone and iPad** use the system's on-device speech recognition by default (`SFSpeechRecognizer` with `requiresOnDeviceRecognition`).
+- **Use Your Mac for Dictation** (iPhone and iPad Settings) sends the microphone to Kip on the Mac instead, as 16 kHz PCM over a WebSocket on Kip's private network (`ws://<mac>:81/v1/dictation`, see `KipKit/Sources/KipKit/Dictation.swift`). The Mac sends text back about once a second. If the Mac doesn't answer within 3 seconds, or drops out midway, the phone carries on by itself with what was heard so far. This needs the phone to reach the Mac through Kip's own door (paired with the Mac's `ts.net` name), so not through `tailscale serve`'s https address.
+- **Use This Mac for Dictation** (Mac Settings) downloads [WhisperKit](https://github.com/argmaxinc/WhisperKit)'s `openai_whisper-large-v3-v20240930_turbo_632MB` (Whisper large-v3 turbo, 632 MB) once into Application Support, and runs it on the Neural Engine. Kip on the Mac uses it for its own dictation too; with it off, the Mac uses the system's on-device recognition and tells phones it's off.
+- The Mac answers phones on a loopback WebSocket listener, and Kip's private network passes port 81 to it only while it also passes the agent's port. Before it takes any audio, the Mac checks the phone's token against its own agent (`GET /v1/health` with that token), so a removed device can't dictate.
+
 ## Building
 
 You need Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
@@ -83,6 +92,7 @@ swift test --package-path KipKit
 - `Kip/`: the app (one target for the Mac, iPhone and iPad).
   - `App/`: the app and its navigation.
   - `PrivateNetwork/`: Kip's own Tailscale node, and on the Mac, the door it opens for phones.
+  - `Dictation/`: the microphone button, on-device recognition, and on the Mac, WhisperKit and the dictation door for phones.
   - `Views/`: the sidebar, conversation, message bubbles, composer, approvals and settings.
   - `Resources/`: the asset catalog (the accent color, the incoming bubble color and the app icon), Info.plist additions, the Mac entitlements and the privacy manifest.
 - `KipKit/`: a Swift package with the planloopd client, its event stream, and `ChatStore`, the app's state.

@@ -93,6 +93,8 @@ struct SettingsView: View {
             }
 
             PrivateNetworkSection()
+
+            DictationSection()
         }
         .formStyle(.grouped)
         .privateNetworkSignIn()

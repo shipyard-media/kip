@@ -15,6 +15,8 @@ import Libtailscale
 ///   the agent's own port on this Mac (`forward(to:)`), so a phone reaches the Mac at
 ///   `http://kip-<mac>.<tailnet>.ts.net`. Only that one port is passed on: the agent's sign-in
 ///   routes listen on another loopback port, which nothing on the network can reach.
+/// - With dictation on, the Mac also answers on `DictationWire.networkPort`, passed to Kip's
+///   own dictation listener, which checks each phone's token with the agent first.
 ///
 /// Built without the library (`scripts/build-libtailscale.sh` hasn't run), it says so and does
 /// nothing else.
@@ -34,7 +36,8 @@ final class PrivateNetworkNode: PrivateNetwork, @unchecked Sendable {
     private var handle: Int32 = 0
     private var cached: (session: URLSession, proxyPort: UInt16)?
     #if os(macOS)
-    private var forwarder: Forwarder?
+    /// The open doors, by the network port each answers on.
+    private var forwarders: [Int: Forwarder] = [:]
     #endif
 
     /// Where the sign-in is kept.
@@ -92,11 +95,11 @@ final class PrivateNetworkNode: PrivateNetwork, @unchecked Sendable {
     /// Stops the node. Its sign-in stays unless `forget` is set.
     func stop(forget: Bool = false) {
         #if os(macOS)
-        let (h, f) = lock.withLock { () -> (Int32, Forwarder?) in
-            defer { handle = 0; cached = nil; forwarder = nil }
-            return (handle, forwarder)
+        let (h, doors) = lock.withLock { () -> (Int32, [Forwarder]) in
+            defer { handle = 0; cached = nil; forwarders = [:] }
+            return (handle, Array(forwarders.values))
         }
-        f?.stop()
+        doors.forEach { $0.stop() }
         #else
         let h = lock.withLock { () -> Int32 in
             defer { handle = 0; cached = nil }
@@ -183,27 +186,43 @@ final class PrivateNetworkNode: PrivateNetwork, @unchecked Sendable {
     /// Answers on the network's `port` and passes each connection to `127.0.0.1:<target>`.
     /// Calling it again with another target moves the door.
     func forward(to target: UInt16) throws {
+        try forward(networkPort: Self.port, to: target)
+    }
+
+    /// Answers on the network's `networkPort` and passes each connection to
+    /// `127.0.0.1:<target>`: the agent's door (`port`), and dictation's
+    /// (`DictationWire.networkPort`), which Kip on this Mac answers itself.
+    func forward(networkPort: Int, to target: UInt16) throws {
         #if canImport(Libtailscale) && os(macOS)
         try lock.withLock {
             guard handle != 0 else { throw AgentError.privateNetworkOff }
-            if let forwarder, forwarder.target == target { return }
-            forwarder?.stop()
+            if let existing = forwarders[networkPort], existing.target == target { return }
+            forwarders[networkPort]?.stop()
+            forwarders[networkPort] = nil
             var listener: Int32 = 0
-            guard tailscale_listen(handle, "tcp", ":\(Self.port)", &listener) == 0 else {
+            guard tailscale_listen(handle, "tcp", ":\(networkPort)", &listener) == 0 else {
                 throw NodeError(Self.message(handle))
             }
             let f = Forwarder(listener: listener, target: target)
             f.start()
-            forwarder = f
+            forwarders[networkPort] = f
         }
         #else
         throw NodeError("Only Kip on the Mac lets other devices in.")
         #endif
     }
 
+    /// Stops answering on the network's `networkPort`.
+    func closeDoor(networkPort: Int) {
+        #if os(macOS)
+        let door = lock.withLock { forwarders.removeValue(forKey: networkPort) }
+        door?.stop()
+        #endif
+    }
+
     var isForwarding: Bool {
         #if os(macOS)
-        lock.withLock { forwarder != nil }
+        lock.withLock { forwarders[Self.port] != nil }
         #else
         false
         #endif

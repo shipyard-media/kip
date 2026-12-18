@@ -2,11 +2,14 @@ import SwiftUI
 
 /// The message field at the bottom of a conversation, with Send (or Stop while the agent works).
 struct Composer: View {
+    @Environment(DictationController.self) private var dictation
     @Binding var text: String
     var isWorking: Bool
     var focus: FocusState<Bool>.Binding
     var onSend: () -> Void
     var onStop: () -> Void
+    /// Which conversation this field belongs to, for dictation.
+    @Environment(\.dictationOwner) private var dictationOwner
 
     private var canSend: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -14,7 +17,7 @@ struct Composer: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("Message", text: $text, axis: .vertical)
+            TextField(isListening ? LocalizedStringKey("Listening…") : LocalizedStringKey("Message"), text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(1...6)
                 .focused(focus)
@@ -22,10 +25,17 @@ struct Composer: View {
                 .padding(.leading, 14)
                 .padding(.vertical, 8)
 
+            // Like Messages: the microphone while the field is empty, and while you dictate.
+            if !canSend || dictation.isActive(for: dictationOwner) {
+                DictationButton(owner: dictationOwner, text: text)
+                    .padding(.bottom, 4)
+            }
+
             button
                 .padding(.trailing, 4)
                 .padding(.bottom, 4)
         }
+        .dictationField(owner: dictationOwner, text: $text)
         .modifier(FieldBackground())
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -59,8 +69,13 @@ struct Composer: View {
         }
     }
 
+    private var isListening: Bool {
+        dictation.isActive(for: dictationOwner) && dictation.phase == .listening
+    }
+
     private func send() {
         guard canSend else { return }
+        dictation.stopNow(owner: dictationOwner)
         onSend()
     }
 }

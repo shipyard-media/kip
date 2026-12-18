@@ -42,6 +42,11 @@ final class PrivateNetworkController {
     @ObservationIgnored private var shownPage: URL?
 
     @ObservationIgnored let node = PrivateNetworkNode()
+    /// On the Mac: the loopback port Kip answers dictation on, so phones can use this Mac's
+    /// dictation through its own door (`DictationWire.networkPort`). nil keeps that door shut.
+    @ObservationIgnored var dictationTarget: UInt16? {
+        didSet { if dictationTarget != oldValue { updateDoor() } }
+    }
     @ObservationIgnored private let hostName: String
     @ObservationIgnored private weak var store: ChatStore?
     @ObservationIgnored private var watcher: Task<Void, Never>?
@@ -165,6 +170,7 @@ final class PrivateNetworkController {
               let port = url.port.flatMap(UInt16.init(exactly:))
         else {
             isLettingDevicesIn = false
+            node.closeDoor(networkPort: DictationWire.networkPort)
             return
         }
         do {
@@ -174,6 +180,13 @@ final class PrivateNetworkController {
         } catch {
             isLettingDevicesIn = false
             doorProblem = Self.describe(error)
+        }
+        // Dictation's door opens only beside the agent's: the Mac checks each phone's token
+        // with the agent before it listens.
+        if isLettingDevicesIn, let dictationTarget {
+            try? node.forward(networkPort: DictationWire.networkPort, to: dictationTarget)
+        } else {
+            node.closeDoor(networkPort: DictationWire.networkPort)
         }
         #endif
     }
