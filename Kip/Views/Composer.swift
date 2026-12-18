@@ -15,19 +15,28 @@ struct Composer: View {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// The square each round button sits in, and how far it sits from the field's edge.
+    @ScaledMetric(relativeTo: .body) private var control = ComposerMetrics.control
+    @ScaledMetric(relativeTo: .body) private var symbol = ComposerMetrics.symbol
+
     var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        // Every control in the row lines up on the text's line: the middle of a single line, or
+        // the last line once the message wraps, as in Messages. Anything without a guide of its
+        // own (Send, Stop, the microphone) is centred on that line.
+        HStack(alignment: .composerLine, spacing: 6) {
             TextField("Message", text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(1...6)
                 .focused(focus)
                 .onSubmit(send)
-                .padding(.leading, 14)
-                .padding(.vertical, ComposerMetrics.fieldVerticalPadding)
+                .padding(.leading, ComposerMetrics.textInset)
+                // Enough above and below one line to make the field exactly as tall as a button
+                // plus its inset, so a single line sits in the middle.
+                .padding(.vertical, ComposerMetrics.inset + max(0, (control - Self.lineHeight) / 2))
+                .alignmentGuide(.composerLine) { d in d[.bottom] - ComposerMetrics.inset - control / 2 }
 
             button
-                .padding(.trailing, ComposerMetrics.buttonInset)
-                .padding(.bottom, ComposerMetrics.buttonInset)
+                .padding(.trailing, ComposerMetrics.inset)
         }
         .modifier(FieldBackground())
         .padding(.horizontal, 12)
@@ -44,7 +53,7 @@ struct Composer: View {
             Button(action: onStop) {
                 Image(systemName: "stop.circle.fill")
                     .symbolRenderingMode(.hierarchical)
-                    .modifier(RoundButtonSize())
+                    .modifier(RoundButtonSize(symbol: symbol, control: control))
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
@@ -56,7 +65,7 @@ struct Composer: View {
                 Image(systemName: "arrow.up.circle.fill")
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(Color.white, canSend ? Color.accentColor : Color.secondary.opacity(0.4))
-                    .modifier(RoundButtonSize())
+                    .modifier(RoundButtonSize(symbol: symbol, control: control))
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
@@ -70,40 +79,63 @@ struct Composer: View {
         sends += 1
         onSend()
     }
+
+    /// The height of one line of the field's text (the body style).
+    private static var lineHeight: CGFloat {
+        #if os(macOS)
+        macLineHeight
+        #else
+        UIFont.preferredFont(forTextStyle: .body).lineHeight
+        #endif
+    }
+
+    #if os(macOS)
+    private static let macLineHeight = NSLayoutManager().defaultLineHeight(for: NSFont.preferredFont(forTextStyle: .body, options: [:]))
+    #endif
 }
 
 /// Sizes that differ by platform. On iPhone and iPad the Send and Stop buttons get a 44 pt
-/// tap area (Apple's minimum for touch), and the field grows to match so a single line stays
-/// centred, as in Messages. On the Mac, where a pointer is precise, the composer stays compact.
-private enum ComposerMetrics {
+/// tap area (Apple's minimum for touch) around a 30 pt circle, as in Messages. On the Mac the
+/// circle is 24 pt in a 28 pt square: easy to hit with the pointer without looking oversized.
+/// Either way the field is as tall as a button plus its inset above and below.
+enum ComposerMetrics {
     #if os(macOS)
-    static let fieldVerticalPadding: CGFloat = 8
-    static let buttonInset: CGFloat = 4
+    static let control: CGFloat = 28
+    static let symbol: CGFloat = 24
+    static let inset: CGFloat = 4
     #else
-    static let fieldVerticalPadding: CGFloat = 11
-    static let buttonInset: CGFloat = 0
+    static let control: CGFloat = 44
+    static let symbol: CGFloat = 30
+    static let inset: CGFloat = 0
     #endif
+    /// Space between the field's left edge and the text.
+    static let textInset: CGFloat = 16
+    /// Half the height of a one-line field, so its ends are fully round.
+    static var cornerRadius: CGFloat { control / 2 + inset }
 }
 
-/// The round Send and Stop symbols. On touch screens the symbol is drawn about as large as
-/// Messages' send button, scales with Dynamic Type, and the whole 44 pt square around it
-/// takes the tap, not just the visible circle.
-private struct RoundButtonSize: ViewModifier {
-    #if os(macOS)
-    func body(content: Content) -> some View {
-        content.font(.title2)
+extension VerticalAlignment {
+    private enum ComposerLine: AlignmentID {
+        static func defaultValue(in d: ViewDimensions) -> CGFloat { d[VerticalAlignment.center] }
     }
-    #else
-    @ScaledMetric(relativeTo: .body) private var symbolSize: CGFloat = 30
-    @ScaledMetric(relativeTo: .body) private var target: CGFloat = 44
+
+    /// The line of text the composer's buttons sit on. Views without their own guide are centred
+    /// on it, so a button added to the row lines up with Send by itself.
+    static let composerLine = VerticalAlignment(ComposerLine.self)
+}
+
+/// A round Send or Stop symbol, with the whole square around it taking the click or tap,
+/// not just the visible circle.
+private struct RoundButtonSize: ViewModifier {
+    var symbol: CGFloat
+    var control: CGFloat
 
     func body(content: Content) -> some View {
         content
-            .font(.system(size: symbolSize))
-            .frame(minWidth: target, minHeight: target)
+            .font(.system(size: symbol))
+            .frame(width: control, height: control)
             .contentShape(Rectangle())
     }
-    #endif
 }
 
 /// The field's rounded shape: Liquid Glass where the OS has it, a hairline outline before that.
@@ -117,9 +149,9 @@ private struct FieldBackground: ViewModifier {
         #if compiler(>=6.2)
         if #available(iOS 26, macOS 26, *) {
             #if os(macOS)
-            content.glassEffect(.regular.interactive(), in: .rect(cornerRadius: 20))
+            content.glassEffect(.regular.interactive(), in: .rect(cornerRadius: ComposerMetrics.cornerRadius))
             #else
-            content.glassEffect(.regular, in: .rect(cornerRadius: 20))
+            content.glassEffect(.regular, in: .rect(cornerRadius: ComposerMetrics.cornerRadius))
             #endif
         } else {
             outlined(content)
@@ -131,9 +163,9 @@ private struct FieldBackground: ViewModifier {
 
     private func outlined(_ content: Content) -> some View {
         content
-            .background(.background, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(.background, in: RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous)
                     .strokeBorder(.separator)
             }
     }
