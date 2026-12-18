@@ -26,9 +26,18 @@ struct Composer: View {
         HStack(alignment: .composerLine, spacing: 6) {
             TextField("Message", text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
-                .lineLimit(1...6)
+                // Grows with the message up to five lines, then scrolls inside, as in Messages.
+                .lineLimit(1...5)
                 .focused(focus)
+                #if os(macOS)
+                // Return sends; Shift-Return (or Option-Return) starts a new line.
                 .onSubmit(send)
+                .onKeyPress(.return, phases: .down) { press in
+                    guard press.modifiers.contains(.shift) else { return .ignored }
+                    NSApp.sendAction(#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), to: nil, from: nil)
+                    return .handled
+                }
+                #endif
                 .padding(.leading, ComposerMetrics.textInset)
                 // Enough above and below one line to make the field exactly as tall as a button
                 // plus its inset, so a single line sits in the middle.
@@ -69,6 +78,10 @@ struct Composer: View {
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
+            #if os(iOS)
+            // On iPhone and iPad Return adds a line; with a keyboard attached, ⌘-Return sends.
+            .keyboardShortcut(.return, modifiers: .command)
+            #endif
             .help("Send")
             .accessibilityLabel("Send")
         }
