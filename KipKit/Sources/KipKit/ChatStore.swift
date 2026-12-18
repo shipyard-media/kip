@@ -30,6 +30,13 @@ public final class ChatStore {
     public private(set) var approvals: [Approval] = []
     /// A failed action to show once (approving after it expired, for instance).
     public var alert: String?
+    /// The models your Mac can answer with, and the app-wide default. Empty with a Mac whose
+    /// agent can't change models from here.
+    public private(set) var modelList = ModelList(models: [], defaultAlias: nil)
+    /// Switch cards the agent offered, by conversation, until you tap Switch or Not Now.
+    public private(set) var modelOffers: [String: [ModelOffer]] = [:]
+    /// The model picked for a new message before it's sent. nil: the default.
+    public var newMessageModel: String?
 
     private var service: (any AgentService)?
     private var streamTask: Task<Void, Never>?
@@ -161,6 +168,7 @@ public final class ChatStore {
             async let list = service.conversations()
             async let waiting = service.approvals()
             let (convs, pending) = try await (list, waiting)
+            await loadModels()
             conversations = convs.sorted { ($0.updated ?? .distantPast) > ($1.updated ?? .distantPast) }
             // exeat's records don't say which conversation is waiting; keep what the event said.
             let known = Dictionary(approvals.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -177,6 +185,79 @@ public final class ChatStore {
         } catch {
             note(error)
         }
+    }
+
+    // MARK: Models
+
+    /// Whether this Mac lets Kip pick models: the menu under a conversation's title and Model
+    /// in Settings show only then.
+    public var canChooseModels: Bool {
+        agent?.capabilities.contains("model_choice") == true && !modelList.models.isEmpty
+    }
+
+    /// The model a conversation keeps, while your Mac still has it. nil: it follows the default.
+    /// With no conversation yet, the model picked for the new message.
+    public func ownModel(of conv: String?) -> AgentModel? {
+        guard let conv else { return modelList.model(newMessageModel) }
+        return modelList.model(conversations.first { $0.id == conv }?.alias)
+    }
+
+    /// The model that answers the next message in a conversation (or a new message).
+    public func model(for conv: String?) -> AgentModel? {
+        ownModel(of: conv) ?? modelList.defaultModel
+    }
+
+    public var defaultModel: AgentModel? { modelList.defaultModel }
+
+    /// Moves a conversation to another model from its next message on; nil follows the default
+    /// again. With no conversation yet, it applies to the new message once it's sent.
+    public func setModel(_ alias: String?, for conv: String?) async {
+        guard let conv else {
+            newMessageModel = alias
+            return
+        }
+        guard let service, let i = conversations.firstIndex(where: { $0.id == conv }) else { return }
+        let before = conversations[i].alias
+        conversations[i].alias = alias
+        modelOffers[conv] = nil
+        do {
+            try await service.setModel(alias, for: conv)
+        } catch {
+            if let j = conversations.firstIndex(where: { $0.id == conv }) { conversations[j].alias = before }
+            alert = message(for: error)
+        }
+    }
+
+    /// The model new conversations start with, on every paired device.
+    public func setDefaultModel(_ alias: String) async {
+        guard let service else { return }
+        let before = modelList.defaultAlias
+        modelList.defaultAlias = alias
+        do {
+            try await service.setDefaultModel(alias)
+        } catch {
+            modelList.defaultAlias = before
+            alert = message(for: error)
+        }
+    }
+
+    /// Switch on the agent's card.
+    public func accept(_ offer: ModelOffer) async {
+        await setModel(offer.alias, for: offer.conv)
+    }
+
+    /// Not Now on the agent's card.
+    public func dismiss(_ offer: ModelOffer) {
+        modelOffers[offer.conv]?.removeAll { $0.id == offer.id }
+    }
+
+    public func modelOffers(in conv: String) -> [ModelOffer] {
+        modelOffers[conv] ?? []
+    }
+
+    private func loadModels() async {
+        guard let service, agent?.capabilities.contains("model_choice") == true else { return }
+        if let list = try? await service.models() { modelList = list }
     }
 
     // MARK: Conversations
@@ -218,7 +299,13 @@ public final class ChatStore {
         if target == nil {
             do {
                 let id = try await service.createConversation()
-                conversations.insert(ConversationSummary(id: id, title: String(text.prefix(60)), updated: Date()), at: 0)
+                // A model picked before the first message goes with it.
+                var alias: String?
+                if let picked = newMessageModel, (try? await service.setModel(picked, for: id)) != nil {
+                    alias = picked
+                }
+                newMessageModel = nil
+                conversations.insert(ConversationSummary(id: id, title: String(text.prefix(60)), updated: Date(), alias: alias), at: 0)
                 opened.insert(id)
                 messages[id] = []
                 target = id
@@ -355,6 +442,17 @@ public final class ChatStore {
             )
         case .lagged:
             Task { await refresh() }
+        case .modelOffer(let offer):
+            guard modelList.model(offer.alias) != nil || modelList.models.isEmpty else { return }
+            var list = modelOffers[offer.conv] ?? []
+            list.removeAll { $0.id == offer.id || $0.alias == offer.alias }
+            list.append(offer)
+            modelOffers[offer.conv] = list
+        case .conversationModel(let conv, let alias):
+            if let i = conversations.firstIndex(where: { $0.id == conv }) { conversations[i].alias = alias }
+            modelOffers[conv]?.removeAll { $0.alias == alias }
+        case .defaultModel(let alias):
+            modelList.defaultAlias = alias
         }
     }
 

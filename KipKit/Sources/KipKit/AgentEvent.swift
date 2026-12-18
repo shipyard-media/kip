@@ -14,6 +14,12 @@ public enum AgentEvent: Sendable, Equatable {
     case notify(conv: String?, run: String?, message: String)
     /// The stream dropped events; reload what is on screen.
     case lagged(Int)
+    /// The agent offers to move a conversation to another model; Kip shows Switch.
+    case modelOffer(ModelOffer)
+    /// A conversation's model changed, on this device or another. nil: it follows the default.
+    case conversationModel(conv: String, alias: String?)
+    /// The app-wide default model changed, on this device or another.
+    case defaultModel(String)
 
     struct Raw: Decodable {
         var type: String
@@ -29,6 +35,10 @@ public enum AgentEvent: Sendable, Equatable {
         var approval: EventApproval?
         var message: String?
         var missed: Int?
+        var tc: String?
+        var alias: String?
+        var name: String?
+        var `default`: String?
     }
 
     /// `run` is a run id string on most events and the whole run record on `run` events.
@@ -75,6 +85,16 @@ public enum AgentEvent: Sendable, Equatable {
             return .notify(conv: raw.conv, run: raw.run?.id, message: m)
         case "lagged":
             return .lagged(raw.missed ?? 0)
+        case "model.offer":
+            guard let conv = raw.conv, let alias = raw.alias else { return nil }
+            return .modelOffer(ModelOffer(conv: conv, run: raw.run?.id, id: raw.tc ?? "\(conv)-\(alias)",
+                                          alias: alias, name: raw.name ?? alias))
+        case "conversation.model":
+            guard let conv = raw.conv else { return nil }
+            return .conversationModel(conv: conv, alias: raw.alias)
+        case "models.default":
+            guard let d = raw.default else { return nil }
+            return .defaultModel(d)
         default:
             return nil
         }

@@ -58,9 +58,18 @@ public protocol AgentService: Sendable {
     /// A new one-time code for pairing another device. Only the Mac itself may ask.
     func newPairingCode() async throws -> PairingOffer
     func removeDevice(_ id: String) async throws
+    /// The models your Mac can answer with, and the default.
+    func models() async throws -> ModelList
+    /// The app-wide default for conversations that don't keep a model of their own.
+    func setDefaultModel(_ alias: String?) async throws
+    /// The model one conversation uses from its next message. nil: follow the default.
+    func setModel(_ alias: String?, for conv: String) async throws
 }
 
 public extension AgentService {
+    func models() async throws -> ModelList { ModelList(models: [], defaultAlias: nil) }
+    func setDefaultModel(_ alias: String?) async throws { throw AgentError.notAllowed }
+    func setModel(_ alias: String?, for conv: String) async throws { throw AgentError.notAllowed }
     func devices() async throws -> [PairedDevice] { throw AgentError.notAllowed }
     func newPairingCode() async throws -> PairingOffer { throw AgentError.notAllowed }
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
@@ -216,6 +225,33 @@ public struct AgentClient: AgentService {
         let safe = try Self.segment(id)
         try await sendIgnoringReply("POST", "v1/approvals/\(safe)/answer", body: ["text": text])
     }
+
+    // MARK: Models
+
+    public func models() async throws -> ModelList {
+        try await get("v1/models")
+    }
+
+    public func setDefaultModel(_ alias: String?) async throws {
+        let _: Ignored = try await send("PUT", "v1/models/default", body: AliasBody(alias: alias))
+    }
+
+    public func setModel(_ alias: String?, for conv: String) async throws {
+        let safe = try Self.segment(conv)
+        let _: Ignored = try await send("PUT", "v1/conversations/\(safe)/model", body: AliasBody(alias: alias))
+    }
+
+    /// `{"alias": "…"}`, or `{"alias": null}` to follow the default again.
+    private struct AliasBody: Encodable {
+        var alias: String?
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(alias, forKey: .alias)
+        }
+        enum CodingKeys: String, CodingKey { case alias }
+    }
+
+    private struct Ignored: Decodable {}
 
     // MARK: Paired devices
 

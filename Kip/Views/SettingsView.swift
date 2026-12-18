@@ -31,6 +31,8 @@ struct SettingsView: View {
                     Text("Your Mac")
                 }
 
+                DefaultModelSection()
+
                 PairedDevicesSection(devices: $devices)
 
                 Section {

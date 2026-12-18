@@ -63,16 +63,33 @@ struct ConversationView: View {
             }
             .disabled(!store.isSetUp)
         }
-        .navigationTitle(conv.map(store.title(of:)) ?? String(localized: "New Message"))
+        .navigationTitle(title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .toolbar {
+            if store.canChooseModels {
+                #if os(iOS)
+                ToolbarItem(placement: .principal) {
+                    ConversationTitle(title: title, conv: conv)
+                }
+                #else
+                ToolbarItem(placement: .automatic) {
+                    ModelMenu(conv: conv)
+                }
+                #endif
+            }
+        }
         .task(id: conv) {
             if let conv { await store.open(conv) }
         }
         .onAppear {
             if conv == nil { composing = true }
         }
+    }
+
+    private var title: String {
+        conv.map(store.title(of:)) ?? String(localized: "New Message")
     }
 
     // MARK: Rows
@@ -147,6 +164,10 @@ struct ConversationView: View {
             ApprovalCard(approval: approval)
                 .padding(.vertical, 6)
         }
+        ForEach(store.modelOffers(in: conv)) { offer in
+            ModelOfferCard(offer: offer)
+                .padding(.vertical, 6)
+        }
     }
 
     /// Changes whenever something new should scroll into view.
@@ -158,6 +179,7 @@ struct ConversationView: View {
             messages.last?.text.count ?? 0,
             store.isThinking(in: conv) ? 1 : 0,
             store.approvals(in: conv).count,
+            store.modelOffers(in: conv).count,
         ]
     }
 
