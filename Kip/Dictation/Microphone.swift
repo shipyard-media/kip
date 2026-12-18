@@ -171,7 +171,7 @@ final class OnDeviceRecognizer: @unchecked Sendable {
             guard let self else { return }
             if let result {
                 let text = result.bestTranscription.formattedString
-                lock.withLock { latest = text }
+                lock.withLock { self.latest = text }
                 onText(text)
                 if result.isFinal { done() }
             } else if error != nil {
