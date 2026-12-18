@@ -34,11 +34,16 @@ struct PreviewCard: View {
             }
             .buttonStyle(.plain)
             .contextMenu { menu }
+            // One element that reads like a link in Messages. Folding the picture and the text
+            // into it drops the button's own action, so the card names its actions itself:
+            // VoiceOver's activate opens it, and the actions menu adds Share Link on the Mac.
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text("\(preview.kindName): \(preview.title)"))
             .accessibilityValue(Text(preview.checkSummary ?? ""))
             .accessibilityHint(Text("Opens it in Kip."))
             .accessibilityAddTraits(.isButton)
+            .accessibilityAction { open() }
+            .accessibilityActions { accessibilityMenu }
             #if os(macOS)
             .help("Open \(preview.title)")
             #endif
@@ -103,6 +108,16 @@ struct PreviewCard: View {
         #if os(macOS)
         if preview.kind == .page, store.canShareLinks {
             Button("Share Link…", systemImage: "link") { opener.share(preview) }
+        }
+        #endif
+    }
+
+    /// The menu's other actions, for VoiceOver's actions rotor; Open is the card's own action.
+    @ViewBuilder
+    private var accessibilityMenu: some View {
+        #if os(macOS)
+        if preview.kind == .page, store.canShareLinks {
+            Button("Share Link…") { opener.share(preview) }
         }
         #endif
     }
