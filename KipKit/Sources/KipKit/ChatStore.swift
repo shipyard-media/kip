@@ -33,6 +33,11 @@ public final class ChatStore {
     public private(set) var activityAgent: [String: String] = [:]
     /// The last run's error, shown under the conversation until you send again.
     public private(set) var runErrors: [String: String] = [:]
+    /// The last run stopped at today's usage limit, shown under the conversation with a way to
+    /// raise it, until you send again.
+    public private(set) var limitHits: [String: UsageLimitHit] = [:]
+    /// Today's model use and the daily limit, once Settings or a limit card has read it.
+    public private(set) var usage: UsageSummary?
     /// Pending approvals and questions, oldest first.
     public private(set) var approvals: [Approval] = []
     /// What the agent showed you in each conversation, oldest first.
@@ -393,6 +398,49 @@ public final class ChatStore {
         }
     }
 
+    // MARK: Daily usage limit
+
+    /// Your Mac keeps a daily limit Kip can show and change.
+    public var canManageUsage: Bool {
+        agent?.capabilities.contains("usage_limit") == true
+    }
+
+    /// Reads today's use again. Quiet when it can't: Settings shows what it last knew.
+    public func refreshUsage() async {
+        guard let service, canManageUsage else { return }
+        if let fresh = try? await service.usage() { usage = fresh }
+    }
+
+    /// Sets the limit for every day; nil goes back to the standard limit.
+    public func setDailyLimit(_ tokens: Int?) async {
+        guard let service else { return }
+        do {
+            usage = try await service.setDailyLimit(tokens)
+        } catch {
+            alert = message(for: error)
+        }
+    }
+
+    /// Raise for Today. True when it was raised, so a card can carry on with your request.
+    @discardableResult
+    public func raiseDailyLimit(by tokens: Int) async -> Bool {
+        guard let service else { return false }
+        do {
+            usage = try await service.raiseDailyLimit(by: tokens)
+            return true
+        } catch {
+            alert = message(for: error)
+            return false
+        }
+    }
+
+    /// Raises today's limit, then sends the request the limit stopped again.
+    public func raiseAndContinue(by tokens: Int, run: String?, in conv: String) async {
+        guard await raiseDailyLimit(by: tokens) else { return }
+        limitHits[conv] = nil
+        if let run { await tryAgain(run: run, in: conv) }
+    }
+
     /// Switch on the agent's card.
     public func accept(_ offer: ModelOffer) async {
         await setModel(offer.alias, for: offer.conv)
@@ -484,6 +532,7 @@ public final class ChatStore {
                                 status: .sending, attachments: attachments.map(\.attachment))
         messages[target, default: []].append(local)
         runErrors[target] = nil
+        limitHits[target] = nil
         timedOut.removeAll { $0.conv == target }
         bump(target, title: title)
         await deliver(local.id, in: target)
@@ -548,6 +597,7 @@ public final class ChatStore {
         again.date = Date()
         messages[conv, default: []].append(again)
         runErrors[conv] = nil
+        limitHits[conv] = nil
         await deliver(again.id, in: conv)
     }
 
@@ -733,6 +783,7 @@ public final class ChatStore {
         activeRuns[conv] = nil
         activity[conv] = nil
         runErrors[conv] = nil
+        limitHits[conv] = nil
         approvals.removeAll { $0.conv == conv }
         activityAgent[conv] = nil
         timedOut.removeAll { $0.conv == conv }
@@ -907,6 +958,7 @@ public final class ChatStore {
             if run.isRunning {
                 activeRuns[run.conv] = run.id
                 runErrors[run.conv] = nil
+                limitHits[run.conv] = nil
                 bump(run.conv, title: nil)
             } else {
                 if activeRuns[run.conv] == run.id { activeRuns[run.conv] = nil }
@@ -918,7 +970,12 @@ public final class ChatStore {
                 }
                 finish(run: run.id, in: run.conv)
                 if run.state == "error" {
-                    runErrors[run.conv] = AgentWords.error(run.error ?? "")
+                    if let hit = run.limit {
+                        limitHits[run.conv] = hit
+                        Task { await refreshUsage() }
+                    } else {
+                        runErrors[run.conv] = AgentWords.error(run.error ?? "")
+                    }
                 }
                 bump(run.conv, title: nil)
             }
@@ -993,6 +1050,8 @@ public final class ChatStore {
             modelOffers[conv]?.removeAll { $0.alias == alias }
         case .defaultModel(let alias):
             modelList.defaultAlias = alias
+        case .usage(let summary):
+            usage = summary
         }
     }
 

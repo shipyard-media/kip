@@ -21,7 +21,30 @@ public struct DemoAgent: AgentService {
     private static let dentist = "conv_demo_dentist"
 
     public func health() async throws -> AgentHealth {
-        AgentHealth(name: "planloop", version: "0.1.0", apiVersion: 1, capabilities: ["history", "attachments", "model_choice"])
+        AgentHealth(name: "planloop", version: "0.1.0", apiVersion: 1, capabilities: ["history", "attachments", "model_choice", "usage_limit"])
+    }
+
+    public func usage() async throws -> UsageSummary {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        let midnightUTC = utc.nextDate(after: Date(), matching: DateComponents(hour: 0, minute: 0), matchingPolicy: .nextTime)
+        return UsageSummary(used: 1_240_000, limit: 2_000_000, dailyLimit: 2_000_000, standardLimit: 400_000,
+                            resetsAt: midnightUTC, costUSD: 0.19, usdPerMillionTokens: 0.16,
+                            models: [UsageModel(model: "claude-haiku-4-5", name: "Claude Haiku 4.5", tokens: 1_240_000, costUSD: 0.19)])
+    }
+
+    public func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary {
+        var u = try await usage()
+        u.dailyLimit = tokens ?? u.standardLimit
+        u.limit = u.dailyLimit
+        return u
+    }
+
+    public func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary {
+        var u = try await usage()
+        u.raisedToday = tokens
+        u.limit = (u.dailyLimit ?? 0) + tokens
+        return u
     }
 
     public func models() async throws -> ModelList {

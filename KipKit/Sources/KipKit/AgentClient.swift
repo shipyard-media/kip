@@ -107,6 +107,12 @@ public protocol AgentService: Sendable {
     func approve(_ id: String, always: Bool) async throws
     /// The websites you always allow, like "linkedin.com", sorted.
     func allowedSites() async throws -> [String]
+    /// Today's model use and the daily limit.
+    func usage() async throws -> UsageSummary
+    /// The daily limit, in tokens, for every day. nil goes back to the standard limit.
+    func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary
+    /// More tokens for today only.
+    func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary
     /// Stop allowing a website; the agent asks again the next time it wants it.
     func removeAllowedSite(_ site: String) async throws
 
@@ -186,6 +192,10 @@ public extension AgentService {
     func reorderConversations(_ ids: [String]) async throws -> [ConversationSummary] { throw AgentError.needsUpdate }
     func approve(_ id: String, always: Bool) async throws { try await approve(id) }
     func allowedSites() async throws -> [String] { [] }
+    // A test double or a Mac too old to keep a limit Kip can change.
+    func usage() async throws -> UsageSummary { throw AgentError.needsUpdate }
+    func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary { throw AgentError.needsUpdate }
+    func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary { throw AgentError.needsUpdate }
     func removeAllowedSite(_ site: String) async throws { throw AgentError.notAllowed }
     func models() async throws -> ModelList { ModelList(models: [], defaultAlias: nil) }
     func setDefaultModel(_ alias: String?) async throws { throw AgentError.notAllowed }
@@ -496,6 +506,29 @@ public struct AgentClient: AgentService {
         } catch AgentError.server(404, _) {
             // Already off the list.
         }
+    }
+
+    // MARK: Usage
+
+    public func usage() async throws -> UsageSummary {
+        try await get("v1/usage")
+    }
+
+    public func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary {
+        struct Body: Encodable {
+            var tokens: Int?
+            enum CodingKeys: String, CodingKey { case tokens = "daily_tokens" }
+            // `null` on purpose: it means the standard limit.
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encode(tokens, forKey: .tokens)
+            }
+        }
+        return try await send("PUT", "v1/usage/limit", body: Body(tokens: tokens))
+    }
+
+    public func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary {
+        try await send("POST", "v1/usage/raise", body: ["tokens": tokens])
     }
 
     // MARK: Models

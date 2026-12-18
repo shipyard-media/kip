@@ -81,6 +81,11 @@ struct SettingsView: View {
                 Form { CodingAgentsSection(list: $agents) }
                     .formStyle(.grouped)
                     .tabItem { Label("Coding Agents", systemImage: "hammer") }
+                if store.canManageUsage {
+                    Form { UsageSection() }
+                        .formStyle(.grouped)
+                        .tabItem { Label("Usage", systemImage: "gauge.with.dots.needle.33percent") }
+                }
                 Form {
                     ConnectionsSection(github: $github)
                     AllowedSitesSection(sites: $sites)
@@ -109,6 +114,7 @@ struct SettingsView: View {
             if store.isSetUp, store.address != nil {
                 yourMac
                 DefaultModelSection()
+                UsageSection()
                 PairedDevicesSection(devices: $devices)
                 AllowedSitesSection(sites: $sites)
                 ConnectionsSection(github: $github)

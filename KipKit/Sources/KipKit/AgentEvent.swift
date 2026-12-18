@@ -35,6 +35,8 @@ public enum AgentEvent: Sendable, Equatable {
     case conversationModel(conv: String, alias: String?)
     /// The app-wide default model changed, on this device or another.
     case defaultModel(String)
+    /// Today's use or the daily limit changed, from any device.
+    case usage(UsageSummary)
 
     struct Raw: Decodable {
         var type: String
@@ -63,6 +65,7 @@ public enum AgentEvent: Sendable, Equatable {
         var alias: String?
         var name: String?
         var `default`: String?
+        var usage: Lenient<UsageSummary>?
     }
 
     /// `run` is a run id string on most events and the whole run record on `run` events.
@@ -145,6 +148,9 @@ public enum AgentEvent: Sendable, Equatable {
         case "models.default":
             guard let d = raw.default else { return nil }
             return .defaultModel(d)
+        case "usage":
+            guard let u = raw.usage?.value else { return nil }
+            return .usage(u)
         default:
             return nil
         }
