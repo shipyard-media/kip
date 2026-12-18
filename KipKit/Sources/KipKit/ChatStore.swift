@@ -134,6 +134,9 @@ public final class ChatStore {
         conversations = []
         messages = [:]
         previews = [:]
+        thumbnails = [:]
+        outgoing = [:]
+        files = [:]
         opened = []
         approvals = []
         start()
