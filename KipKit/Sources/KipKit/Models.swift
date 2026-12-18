@@ -136,14 +136,6 @@ public struct ConversationHistory: Decodable, Sendable {
     }
 }
 
-/// Decodes what it can and leaves out the rest.
-struct Lenient<T: Decodable>: Decodable {
-    var value: T?
-    init(from decoder: Decoder) throws {
-        value = try? T(from: decoder)
-    }
-}
-
 /// A run record (`GET /v1/runs/{id}` and the `run` event).
 public struct RunInfo: Decodable, Hashable, Sendable {
     public var id: String

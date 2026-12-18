@@ -247,7 +247,7 @@ struct ProjectWebView {
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    @MainActor func makeCoordinator() -> Coordinator { Coordinator(self) }
 }
 
 #if os(macOS)
