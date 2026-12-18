@@ -18,9 +18,6 @@ struct PlanBar: View {
         VStack(spacing: 0) {
             if let plan {
                 card(plan, working: store.isWorking(in: conv))
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6)
-                    .padding(.bottom, 4)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
@@ -41,7 +38,7 @@ struct PlanBar: View {
 
             if expanded {
                 Divider()
-                    .padding(.leading, 44)
+                    .padding(.leading, 50)
                 list(plan, working: working)
                     .transition(.opacity)
             }
@@ -69,8 +66,8 @@ struct PlanBar: View {
                 .foregroundStyle(.tertiary)
                 .rotationEffect(.degrees(expanded ? 180 : 0))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
         .contentShape(Rectangle())
     }
 
@@ -83,7 +80,7 @@ struct PlanBar: View {
                 StepRow(step: step, working: working)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 16)
         .padding(.vertical, 10)
 
         if plan.steps.count > 7 {
@@ -181,27 +178,16 @@ private struct ProgressRing: View {
     }
 }
 
-/// Liquid Glass where the OS has it, as the message field has; a material card before that.
+/// A strip pinned under the navigation bar, edge to edge, on the bar's own material with a
+/// hairline under it, the way Mail and Notes pin a bar under theirs. No floating card, so
+/// nothing sits apart from the bar or casts a shadow over the conversation.
 private struct PlanCardBackground: ViewModifier {
     func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26, macOS 26, *) {
-            content.glassEffect(.regular, in: .rect(cornerRadius: 14))
-        } else {
-            material(content)
-        }
-        #else
-        material(content)
-        #endif
-    }
-
-    private func material(_ content: Content) -> some View {
         content
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bar)
+            .overlay(alignment: .bottom) {
+                Divider()
             }
-            .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
     }
 }

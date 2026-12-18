@@ -463,7 +463,10 @@ public final class ChatStore {
     // MARK: Conversations
 
     public func title(of conv: String) -> String {
-        conversations.first { $0.id == conv }?.title ?? String(localized: "New Message")
+        guard let title = conversations.first(where: { $0.id == conv })?.title, !title.isEmpty else {
+            return String(localized: "New Conversation")
+        }
+        return PlainText.title(title)
     }
 
     /// Loads a conversation's messages the first time you open it.
@@ -479,9 +482,16 @@ public final class ChatStore {
             let history = try await service.history(conv)
             let local = (messages[conv] ?? []).filter { $0.status != .sent }
             let saved = history.messages
-            // Keep what's still on its way (a reply streaming in, a message being sent).
+            // Keep what's still on its way (a reply streaming in, a message being sent). A message
+            // of yours that your Mac already saved, while this device was still waiting to hear
+            // its run, is the same message: matched by its words and time, it shows once.
             messages[conv] = saved + local.filter { m in
-                !saved.contains { $0.run == m.run && $0.role == m.role && $0.text == m.text }
+                !saved.contains { s in
+                    guard s.role == m.role, s.text == m.text else { return false }
+                    if s.run == m.run { return true }
+                    guard m.run == nil, m.role == .user, let sent = s.date, let mine = m.date else { return false }
+                    return abs(sent.timeIntervalSince(mine)) < 120
+                }
             }
             if let run = history.activeRun { activeRuns[conv] = run }
             if let plan = history.plan { plans[conv] = plan }

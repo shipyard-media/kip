@@ -118,17 +118,18 @@ struct ConversationView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
+            #if os(iOS)
+            // The title and, under it, the model: one short line each, between the bar's buttons.
+            ToolbarItem(placement: .principal) {
+                ConversationTitle(title: title, conv: conv)
+            }
+            #else
             if store.canChooseModels {
-                #if os(iOS)
-                ToolbarItem(placement: .principal) {
-                    ConversationTitle(title: title, conv: conv)
-                }
-                #else
                 ToolbarItem(placement: .automatic) {
                     ModelMenu(conv: conv)
                 }
-                #endif
             }
+            #endif
         }
         .task(id: conv) {
             if let conv { await store.open(conv) }
@@ -445,6 +446,12 @@ private struct ConversationNaming: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        #if os(iOS)
+        // On iPhone and iPad the title in the bar is Kip's own, with its own Rename and Delete
+        // menu; a system title menu as well would put a second chevron in the bar.
+        content
+            .navigationTitle(conv.map(store.title(of:)) ?? String(localized: "New Message"))
+        #else
         if let conv {
             content
                 .navigationTitle(Binding(
@@ -462,6 +469,7 @@ private struct ConversationNaming: ViewModifier {
             content
                 .navigationTitle(String(localized: "New Message"))
         }
+        #endif
     }
 }
 

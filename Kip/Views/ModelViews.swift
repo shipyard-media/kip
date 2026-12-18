@@ -89,11 +89,24 @@ private struct ModelRow: View {
 struct ConversationTitle: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     let title: String
     let conv: String?
 
+    /// A bar's middle item gets all the width it asks for, so it's held to the room between
+    /// the back button and the buttons on the right, as the system's own title is.
+    private var maxWidth: CGFloat {
+        #if os(iOS)
+        sizeClass == .compact ? 210 : 420
+        #else
+        420
+        #endif
+    }
+
     var body: some View {
-        VStack(spacing: 1) {
+        VStack(spacing: 0) {
             if let conv {
                 Menu {
                     Button("Rename…", systemImage: "pencil") {
@@ -113,14 +126,27 @@ struct ConversationTitle: View {
             }
             ModelMenu(conv: conv)
         }
+        .frame(maxWidth: maxWidth)
     }
 
     private var heading: some View {
-        Text(title)
-            .font(.headline)
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-            .accessibilityAddTraits(.isHeader)
+        HStack(spacing: 3) {
+            Text(title)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if conv != nil {
+                Image(systemName: "chevron.down.circle.fill")
+                    .symbolRenderingMode(.hierarchical)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .font(.headline)
+        .foregroundStyle(.primary)
+        .frame(maxWidth: maxWidth)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 

@@ -20,7 +20,7 @@ struct ConversationRow: View {
                 .accessibilityLabel(Text("Needs your approval"))
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(conversation.title ?? String(localized: "New Message"))
+                    Text(store.title(of: conversation.id))
                         .font(.body.weight(.medium))
                         .lineLimit(1)
                     Spacer(minLength: 8)
