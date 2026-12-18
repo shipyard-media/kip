@@ -306,17 +306,33 @@ public final class ChatStore {
 
     // MARK: Photos and files
 
-    /// A small preview of a photo in a conversation, fetched from your Mac the first time.
+    /// A small preview of a photo, or a video's first frame, fetched from your Mac the first
+    /// time. A big video waits until you open it.
     public func loadPreview(of attachment: Attachment, in conv: String) async {
-        guard attachment.isImage, previews[attachment.id] == nil, !attachment.isLocal,
+        guard attachment.isImage || attachment.isVideo, previews[attachment.id] == nil, !attachment.isLocal,
               !loadingPreviews.contains(attachment.id), let service else { return }
         loadingPreviews.insert(attachment.id)
         defer { loadingPreviews.remove(attachment.id) }
+        if attachment.isVideo {
+            guard attachment.size <= AttachmentLimits.videoPreviewBytes else { return }
+            await loadPoster(of: attachment, in: conv)
+            return
+        }
         guard let data = try? await service.attachmentData(attachment.id, in: conv) else { return }
         #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
         previews[attachment.id] = AttachmentPreparer.thumbnail(of: data) ?? data
         #else
         previews[attachment.id] = data
+        #endif
+    }
+
+    /// A video's first frame, from a copy on this device. Also called once a big video has
+    /// been opened, so its bubble shows a frame from then on.
+    public func loadPoster(of attachment: Attachment, in conv: String) async {
+        #if canImport(AVFoundation) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        guard attachment.isVideo, previews[attachment.id] == nil,
+              let url = try? await file(for: attachment, in: conv) else { return }
+        if let poster = await VideoPreparer.poster(of: url) { previews[attachment.id] = poster }
         #endif
     }
 
@@ -438,6 +454,8 @@ public final class ChatStore {
             if approval.isPending {
                 approvals.append(approval)
             }
+        case .file(let conv, let run, let tc, let text, let attachments):
+            receiveFile(conv: conv, run: run, tc: tc, text: text, attachments: attachments)
         case .notify(let conv, let run, let text):
             guard let conv else { return }
             messages[conv, default: []].append(
@@ -464,6 +482,21 @@ public final class ChatStore {
             } else {
                 list.append(ChatMessage(id: "\(run)-\(list.count)", role: .assistant, text: delta, run: run, date: Date(), status: .streaming))
             }
+        }
+        messages[conv] = list
+    }
+
+    /// Something the agent sent you. It goes before the reply it's still writing, which is
+    /// where your Mac's history puts it too.
+    private func receiveFile(conv: String, run: String?, tc: String?, text: String, attachments: [Attachment]) {
+        var list = messages[conv] ?? []
+        let id = "file-\(tc ?? UUID().uuidString)"
+        guard !list.contains(where: { $0.id == id }) else { return }
+        let message = ChatMessage(id: id, role: .assistant, text: text, run: run, date: Date(), attachments: attachments)
+        if let run, let i = list.lastIndex(where: { $0.run == run && $0.role == .assistant && $0.status == .streaming }) {
+            list.insert(message, at: i)
+        } else {
+            list.append(message)
         }
         messages[conv] = list
     }

@@ -10,6 +10,8 @@ public enum AgentEvent: Sendable, Equatable {
     case tool(conv: String?, run: String?, tool: String, state: String, ok: Bool?, summary: String?)
     /// Something waiting for you, or an update to it (approved, denied, expired).
     case approval(Approval)
+    /// The agent sent you a picture, video or file, with a line about it.
+    case file(conv: String, run: String?, tc: String?, text: String, attachments: [Attachment])
     /// The agent sent you a note mid-run.
     case notify(conv: String?, run: String?, message: String)
     /// The stream dropped events; reload what is on screen.
@@ -29,6 +31,8 @@ public enum AgentEvent: Sendable, Equatable {
         var approval: EventApproval?
         var message: String?
         var missed: Int?
+        var tc: String?
+        var attachments: [Attachment]?
     }
 
     /// `run` is a run id string on most events and the whole run record on `run` events.
@@ -70,6 +74,9 @@ public enum AgentEvent: Sendable, Equatable {
         case "approval":
             guard let a = raw.approval else { return nil }
             return .approval(a.approval(conv: raw.conv, run: raw.run?.id))
+        case "file":
+            guard let conv = raw.conv, let attachments = raw.attachments, !attachments.isEmpty else { return nil }
+            return .file(conv: conv, run: raw.run?.id, tc: raw.tc, text: raw.content ?? "", attachments: attachments)
         case "notify":
             guard let m = raw.message else { return nil }
             return .notify(conv: raw.conv, run: raw.run?.id, message: m)

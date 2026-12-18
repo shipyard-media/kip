@@ -1,10 +1,10 @@
 import Foundation
 
-/// A photo or file in a conversation, as your Mac describes it: `{id, name, type, size, kind,
+/// A photo, video or file in a conversation, yours or the agent's, as your Mac describes it: `{id, name, type, size, kind,
 /// path?}`. While yours is still on its way, `id` starts with `local-`.
 public struct Attachment: Decodable, Identifiable, Hashable, Sendable {
-    public enum Kind: String, Decodable, Hashable, Sendable {
-        case image, file
+    public enum Kind: String, Hashable, Sendable {
+        case image, video, file
     }
 
     public var id: String
@@ -34,11 +34,15 @@ public struct Attachment: Decodable, Identifiable, Hashable, Sendable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         type = try c.decodeIfPresent(String.self, forKey: .type) ?? "application/octet-stream"
         size = try c.decodeIfPresent(Int.self, forKey: .size) ?? 0
-        kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? (type.hasPrefix("image/") ? .image : .file)
+        // A kind this Kip doesn't know yet falls back to what the type says.
+        let raw = try c.decodeIfPresent(String.self, forKey: .kind)
+        kind = raw.flatMap(Kind.init(rawValue:))
+            ?? (type.hasPrefix("image/") ? .image : type.hasPrefix("video/") ? .video : .file)
         path = try c.decodeIfPresent(String.self, forKey: .path)
     }
 
     public var isImage: Bool { kind == .image }
+    public var isVideo: Bool { kind == .video }
 
     /// Not uploaded yet: the bytes are still only on this device.
     public var isLocal: Bool { id.hasPrefix(OutgoingAttachment.localPrefix) }
@@ -51,12 +55,17 @@ public struct Attachment: Decodable, Identifiable, Hashable, Sendable {
     /// The name to show; a file the agent sent back with no name still reads as something.
     public var displayName: String {
         if !name.isEmpty { return name }
-        return isImage ? String(localized: "Photo") : String(localized: "File")
+        switch kind {
+        case .image: return String(localized: "Photo")
+        case .video: return String(localized: "Video")
+        case .file: return String(localized: "File")
+        }
     }
 }
 
-/// A photo or file you've added to a message and not sent yet, ready to upload: photos are
-/// already resized and stripped of their location (`AttachmentPreparer`).
+/// A photo, video or file you've added to a message and not sent yet, ready to upload: photos
+/// and videos are already resized and stripped of their location (`AttachmentPreparer`,
+/// `VideoPreparer`).
 public struct OutgoingAttachment: Identifiable, Hashable, Sendable {
     static let localPrefix = "local-"
 
@@ -65,7 +74,7 @@ public struct OutgoingAttachment: Identifiable, Hashable, Sendable {
     public var type: String
     public var kind: Attachment.Kind
     public var data: Data
-    /// A small JPEG for the composer and your sent bubble, for photos.
+    /// A small JPEG for the composer and your sent bubble: the photo, or a video's first frame.
     public var thumbnail: Data?
 
     public init(name: String, type: String, kind: Attachment.Kind, data: Data, thumbnail: Data? = nil) {
@@ -88,6 +97,11 @@ public enum AttachmentLimits {
     public static let perMessage = 10
     public static let photoBytes = 20 * 1024 * 1024
     public static let fileBytes = 50 * 1024 * 1024
+    /// Videos are sent as MP4 at up to 720p, which keeps a minute or two well under this.
+    public static let videoBytes = 100 * 1024 * 1024
+    /// A video in a conversation up to this size is fetched for its preview frame straight
+    /// away; a bigger one waits until you tap it.
+    public static let videoPreviewBytes = 25 * 1024 * 1024
     /// Photos are sent no larger than this on their long edge: plenty for the agent to read
     /// a receipt or a screenshot, and quick over a phone's connection.
     public static let photoEdge = 2048
@@ -107,7 +121,7 @@ public enum AttachmentProblem: LocalizedError, Equatable, Sendable {
         case .tooMany:
             return "You can send up to \(AttachmentLimits.perMessage) photos and files in one message."
         case .tooLarge(let name):
-            return "“\(name)” is too big to send. Photos can be up to 20 MB and other files up to 50 MB."
+            return "“\(name)” is too big to send. Photos can be up to 20 MB, videos up to 100 MB and other files up to 50 MB."
         case .empty(let name):
             return "“\(name)” is empty."
         case .unreadable(let name):

@@ -69,7 +69,7 @@ struct ConversationView: View {
             .disabled(!store.isSetUp)
         }
         // Drop photos and files anywhere in the conversation to add them to your message.
-        .onDrop(of: [.fileURL, .image], isTargeted: $dropping) { providers in
+        .onDrop(of: [.fileURL, .image, .movie], isTargeted: $dropping) { providers in
             guard store.canAttach, store.isSetUp else { return false }
             attach(providers.map(IncomingItem.provider))
             return true

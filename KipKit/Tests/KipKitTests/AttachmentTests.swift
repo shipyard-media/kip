@@ -125,6 +125,66 @@ final class AttachmentTests: XCTestCase {
         XCTAssertEqual(history.messages.last?.attachments, [])
     }
 
+    func testVideosAndKindsKipDoesntKnowYetDecode() throws {
+        let json = """
+        [{"id": "a", "name": "Clip.mp4", "type": "video/mp4", "size": 9, "kind": "video"},
+         {"id": "b", "name": "Song.m4a", "type": "audio/mp4", "size": 9, "kind": "audio"},
+         {"id": "c", "name": "Clip.mov", "type": "video/quicktime", "size": 9}]
+        """
+        let list = try JSONDecoder().decode([Attachment].self, from: Data(json.utf8))
+        XCTAssertEqual(list.map(\.kind), [.video, .file, .video])
+        XCTAssertTrue(list[0].isVideo)
+        XCTAssertEqual(Attachment(id: "x", name: "", type: "video/mp4", size: 1, kind: .video).displayName, "Video")
+    }
+
+    func testTheAgentsFilesArriveAsTheirOwnMessage() {
+        let event = AgentEvent.decode("""
+        {"type": "file", "conv": "c", "run": "run_1", "tc": "tc_1", "content": "Here is the page.",
+         "attachments": [{"id": "att_9", "name": "example.com.png", "type": "image/png", "size": 2048,
+                          "kind": "image", "path": ".screenshots/example.com.png"}]}
+        """)
+        guard case .file(let conv, let run, let tc, let text, let attachments)? = event else {
+            return XCTFail("\(String(describing: event))")
+        }
+        XCTAssertEqual([conv, run, tc, text], ["c", "run_1", "tc_1", "Here is the page."])
+        XCTAssertEqual(attachments.first?.name, "example.com.png")
+        // A file event with nothing in it is not shown.
+        XCTAssertNil(AgentEvent.decode(#"{"type": "file", "conv": "c", "attachments": []}"#))
+
+        let store = ChatStore(service: AttachmentAgent())
+        store.apply(.message(conv: "c", run: "run_1", delta: "Taking a look", content: nil))
+        store.apply(event!)
+        store.apply(event!)
+        store.apply(.message(conv: "c", run: "run_1", delta: nil, content: "That's the home page."))
+        let list = store.messages["c"] ?? []
+        // Before the reply it came with, as your Mac's history has it, and only once.
+        XCTAssertEqual(list.map(\.text), ["Here is the page.", "That's the home page."])
+        XCTAssertEqual(list.first?.role, .assistant)
+        XCTAssertEqual(list.first?.attachments.map(\.id), ["att_9"])
+    }
+
+    func testHistoryCarriesWhatTheAgentSent() throws {
+        let json = """
+        {"id": "conv_1", "messages": [
+          {"seq": 1, "role": "user", "content": "Screenshot example.com"},
+          {"seq": 4, "run": "r_1", "role": "assistant", "content": "Here is the page.",
+           "attachments": [{"id": "att_3", "name": "example.com.png", "type": "image/png", "size": 10, "kind": "image"}]},
+          {"seq": 5, "run": "r_1", "role": "assistant", "content": "Done."}
+        ]}
+        """
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        XCTAssertEqual(history.messages.map(\.role), [.user, .assistant, .assistant])
+        XCTAssertEqual(history.messages[1].attachments.first?.isImage, true)
+    }
+
+    func testBigVideosWaitUntilOpened() async {
+        let store = ChatStore(service: AttachmentAgent())
+        let big = Attachment(id: "att_v", name: "Long.mp4", type: "video/mp4",
+                             size: AttachmentLimits.videoPreviewBytes + 1, kind: .video)
+        await store.loadPreview(of: big, in: "c")
+        XCTAssertNil(store.previews["att_v"])
+    }
+
     func testNamesStayApart() {
         XCTAssertEqual(AttachmentNames.unique("Photo.jpg", among: []), "Photo.jpg")
         XCTAssertEqual(AttachmentNames.unique("Photo.jpg", among: ["photo.jpg"]), "Photo 2.jpg")

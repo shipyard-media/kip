@@ -53,9 +53,10 @@ struct AttachButton: View {
         .help("Add Photos and Files")
         .accessibilityLabel("Add Photos and Files")
         // Photos sends what you pick without Kip seeing the rest of your library, so Kip never
-        // asks for access to it. `.compatible` has Photos hand over JPEGs rather than HEIC.
+        // asks for access to it. `.compatible` has Photos hand over JPEGs rather than HEIC,
+        // and videos in a format every device plays.
         .photosPicker(isPresented: $choosingPhotos, selection: $photos, maxSelectionCount: max(1, remaining),
-                      matching: .images, preferredItemEncoding: .compatible)
+                      matching: .any(of: [.images, .videos]), preferredItemEncoding: .compatible)
         .onChange(of: photos) { _, picked in
             guard !picked.isEmpty else { return }
             onAdd(picked.map(IncomingItem.photo))
@@ -128,6 +129,9 @@ private struct PendingAttachment: View {
                 .scaledToFill()
                 .frame(width: 64, height: 64)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    if attachment.kind == .video { PlayGlyph(size: 22) }
+                }
                 .accessibilityLabel(Text(attachment.name))
         } else {
             FileChip(name: attachment.name, type: attachment.type, size: attachment.data.count)
@@ -165,8 +169,24 @@ struct FileChip: View {
     }
 }
 
-/// Photos and files in a sent message: photos as pictures, files as chips. Tap one to look at
-/// it in Quick Look, where you can also share or save it.
+/// A white play button on a dark disc, over a video's first frame.
+struct PlayGlyph: View {
+    var size: CGFloat = 44
+
+    var body: some View {
+        Image(systemName: "play.fill")
+            .font(.system(size: size * 0.42, weight: .semibold))
+            .foregroundStyle(.white)
+            .offset(x: size * 0.04)
+            .frame(width: size, height: size)
+            .background(.black.opacity(0.45), in: Circle())
+            .accessibilityHidden(true)
+    }
+}
+
+/// Photos, videos and files in a message, yours or the agent's: photos as pictures, videos as
+/// their first frame with a play button, files as chips. Tap one to open it in Quick Look,
+/// which plays a video full screen and lets you share or save anything.
 struct MessageAttachments: View {
     @Environment(ChatStore.self) private var store
     let attachments: [Attachment]
@@ -184,6 +204,8 @@ struct MessageAttachments: View {
                 } label: {
                     if attachment.isImage {
                         photo(attachment)
+                    } else if attachment.isVideo {
+                        video(attachment)
                     } else {
                         FileChip(name: attachment.displayName, type: attachment.type, size: attachment.size)
                             .foregroundStyle(isMine ? Color.white : Color.primary)
@@ -224,11 +246,47 @@ struct MessageAttachments: View {
         }
     }
 
+    @ViewBuilder
+    private func video(_ attachment: Attachment) -> some View {
+        Group {
+            if let data = store.previews[attachment.id], let image = Image(data: data) {
+                image
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 240, maxHeight: 240)
+            } else {
+                Rectangle()
+                    .fill(Color.secondary.opacity(0.25))
+                    .frame(width: 200, height: 150)
+                    .task(id: attachment.id) {
+                        if let conv { await store.loadPreview(of: attachment, in: conv) }
+                    }
+            }
+        }
+        .overlay { PlayGlyph() }
+        .overlay(alignment: .bottomLeading) {
+            if store.previews[attachment.id] == nil {
+                Text(attachment.sizeText)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .padding(8)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .accessibilityElement()
+        .accessibilityLabel(Text(attachment.displayName))
+        .accessibilityAddTraits(.startsMediaSession)
+    }
+
     private func open(_ attachment: Attachment) {
         guard let conv else { return }
         Task {
             do {
                 looking = try await store.file(for: attachment, in: conv)
+                if attachment.isVideo { await store.loadPoster(of: attachment, in: conv) }
             } catch {
                 store.alert = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
