@@ -18,6 +18,8 @@ struct SettingsView: View {
     @State private var problem: String?
     /// On the Mac itself, the devices paired with it.
     @State private var devices: [PairedDevice]?
+    /// The websites you always allow.
+    @State private var sites: [String]?
 
     var body: some View {
         Form {
@@ -32,6 +34,8 @@ struct SettingsView: View {
                 }
 
                 PairedDevicesSection(devices: $devices)
+
+                AllowedSitesSection(sites: $sites)
 
                 Section {
                     Button("Disconnect", role: .destructive) {
@@ -104,7 +108,10 @@ struct SettingsView: View {
             }
         }
         #endif
-        .task(id: store.isConnected) { devices = await PairedDevicesSection.load(from: store) }
+        .task(id: store.isConnected) {
+            devices = await PairedDevicesSection.load(from: store)
+            sites = await AllowedSitesSection.load(from: store)
+        }
         .onAppear(perform: takePairing)
         .onChange(of: navigator.pairing) { takePairing() }
     }

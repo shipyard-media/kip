@@ -58,9 +58,19 @@ public protocol AgentService: Sendable {
     /// A new one-time code for pairing another device. Only the Mac itself may ask.
     func newPairingCode() async throws -> PairingOffer
     func removeDevice(_ id: String) async throws
+    /// Allow a website for good ("Always Allow"), not only for this run. Only a `.site` ask
+    /// takes `always`; for anything else it is the same as `approve(_:)`.
+    func approve(_ id: String, always: Bool) async throws
+    /// The websites you always allow, like "linkedin.com", sorted.
+    func allowedSites() async throws -> [String]
+    /// Stop allowing a website; the agent asks again the next time it wants it.
+    func removeAllowedSite(_ site: String) async throws
 }
 
 public extension AgentService {
+    func approve(_ id: String, always: Bool) async throws { try await approve(id) }
+    func allowedSites() async throws -> [String] { [] }
+    func removeAllowedSite(_ site: String) async throws { throw AgentError.notAllowed }
     func devices() async throws -> [PairedDevice] { throw AgentError.notAllowed }
     func newPairingCode() async throws -> PairingOffer { throw AgentError.notAllowed }
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
@@ -207,6 +217,14 @@ public struct AgentClient: AgentService {
         try await sendIgnoringReply("POST", "v1/approvals/\(safe)/approve")
     }
 
+    public func approve(_ id: String, always: Bool) async throws {
+        guard always else { return try await approve(id) }
+        let safe = try Self.segment(id)
+        struct Always: Encodable { var always = true }
+        struct Anything: Decodable {}
+        let _: Anything = try await send("POST", "v1/approvals/\(safe)/approve", body: Always())
+    }
+
     public func deny(_ id: String) async throws {
         let safe = try Self.segment(id)
         try await sendIgnoringReply("POST", "v1/approvals/\(safe)/deny")
@@ -215,6 +233,30 @@ public struct AgentClient: AgentService {
     public func answer(_ id: String, with text: String) async throws {
         let safe = try Self.segment(id)
         try await sendIgnoringReply("POST", "v1/approvals/\(safe)/answer", body: ["text": text])
+    }
+
+    // MARK: Allowed websites
+
+    public func allowedSites() async throws -> [String] {
+        struct List: Decodable { var sites: [String] }
+        return try await (get("v1/sites") as List).sites.sorted()
+    }
+
+    public func removeAllowedSite(_ site: String) async throws {
+        guard let safe = ExeatApproval.plainSite(site) else { throw AgentError.badResponse }
+        var request = makeRequest("DELETE", "v1/sites/\(safe)")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let response: URLResponse
+        do {
+            (_, response) = try await session.data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        do {
+            try Self.check(response, body: nil)
+        } catch AgentError.server(404, _) {
+            // Already off the list.
+        }
     }
 
     // MARK: Paired devices

@@ -137,6 +137,17 @@ public final class ChatStore {
         try await service.removeDevice(id)
     }
 
+    /// The websites you always allow, for Settings.
+    public func allowedSites() async throws -> [String] {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.allowedSites()
+    }
+
+    public func removeAllowedSite(_ site: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.removeAllowedSite(site)
+    }
+
     /// Forgets the token and stops listening.
     public func disconnect() {
         stop()
@@ -279,6 +290,12 @@ public final class ChatStore {
 
     public func approve(_ approval: Approval) async {
         await decide(approval) { try await $0.approve(approval.id) }
+    }
+
+    /// "Always Allow" on a website ask: the agent can open that site from now on without
+    /// asking, until it's removed in Settings.
+    public func alwaysAllow(_ approval: Approval) async {
+        await decide(approval) { try await $0.approve(approval.id, always: true) }
     }
 
     public func deny(_ approval: Approval) async {

@@ -152,10 +152,13 @@ public struct RunInfo: Decodable, Hashable, Sendable {
 }
 
 /// Something waiting for you: a tool call planloop asks about, a question the agent put to
-/// you, or a sandbox request from exeat (forwarded by planloop).
+/// you, a sandbox request from exeat (forwarded by planloop), or a website the agent wants to
+/// open that you haven't allowed yet.
 public struct Approval: Identifiable, Hashable, Sendable {
     public enum Kind: String, Hashable, Sendable {
         case tool, question, sandbox
+        /// A website nobody has allowed or refused yet. You can allow it once, always, or not.
+        case site
     }
 
     public var id: String
@@ -174,8 +177,11 @@ public struct Approval: Identifiable, Hashable, Sendable {
     public var created: Date?
     public var state: String
     public var timeoutSecs: Int?
+    /// For a `.site` ask, the website as people know it: "linkedin.com", not
+    /// "www.linkedin.com:443".
+    public var site: String?
 
-    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil) {
+    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -187,6 +193,7 @@ public struct Approval: Identifiable, Hashable, Sendable {
         self.created = created
         self.state = state
         self.timeoutSecs = timeoutSecs
+        self.site = site
     }
 
     public var isPending: Bool { state == "pending" }
@@ -235,7 +242,8 @@ struct PlanloopApproval: Decodable {
     }
 }
 
-/// exeat's record, as planloop forwards it: `{id, label, detail, state, created, host?, ...}`.
+/// exeat's record, as planloop forwards it: `{id, label, detail, state, created, host?,
+/// site?, ...}`. `site` is set when the agent wants a website its rules don't list.
 struct ExeatApproval: Decodable {
     var id: String
     var label: String?
@@ -244,12 +252,26 @@ struct ExeatApproval: Decodable {
     var created: String?
     var host: String?
     var expires: String?
+    var site: String?
 
     var approval: Approval {
         let created = Timestamp.date(created)
         var timeout: Int?
         if let created, let end = Timestamp.date(expires) {
             timeout = max(0, Int(end.timeIntervalSince(created)))
+        }
+        if let site = Self.plainSite(site) {
+            // The card asks the question itself; the connection's own detail (a CONNECT line,
+            // a port) means nothing to people, so it isn't shown.
+            return Approval(
+                id: id,
+                kind: .site,
+                title: String(localized: "Allow Kip to open \(site)?"),
+                created: created,
+                state: state ?? "pending",
+                timeoutSecs: timeout,
+                site: site
+            )
         }
         let plain = ToolLabel.approval(tool: nil, label: label ?? host.map { "connect \($0)" })
         return Approval(
@@ -262,6 +284,18 @@ struct ExeatApproval: Decodable {
             state: state ?? "pending",
             timeoutSecs: timeout
         )
+    }
+
+    /// A site name fit to show: lower case, letters, digits, `-` and dots, with a dot in it.
+    /// Anything else is treated as an ordinary sandbox ask.
+    static func plainSite(_ site: String?) -> String? {
+        guard let site = site?.trimmingCharacters(in: .whitespaces).lowercased(),
+              !site.isEmpty, site.count <= 253, site.contains("."),
+              !site.hasPrefix("."), !site.hasSuffix("."), !site.contains("..") else { return nil }
+        let ok = site.unicodeScalars.allSatisfy {
+            ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" || $0 == "."
+        }
+        return ok ? site : nil
     }
 }
 
@@ -283,13 +317,14 @@ struct EventApproval: Decodable {
     var detail: String?
     var host: String?
     var expires: String?
+    var site: String?
 
     var isExeat: Bool { id.hasPrefix("ap_") }
 
     func approval(conv eventConv: String?, run eventRun: String?) -> Approval {
         var a: Approval
         if isExeat {
-            a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires).approval
+            a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires, site: site).approval
         } else {
             a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs).approval
         }

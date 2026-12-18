@@ -84,12 +84,17 @@ public struct DemoAgent: AgentService {
                      conv: Self.dentist, run: "run_demo_0", created: Self.ago(60 * 5)),
             Approval(id: "ap_demo_sandbox", kind: .sandbox, title: "Connecting to a website", target: "api.github.com",
                      detail: "GET requests only, for the next hour", created: Self.ago(12)),
+            Approval(id: "ap_demo_site", kind: .site, title: "Allow Kip to open linkedin.com?",
+                     created: Self.ago(3), site: "linkedin.com"),
         ]
     }
 
     public func approve(_ id: String) async throws {}
     public func deny(_ id: String) async throws {}
     public func answer(_ id: String, with text: String) async throws {}
+    public func approve(_ id: String, always: Bool) async throws {}
+    public func allowedSites() async throws -> [String] { ["github.com", "wikipedia.org"] }
+    public func removeAllowedSite(_ site: String) async throws {}
 
     #if os(macOS)
     /// On the Mac, the demo is the Mac that runs the agent, so Settings shows its devices.
