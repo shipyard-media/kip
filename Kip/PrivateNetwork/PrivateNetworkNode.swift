@@ -33,7 +33,9 @@ final class PrivateNetworkNode: PrivateNetwork, @unchecked Sendable {
     private let lock = NSLock()
     private var handle: Int32 = 0
     private var cached: (session: URLSession, proxyPort: UInt16)?
+    #if os(macOS)
     private var forwarder: Forwarder?
+    #endif
 
     /// Where the sign-in is kept.
     static var directory: URL {
@@ -89,11 +91,18 @@ final class PrivateNetworkNode: PrivateNetwork, @unchecked Sendable {
 
     /// Stops the node. Its sign-in stays unless `forget` is set.
     func stop(forget: Bool = false) {
+        #if os(macOS)
         let (h, f) = lock.withLock { () -> (Int32, Forwarder?) in
             defer { handle = 0; cached = nil; forwarder = nil }
             return (handle, forwarder)
         }
         f?.stop()
+        #else
+        let h = lock.withLock { () -> Int32 in
+            defer { handle = 0; cached = nil }
+            return handle
+        }
+        #endif
         #if canImport(Libtailscale)
         if h != 0 { _ = tailscale_close(h) }
         #endif
@@ -192,7 +201,13 @@ final class PrivateNetworkNode: PrivateNetwork, @unchecked Sendable {
         #endif
     }
 
-    var isForwarding: Bool { lock.withLock { forwarder != nil } }
+    var isForwarding: Bool {
+        #if os(macOS)
+        lock.withLock { forwarder != nil }
+        #else
+        false
+        #endif
+    }
 
     // MARK: Helpers
 
