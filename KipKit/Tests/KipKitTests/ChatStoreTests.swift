@@ -58,6 +58,55 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertTrue(store.pendingApprovals.isEmpty)
     }
 
+    func testAnApprovalThatRunsOutOfTimeStaysWithTryAgainUntilYouMoveOn() {
+        let store = ChatStore()
+        let pending = Approval(id: "ap_1", kind: .sandbox, title: "Connecting to a website",
+                               target: "example.com", conv: "c", run: "r")
+        store.apply(.approval(pending))
+        // planloop's end event carries only the id and state.
+        store.apply(.approval(Approval(id: "ap_1", kind: .sandbox, title: "Allowing access", conv: "c", state: "expired")))
+        XCTAssertTrue(store.pendingApprovals.isEmpty)
+        XCTAssertEqual(store.timedOut(in: "c").map(\.title), ["Connecting to a website"])
+        XCTAssertEqual(store.timedOut(in: "c").first?.target, "example.com")
+        // The same end again, or one you never saw waiting, adds nothing.
+        store.apply(.approval(Approval(id: "ap_1", kind: .sandbox, title: "x", conv: "c", state: "expired")))
+        store.apply(.approval(Approval(id: "ap_2", kind: .sandbox, title: "x", conv: "c", state: "expired")))
+        XCTAssertEqual(store.timedOut(in: "c").count, 1)
+        // An answer is not a time-out.
+        store.apply(.approval(Approval(id: "tc_3", kind: .tool, title: "Run", conv: "c")))
+        store.apply(.approval(Approval(id: "tc_3", kind: .tool, title: "Run", conv: "c", state: "denied")))
+        XCTAssertEqual(store.timedOut(in: "c").count, 1)
+    }
+
+    func testTryAgainAsksTheAgentAgainAndClearsTheCard() async {
+        let store = ChatStore(service: DemoAgent(), address: DemoAgent.address)
+        store.apply(.approval(Approval(id: "ap_1", kind: .sandbox, title: "Connecting to a website", conv: "c")))
+        store.apply(.approval(Approval(id: "ap_1", kind: .sandbox, title: "x", conv: "c", state: "expired")))
+        let card = store.timedOut(in: "c")[0]
+        await store.tryAgain(card)
+        XCTAssertTrue(store.timedOut(in: "c").isEmpty)
+        XCTAssertEqual(store.messages["c"]?.last?.text, "Try that again.")
+        XCTAssertEqual(store.messages["c"]?.last?.role, .user)
+    }
+
+    func testTryAgainWaitsForTheRunToEnd() async {
+        let store = ChatStore(service: DemoAgent(), address: DemoAgent.address)
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.approval(Approval(id: "ap_1", kind: .sandbox, title: "Connecting to a website", conv: "c", run: "r")))
+        store.apply(.approval(Approval(id: "ap_1", kind: .sandbox, title: "x", conv: "c", state: "expired")))
+        let card = store.timedOut(in: "c")[0]
+        XCTAssertFalse(store.canTryAgain(card))
+        await store.tryAgain(card)
+        // Nothing sent and the card stays while the run is still going.
+        XCTAssertEqual(store.timedOut(in: "c").count, 1)
+        XCTAssertFalse(store.messages["c"]?.contains { $0.text == "Try that again." } ?? false)
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "success")))
+        XCTAssertTrue(store.canTryAgain(card))
+        await store.tryAgain(card)
+        XCTAssertTrue(store.timedOut(in: "c").isEmpty)
+        XCTAssertEqual(store.messages["c"]?.last?.text, "Try that again.")
+    }
+
     func testToolActivityShowsWhileItRuns() {
         let store = ChatStore()
         store.apply(.tool(conv: "c", run: "r", tool: "web.fetch", state: "started", ok: nil, summary: nil))

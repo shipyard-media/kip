@@ -139,7 +139,7 @@ public struct DemoAgent: AgentService {
             Approval(id: "tc_demo_dentist", kind: .question, title: "Which calendar should the dentist go on?",
                      conv: Self.dentist, run: "run_demo_0", created: Self.ago(60 * 5)),
             Approval(id: "ap_demo_sandbox", kind: .sandbox, title: "Connecting to a website", target: "api.github.com",
-                     detail: "GET requests only, for the next hour", created: Self.ago(12)),
+                     detail: "GET requests only, for the next hour", created: Self.ago(2), timeoutSecs: 10 * 60),
             Approval(id: "ap_demo_site", kind: .site, title: "Allow Kip to open linkedin.com?",
                      created: Self.ago(3), site: "linkedin.com"),
         ]

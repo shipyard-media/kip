@@ -269,6 +269,12 @@ struct ConversationView: View {
             ModelOfferCard(offer: offer)
                 .padding(.vertical, 6)
         }
+        ForEach(store.timedOut(in: conv)) { approval in
+            TimedOutCard(approval: approval)
+                // Its own identity, so SwiftUI doesn't reuse the waiting card it replaces.
+                .id("timed-out-\(approval.id)")
+                .padding(.vertical, 6)
+        }
     }
 
     /// Changes whenever something new should scroll into view.
@@ -282,6 +288,7 @@ struct ConversationView: View {
             store.isThinking(in: conv) ? 1 : 0,
             store.approvals(in: conv).count,
             store.modelOffers(in: conv).count,
+            store.timedOut(in: conv).count,
         ]
     }
 

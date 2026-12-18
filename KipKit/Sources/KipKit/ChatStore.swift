@@ -39,6 +39,9 @@ public final class ChatStore {
     /// network), for share links. The app sets it on the Mac; nil elsewhere.
     @ObservationIgnored public var shareBase: (@MainActor () -> URL?)?
     @ObservationIgnored private var pictures: [String: Data] = [:]
+    /// Approvals and questions that ran out of time before you answered. Each stays in its
+    /// conversation, with Try Again, until you try again or send something else there.
+    public private(set) var timedOut: [Approval] = []
     /// A failed action to show once (approving after it expired, for instance).
     public var alert: String?
     /// Small pictures of photos and videos in conversations, by attachment id.
@@ -149,6 +152,7 @@ public final class ChatStore {
         files = [:]
         opened = []
         approvals = []
+        timedOut = []
         start()
     }
 
@@ -239,6 +243,7 @@ public final class ChatStore {
         previews = [:]
         pictures = [:]
         approvals = []
+        timedOut = []
         activeRuns = [:]
         activity = [:]
         opened = []
@@ -416,6 +421,7 @@ public final class ChatStore {
                                 status: .sending, attachments: attachments.map(\.attachment))
         messages[target, default: []].append(local)
         runErrors[target] = nil
+        timedOut.removeAll { $0.conv == target }
         bump(target, title: title)
         await deliver(local.id, in: target)
         return target
@@ -642,12 +648,37 @@ public final class ChatStore {
         activity[conv] = nil
         runErrors[conv] = nil
         approvals.removeAll { $0.conv == conv }
+        activityAgent[conv] = nil
+        timedOut.removeAll { $0.conv == conv }
+        plans[conv] = nil
+        previews[conv] = nil
+        modelOffers[conv] = nil
     }
 
     // MARK: Approvals
 
     public func approvals(in conv: String) -> [Approval] {
         pendingApprovals.filter { $0.conv == conv }
+    }
+
+    /// What ran out of time in a conversation before you answered.
+    public func timedOut(in conv: String) -> [Approval] {
+        timedOut.filter { $0.conv == conv }
+    }
+
+    /// Whether Try Again can go now. The step that timed out may still be finishing in the
+    /// same run, and the agent takes no new message until that run ends.
+    public func canTryAgain(_ approval: Approval) -> Bool {
+        guard let conv = approval.conv else { return false }
+        return !isWorking(in: conv)
+    }
+
+    /// Asks the agent to try a step that timed out again, which asks for your OK again.
+    /// Does nothing while the run is still going; the card stays until it can go.
+    public func tryAgain(_ approval: Approval) async {
+        guard let conv = approval.conv, canTryAgain(approval) else { return }
+        timedOut.removeAll { $0.id == approval.id }
+        await send(String(localized: "Try that again."), in: conv)
     }
 
     public func approve(_ approval: Approval) async {
@@ -817,10 +848,19 @@ public final class ChatStore {
             approvals.removeAll { $0.id == approval.id }
             if approval.isPending {
                 approvals.append(approval)
-            } else if let conv = approval.conv ?? known?.conv, opened.contains(conv) {
-                // Answered here or on another device, or ran out of time: the agent's history
-                // now says so, and the conversation shows it where the card was.
-                Task { await load(conv) }
+            } else {
+                if approval.isExpired, var ended = known,
+                   !timedOut.contains(where: { $0.id == approval.id }) {
+                    // The end event may carry only the id and state; keep what the card said.
+                    ended.state = approval.state
+                    if ended.conv == nil { ended.conv = approval.conv }
+                    if ended.conv != nil { timedOut.append(ended) }
+                }
+                if let conv = approval.conv ?? known?.conv, opened.contains(conv) {
+                    // Answered here or on another device, or ran out of time: the agent's history
+                    // now says so, and the conversation shows it where the card was.
+                    Task { await load(conv) }
+                }
             }
         case .file(let conv, let run, let tc, let text, let attachments):
             receiveFile(conv: conv, run: run, tc: tc, text: text, attachments: attachments)
