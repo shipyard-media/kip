@@ -20,6 +20,9 @@ public enum AgentWords {
         if l.contains("unknown model alias") {
             return String(localized: "That model isn't set up on your Mac anymore. Pick another model in Kip on your Mac.")
         }
+        if l.contains("cap is reached") || l.contains("daily_tokens") || l.contains("daily_cost") {
+            return String(localized: "Kip reached today's usage limit. You can raise it in Settings.")
+        }
         if l.contains("needs a key") || l.contains("egress") || l.contains("(e1)") || l.contains("never holds keys") {
             return String(localized: "This model needs an account or key that isn't set up yet. Add it in Kip on your Mac.")
         }

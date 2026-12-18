@@ -252,13 +252,17 @@ public struct RunInfo: Decodable, Hashable, Sendable {
     public var state: String
     public var alias: String?
     public var error: String?
+    /// The run stopped because today's usage limit was reached.
+    public var limit: UsageLimitHit?
 
-    public init(id: String, conv: String, state: String, alias: String? = nil, error: String? = nil) {
+    public init(id: String, conv: String, state: String, alias: String? = nil, error: String? = nil,
+                limit: UsageLimitHit? = nil) {
         self.id = id
         self.conv = conv
         self.state = state
         self.alias = alias
         self.error = error
+        self.limit = limit
     }
 
     public var isRunning: Bool { state == "running" }

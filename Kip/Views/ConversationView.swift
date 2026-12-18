@@ -310,6 +310,10 @@ struct ConversationView: View {
             RunErrorCard(error: error, conv: conv)
                 .padding(.vertical, 6)
         }
+        if let hit = store.limitHits[conv] {
+            LimitReachedCard(hit: hit, conv: conv)
+                .padding(.vertical, 6)
+        }
         ForEach(store.approvals(in: conv)) { approval in
             ApprovalCard(approval: approval)
                 .padding(.vertical, 6)
