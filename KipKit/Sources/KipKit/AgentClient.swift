@@ -15,6 +15,11 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
     /// The pairing code is wrong, used already, or out of date.
     case badCode
     case unreachable(String)
+    /// The Mac is on Kip's private network, and this device isn't signed in to it yet.
+    case privateNetworkOff
+    /// A pairing link that points at the Mac itself (`127.0.0.1`), which no other device can
+    /// reach. Kip on an older Mac made these.
+    case unreachableLink
     case server(Int, String)
     case badResponse
     /// Your Mac's agent is too old to take photos and files.
@@ -36,6 +41,10 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
             return "That pairing code has expired or was already used. Show a new code on your Mac and try again."
         case .unreachable(let detail):
             return "Kip can't reach your Mac. " + detail
+        case .privateNetworkOff:
+            return "To reach your Mac from anywhere, sign in to Tailscale in Kip's Settings with the same account as your Mac."
+        case .unreachableLink:
+            return "This code only works on your Mac itself. Update Kip on your Mac, then show a new code."
         case .server(_, let message):
             return message
         case .badResponse:
@@ -157,13 +166,23 @@ public struct PairingOffer: Decodable, Hashable, Sendable, Identifiable {
     public var id: String { code }
     public var expires: Date?
     public var link: String?
+    /// Why there's no link, when there isn't (`tailscale_missing`, `tailscale_https_off`, …).
+    public var problem: String?
 
-    enum CodingKeys: String, CodingKey { case code, expires, link }
+    enum CodingKeys: String, CodingKey { case code, expires, link, problem }
+    private struct Problem: Decodable { var code: String? }
 
-    public init(code: String, expires: Date?, link: String?) {
+    public init(code: String, expires: Date?, link: String?, problem: String? = nil) {
         self.code = code
         self.expires = expires
         self.link = link
+        self.problem = problem
+    }
+
+    /// The link a phone can use: never one that points at the Mac itself.
+    public var usableLink: String? {
+        guard let link, let invite = PairingInvite(link: link), invite.isReachableFromOtherDevices else { return nil }
+        return link
     }
 
     public init(from decoder: Decoder) throws {
@@ -171,6 +190,7 @@ public struct PairingOffer: Decodable, Hashable, Sendable, Identifiable {
         code = try c.decode(String.self, forKey: .code)
         expires = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .expires))
         link = try c.decodeIfPresent(String.self, forKey: .link)
+        problem = (try? c.decodeIfPresent(Problem.self, forKey: .problem))?.code
     }
 }
 
@@ -185,9 +205,12 @@ public enum AgentStreamUpdate: Sendable, Equatable {
 public struct AgentClient: AgentService {
     public var address: AgentAddress
     private let session: URLSession
+    /// Carries requests to an address on Kip's private network (`PrivateNetworkAddress`).
+    private let network: (any PrivateNetwork)?
 
-    public init(address: AgentAddress, session: URLSession? = nil) {
+    public init(address: AgentAddress, session: URLSession? = nil, network: (any PrivateNetwork)? = nil) {
         self.address = address
+        self.network = network
         if let session {
             self.session = session
         } else {
@@ -325,7 +348,7 @@ public struct AgentClient: AgentService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let response: URLResponse
         do {
-            (_, response) = try await session.data(for: request)
+            (_, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
             throw AgentError.unreachable(error.localizedDescription)
         }
@@ -334,10 +357,11 @@ public struct AgentClient: AgentService {
 
     /// Trades a one-time code from your Mac's QR code for this device's own token, and returns
     /// the address to keep. Needs no token itself.
-    public static func pair(_ invite: PairingInvite, name: String, session: URLSession? = nil) async throws -> AgentAddress {
+    public static func pair(_ invite: PairingInvite, name: String, session: URLSession? = nil, network: (any PrivateNetwork)? = nil) async throws -> AgentAddress {
         struct Body: Encodable { var code: String; var name: String }
         struct Paired: Decodable { var token: String }
-        let client = AgentClient(address: AgentAddress(url: invite.url, token: ""), session: session)
+        guard !PrivateNetworkAddress.isLoopback(invite.url) else { throw AgentError.unreachableLink }
+        let client = AgentClient(address: AgentAddress(url: invite.url, token: ""), session: session, network: network)
         let paired: Paired = try await client.send("POST", "v1/pair", body: Body(code: invite.code, name: name))
         guard !paired.token.isEmpty else { throw AgentError.badResponse }
         return AgentAddress(url: invite.url, token: paired.token)
@@ -347,12 +371,14 @@ public struct AgentClient: AgentService {
 
     public func events() -> AsyncStream<AgentStreamUpdate> {
         let request = makeRequest("GET", "v1/events", accept: "text/event-stream", timeout: 60 * 60 * 24)
-        let session = self.session
+        let client = self
         return AsyncStream { continuation in
             let task = Task {
                 var backoff: UInt64 = 1
                 while !Task.isCancelled {
                     do {
+                        // Asked again each time: the private network may have restarted.
+                        let session = try await client.urlSession()
                         let (bytes, response) = try await session.bytes(for: request)
                         try Self.check(response, body: nil)
                         continuation.yield(.connected)
@@ -383,6 +409,15 @@ public struct AgentClient: AgentService {
     }
 
     // MARK: Plumbing
+
+    /// The private network's session for an address on it, when Kip has one; else the
+    /// direct session.
+    func urlSession() async throws -> URLSession {
+        if let network, PrivateNetworkAddress.contains(address.url) {
+            return try await network.session()
+        }
+        return session
+    }
 
     /// Ids go into paths; planloop's are `c_…`, `r_…`, `tc_…`, exeat's similar. Refuse anything else.
     static func segment(_ id: String) throws -> String {
@@ -424,7 +459,7 @@ public struct AgentClient: AgentService {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
             throw AgentError.unreachable(error.localizedDescription)
         }

@@ -83,6 +83,17 @@ public struct PairingInvite: Hashable, Sendable {
 
     public var displayHost: String { AgentAddress.displayHost(of: url) }
 
+    /// The `kip://pair?url=…&code=…` link a QR code holds.
+    public var link: String {
+        // Every character but A-Z, a-z, 0-9 and -._~ is percent-encoded, as planloopd does.
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        let encode = { (v: String) in v.addingPercentEncoding(withAllowedCharacters: allowed) ?? v }
+        return "kip://pair?url=\(encode(url.absoluteString))&code=\(encode(code))"
+    }
+
+    /// Whether a phone can use it: a link to the Mac itself (`127.0.0.1`) can't be.
+    public var isReachableFromOtherDevices: Bool { !PrivateNetworkAddress.isLoopback(url) }
+
     /// Codes are hex today; take any short run of ASCII letters and digits.
     static func looksLikeACode(_ code: String) -> Bool {
         (4...128).contains(code.count) && code.unicodeScalars.allSatisfy {

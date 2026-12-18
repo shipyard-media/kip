@@ -33,6 +33,15 @@ public final class ChatStore {
     /// Small previews of photos in conversations, by attachment id.
     public private(set) var previews: [String: Data] = [:]
 
+    /// Kip's own way to reach your Mac from anywhere, when the app has one. Set it before
+    /// `start()`.
+    public var network: (any PrivateNetwork)? {
+        didSet {
+            if let address, service is AgentClient {
+                service = AgentClient(address: address, network: network)
+            }
+        }
+    }
     private var service: (any AgentService)?
     private var streamTask: Task<Void, Never>?
     private let saved: AddressStore?
@@ -107,7 +116,7 @@ public final class ChatStore {
 
     /// Checks the agent answers with this address and token, then saves them and connects.
     public func connect(to address: AgentAddress) async throws {
-        let client = AgentClient(address: address)
+        let client = AgentClient(address: address, network: network)
         let health = try await client.health()
         stop()
         saved?.save(address)
@@ -124,7 +133,7 @@ public final class ChatStore {
     /// Pairs this device using a one-time code from your Mac's QR code, then connects. The
     /// code becomes this device's own token, which your Mac can remove on its own later.
     public func pair(with invite: PairingInvite, deviceName: String) async throws {
-        let address = try await AgentClient.pair(invite, name: deviceName)
+        let address = try await AgentClient.pair(invite, name: deviceName, network: network)
         try await connect(to: address)
     }
 

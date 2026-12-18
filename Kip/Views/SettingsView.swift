@@ -91,8 +91,11 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            PrivateNetworkSection()
         }
         .formStyle(.grouped)
+        .privateNetworkSignIn()
         .navigationTitle("Settings")
         #if os(macOS)
         .frame(width: 460)
