@@ -58,12 +58,31 @@ public protocol AgentService: Sendable {
     /// A new one-time code for pairing another device. Only the Mac itself may ask.
     func newPairingCode() async throws -> PairingOffer
     func removeDevice(_ id: String) async throws
+    /// GitHub as your Mac sees it. A Mac too old to know about connections answers 404.
+    func gitHub() async throws -> GitHubConnection
+    /// Asks GitHub for a code to type on github.com/login/device.
+    func startGitHubSignIn() async throws -> GitHubConnection
+    func cancelGitHubSignIn() async throws -> GitHubConnection
+    /// Forgets the sign-in on your Mac. Only the Mac itself may ask.
+    func disconnectGitHub() async throws -> GitHubConnection
+    /// Reads again which repositories you chose for Kip on GitHub.
+    func refreshGitHubRepositories() async throws -> GitHubConnection
+    func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus
+    /// Merges it on GitHub. Kip calls this only when you tap Merge.
+    func merge(_ ref: PullRequestRef) async throws
 }
 
 public extension AgentService {
     func devices() async throws -> [PairedDevice] { throw AgentError.notAllowed }
     func newPairingCode() async throws -> PairingOffer { throw AgentError.notAllowed }
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
+    func gitHub() async throws -> GitHubConnection { throw AgentError.notAllowed }
+    func startGitHubSignIn() async throws -> GitHubConnection { throw AgentError.notAllowed }
+    func cancelGitHubSignIn() async throws -> GitHubConnection { throw AgentError.notAllowed }
+    func disconnectGitHub() async throws -> GitHubConnection { throw AgentError.notAllowed }
+    func refreshGitHubRepositories() async throws -> GitHubConnection { throw AgentError.notAllowed }
+    func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus { throw AgentError.notAllowed }
+    func merge(_ ref: PullRequestRef) async throws { throw AgentError.notAllowed }
 }
 
 /// A device paired with your Mac: `{id, name, admin, created, current}`.
@@ -239,6 +258,38 @@ public struct AgentClient: AgentService {
             throw AgentError.unreachable(error.localizedDescription)
         }
         try Self.check(response, body: nil)
+    }
+
+    // MARK: Connections
+
+    public func gitHub() async throws -> GitHubConnection {
+        try await get("v1/connections/github")
+    }
+
+    public func startGitHubSignIn() async throws -> GitHubConnection {
+        try await send("POST", "v1/connections/github/sign-in", body: [String: String]())
+    }
+
+    public func cancelGitHubSignIn() async throws -> GitHubConnection {
+        try await send("DELETE", "v1/connections/github/sign-in", body: [String: String]())
+    }
+
+    public func disconnectGitHub() async throws -> GitHubConnection {
+        try await send("DELETE", "v1/connections/github", body: [String: String]())
+    }
+
+    public func refreshGitHubRepositories() async throws -> GitHubConnection {
+        try await send("POST", "v1/connections/github/repos/refresh", body: [String: String]())
+    }
+
+    public func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus {
+        try await get("v1/connections/github/pulls/\(ref.owner)/\(ref.repo)/\(ref.number)")
+    }
+
+    public func merge(_ ref: PullRequestRef) async throws {
+        struct Merged: Decodable { var merged: Bool? }
+        let _: Merged = try await send("POST", "v1/connections/github/pulls/\(ref.owner)/\(ref.repo)/\(ref.number)/merge",
+                                       body: ["method": "merge"])
     }
 
     /// Trades a one-time code from your Mac's QR code for this device's own token, and returns

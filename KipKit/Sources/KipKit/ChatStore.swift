@@ -137,6 +137,43 @@ public final class ChatStore {
         try await service.removeDevice(id)
     }
 
+    // MARK: Connections
+
+    /// GitHub as your Mac sees it. Throws when your Mac doesn't know about connections yet,
+    /// which is how Settings knows to leave the section out.
+    public func gitHub() async throws -> GitHubConnection {
+        try await connected().gitHub()
+    }
+
+    public func startGitHubSignIn() async throws -> GitHubConnection {
+        try await connected().startGitHubSignIn()
+    }
+
+    public func cancelGitHubSignIn() async throws -> GitHubConnection {
+        try await connected().cancelGitHubSignIn()
+    }
+
+    public func disconnectGitHub() async throws -> GitHubConnection {
+        try await connected().disconnectGitHub()
+    }
+
+    public func refreshGitHubRepositories() async throws -> GitHubConnection {
+        try await connected().refreshGitHubRepositories()
+    }
+
+    public func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus {
+        try await connected().pullRequest(ref)
+    }
+
+    public func merge(_ ref: PullRequestRef) async throws {
+        try await connected().merge(ref)
+    }
+
+    private func connected() throws -> any AgentService {
+        guard let service else { throw AgentError.notConnected }
+        return service
+    }
+
     /// Forgets the token and stops listening.
     public func disconnect() {
         stop()

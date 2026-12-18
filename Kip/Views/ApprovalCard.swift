@@ -39,7 +39,9 @@ struct ApprovalCard: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            if let detail = approval.detail, !detail.isEmpty {
+            if let pull = approval.pullRequest {
+                PullRequestPreview(proposal: pull)
+            } else if let detail = approval.detail, !detail.isEmpty {
                 Text(detail)
                     .font(.callout.monospaced())
                     .lineLimit(8)
