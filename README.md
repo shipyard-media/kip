@@ -7,6 +7,7 @@ It's a plain SwiftUI app meant to feel like it came with the system: system font
 What it does today:
 
 - **Conversations:** the list of your conversations with the agent, and each one's messages, with the agent's reply streaming in as it writes.
+- **Your own list:** the agent names each conversation after its first reply. Rename one from its title or by right-clicking or long-pressing it, drag conversations into your own order (Edit on iPhone and iPad), and swipe or press Command-Delete to delete one. Changes show on all your devices.
 - **What the agent is doing:** a typing indicator, and what it's doing in plain words ("Reading a file", "Running a command").
 - **Approvals:** when the agent wants your OK, asks you a question, or wants access to something, it shows up in the conversation and under Approvals in the sidebar.
 - **Pairing:** Kip on the Mac shows a QR code; an iPhone or iPad pairs by pointing its Camera at it. Each device gets its own token, and the Mac can remove any of them.

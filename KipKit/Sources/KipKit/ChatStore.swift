@@ -161,7 +161,9 @@ public final class ChatStore {
             async let list = service.conversations()
             async let waiting = service.approvals()
             let (convs, pending) = try await (list, waiting)
-            conversations = convs.sorted { ($0.updated ?? .distantPast) > ($1.updated ?? .distantPast) }
+            // The agent keeps your own order, like channels: new conversations on top, and a
+            // reply never moves one.
+            conversations = convs
             // exeat's records don't say which conversation is waiting; keep what the event said.
             let known = Dictionary(approvals.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             approvals = pending.filter(\.isPending).map { a in
@@ -271,6 +273,100 @@ public final class ChatStore {
         return !(messages[conv] ?? []).contains { $0.run == run && $0.role == .assistant && $0.status == .streaming }
     }
 
+    // MARK: Renaming, deleting and arranging
+
+    /// Names a conversation on every device. A blank name goes back to the agent's name for it.
+    public func rename(_ conv: String, to name: String) async {
+        guard let service, let i = conversations.firstIndex(where: { $0.id == conv }) else { return }
+        let name = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let before = conversations[i]
+        let unchanged = name.isEmpty ? !before.renamed : (before.renamed && before.title == name)
+        if unchanged { return }
+        if !name.isEmpty {
+            conversations[i].title = name
+            conversations[i].renamed = true
+        }
+        do {
+            let now = try await service.renameConversation(conv, to: name.isEmpty ? nil : name)
+            if let j = conversations.firstIndex(where: { $0.id == conv }) {
+                conversations[j].title = now.title
+                conversations[j].renamed = now.renamed
+            }
+        } catch {
+            if let j = conversations.firstIndex(where: { $0.id == conv }) {
+                conversations[j].title = before.title
+                conversations[j].renamed = before.renamed
+            }
+            alert = message(for: error)
+        }
+    }
+
+    /// Deletes a conversation from your Mac and every device, stopping anything running in it
+    /// first. It leaves the list at once and comes back if your Mac says no.
+    public func delete(_ conv: String) async {
+        guard let service, let i = conversations.firstIndex(where: { $0.id == conv }) else { return }
+        let row = conversations[i]
+        forget(conv)
+        do {
+            try await service.deleteConversation(conv)
+        } catch AgentError.server(404, _) {
+            // Already gone: deleted on another device.
+        } catch {
+            if !conversations.contains(where: { $0.id == conv }) {
+                conversations.insert(row, at: min(i, conversations.count))
+            }
+            alert = message(for: error)
+        }
+    }
+
+    /// Moves conversations in the list (SwiftUI's `onMove`) and saves the order for every device.
+    public func move(fromOffsets source: IndexSet, toOffset destination: Int) async {
+        guard let service else { return }
+        let before = conversations
+        conversations = Self.moving(conversations, fromOffsets: source, toOffset: destination)
+        guard conversations.map(\.id) != before.map(\.id) else { return }
+        do {
+            let saved = try await service.reorderConversations(conversations.map(\.id))
+            arrange(saved.map(\.id))
+        } catch {
+            conversations = before
+            alert = message(for: error)
+        }
+    }
+
+    /// SwiftUI's `move(fromOffsets:toOffset:)`, which KipKit can't import: the rows at `source`
+    /// go, in order, before the row that was at `destination` (the end when it's the count).
+    static func moving<T>(_ list: [T], fromOffsets source: IndexSet, toOffset destination: Int) -> [T] {
+        let moved = source.filter { $0 < list.count }.map { list[$0] }
+        var rest: [T] = []
+        var insertAt = 0
+        for (i, item) in list.enumerated() where !source.contains(i) {
+            if i < destination { insertAt += 1 }
+            rest.append(item)
+        }
+        rest.insert(contentsOf: moved, at: min(insertAt, rest.count))
+        return rest
+    }
+
+    /// Puts the list in this order; conversations it doesn't name stay on top.
+    private func arrange(_ order: [String]) {
+        let placed = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        let unplaced = conversations.filter { placed[$0.id] == nil }
+        let ordered = conversations.filter { placed[$0.id] != nil }.sorted { placed[$0.id]! < placed[$1.id]! }
+        conversations = unplaced + ordered
+    }
+
+    /// Drops everything kept about a conversation that no longer exists.
+    private func forget(_ conv: String) {
+        conversations.removeAll { $0.id == conv }
+        messages[conv] = nil
+        opened.remove(conv)
+        activeRuns[conv] = nil
+        activity[conv] = nil
+        runErrors[conv] = nil
+        approvals.removeAll { $0.conv == conv }
+    }
+
     // MARK: Approvals
 
     public func approvals(in conv: String) -> [Approval] {
@@ -355,6 +451,15 @@ public final class ChatStore {
             )
         case .lagged:
             Task { await refresh() }
+        case .conversationRenamed(let conv, let title, let renamed):
+            if let i = conversations.firstIndex(where: { $0.id == conv }) {
+                conversations[i].title = title
+                conversations[i].renamed = renamed
+            }
+        case .conversationDeleted(let conv):
+            forget(conv)
+        case .conversationsReordered(let order):
+            arrange(order)
         }
     }
 
@@ -393,13 +498,12 @@ public final class ChatStore {
         change(&messages[conv]![i])
     }
 
-    /// Moves a conversation to the top of the list.
+    /// Notes new activity in a conversation. It keeps its place in the list, which is yours to
+    /// arrange; one the list doesn't have yet goes on top.
     private func bump(_ conv: String, title: String?) {
         if let i = conversations.firstIndex(where: { $0.id == conv }) {
-            var c = conversations.remove(at: i)
-            c.updated = Date()
-            if c.title == nil, let title { c.title = String(title.prefix(60)) }
-            conversations.insert(c, at: 0)
+            conversations[i].updated = Date()
+            if conversations[i].title == nil, let title { conversations[i].title = String(title.prefix(60)) }
         } else {
             conversations.insert(ConversationSummary(id: conv, title: title.map { String($0.prefix(60)) }, updated: Date()), at: 0)
         }

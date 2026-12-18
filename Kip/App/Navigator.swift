@@ -20,6 +20,33 @@ final class Navigator {
     /// A pairing link opened from outside the app (the Camera, a pasted link), waiting in
     /// Settings for you to tap Pair.
     var pairing: PairingLink?
+    /// The conversation the Rename alert is open for.
+    var renaming: ConversationSummary?
+    /// The conversation waiting for you to confirm Delete.
+    var deleting: ConversationSummary?
+
+    var selectedConversation: String? {
+        if case .conversation(let id)? = selection { return id }
+        return nil
+    }
+
+    func rename(_ conv: String, in store: ChatStore) {
+        renaming = store.conversations.first { $0.id == conv }
+    }
+
+    func delete(_ conv: String, in store: ChatStore) {
+        deleting = store.conversations.first { $0.id == conv }
+    }
+
+    /// Stops showing a conversation that was deleted, here or on another device.
+    func forget(_ conv: String) {
+        if selectedConversation == conv {
+            selection = nil
+            compactColumn = .sidebar
+        }
+        if renaming?.id == conv { renaming = nil }
+        if deleting?.id == conv { deleting = nil }
+    }
 
     func newMessage() {
         selection = .newMessage

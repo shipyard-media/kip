@@ -63,7 +63,7 @@ struct ConversationView: View {
             }
             .disabled(!store.isSetUp)
         }
-        .navigationTitle(conv.map(store.title(of:)) ?? String(localized: "New Message"))
+        .modifier(ConversationTitle(conv: conv))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -174,6 +174,35 @@ struct ConversationView: View {
             } else if current == nil {
                 draft = text
             }
+        }
+    }
+}
+
+/// The conversation's name as the title. Like a document's, it's a menu with Rename, which
+/// edits the title in place, and Delete. A new message has a plain title until it's sent.
+private struct ConversationTitle: ViewModifier {
+    @Environment(ChatStore.self) private var store
+    @Environment(Navigator.self) private var navigator
+    let conv: String?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let conv {
+            content
+                .navigationTitle(Binding(
+                    get: { store.title(of: conv) },
+                    set: { name in Task { await store.rename(conv, to: name) } }
+                ))
+                .toolbarTitleMenu {
+                    RenameButton()
+                    Divider()
+                    Button("Delete Conversation…", systemImage: "trash", role: .destructive) {
+                        navigator.delete(conv, in: store)
+                    }
+                }
+        } else {
+            content
+                .navigationTitle(String(localized: "New Message"))
         }
     }
 }

@@ -69,6 +69,25 @@ public struct DemoAgent: AgentService {
         return ConversationHistory(id: conv, messages: messages)
     }
 
+    public func renameConversation(_ conv: String, to title: String?) async throws -> ConversationSummary {
+        let list = try await conversations()
+        var summary = list.first { $0.id == conv } ?? ConversationSummary(id: conv, title: nil)
+        let name = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !name.isEmpty {
+            summary.title = name
+            summary.renamed = true
+        }
+        return summary
+    }
+
+    public func deleteConversation(_ conv: String) async throws {}
+
+    public func reorderConversations(_ ids: [String]) async throws -> [ConversationSummary] {
+        try await conversations().sorted {
+            (ids.firstIndex(of: $0.id) ?? -1) < (ids.firstIndex(of: $1.id) ?? -1)
+        }
+    }
+
     public func send(_ text: String, to conv: String) async throws -> String {
         "run_demo_\(UUID().uuidString.prefix(8).lowercased())"
     }

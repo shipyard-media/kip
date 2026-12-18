@@ -84,4 +84,153 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertFalse(store.isSetUp)
         XCTAssertEqual(store.connection, .notSetUp)
     }
+
+    // MARK: Renaming, deleting and arranging
+
+    private func storeWithThree(_ agent: FakeAgent) async -> ChatStore {
+        let store = ChatStore(service: agent, address: DemoAgent.address)
+        await store.refresh()
+        return store
+    }
+
+    func testTheListKeepsTheAgentsOrderAndARunNeverMovesARow() async {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        XCTAssertEqual(store.conversations.map(\.id), ["a", "b", "c"])
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        XCTAssertEqual(store.conversations.map(\.id), ["a", "b", "c"], "like channels: activity doesn't reorder")
+        store.apply(.run(RunInfo(id: "r2", conv: "new", state: "running")))
+        XCTAssertEqual(store.conversations.first?.id, "new", "one the list doesn't have goes on top")
+    }
+
+    func testRenameShowsAtOnceAndKeepsWhatTheMacSays() async {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        await store.rename("b", to: "  Dog\ndemo ")
+        XCTAssertEqual(agent.calls, ["rename b Dog demo"])
+        XCTAssertEqual(store.title(of: "b"), "Dog demo")
+        XCTAssertTrue(store.conversations[1].renamed)
+        await store.rename("b", to: "Dog demo")
+        XCTAssertEqual(agent.calls.count, 1, "no change, no call")
+        await store.rename("b", to: "   ")
+        XCTAssertEqual(agent.calls.last, "rename b nil")
+        XCTAssertEqual(store.title(of: "b"), "Second", "a blank name goes back to the agent's")
+        XCTAssertFalse(store.conversations[1].renamed)
+    }
+
+    func testAFailedRenameGoesBack() async {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        agent.fail = true
+        await store.rename("a", to: "Nope")
+        XCTAssertEqual(store.title(of: "a"), "First")
+        XCTAssertNotNil(store.alert)
+    }
+
+    func testDeleteRemovesEverythingAndComesBackIfRefused() async {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        store.apply(.message(conv: "b", run: "r", delta: "Hi", content: nil))
+        store.apply(.approval(Approval(id: "tc_1", kind: .tool, title: "Run", conv: "b")))
+        await store.delete("b")
+        XCTAssertEqual(agent.calls, ["delete b"])
+        XCTAssertEqual(store.conversations.map(\.id), ["a", "c"])
+        XCTAssertNil(store.messages["b"])
+        XCTAssertTrue(store.approvals(in: "b").isEmpty)
+
+        agent.fail = true
+        await store.delete("c")
+        XCTAssertEqual(store.conversations.map(\.id), ["a", "c"])
+        XCTAssertNotNil(store.alert)
+
+        agent.fail = false
+        agent.missing = true
+        store.alert = nil
+        await store.delete("a")
+        XCTAssertEqual(store.conversations.map(\.id), ["c"], "already deleted elsewhere is fine")
+        XCTAssertNil(store.alert)
+    }
+
+    func testMovingSavesTheOrder() async {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        await store.move(fromOffsets: IndexSet(integer: 2), toOffset: 0)
+        XCTAssertEqual(store.conversations.map(\.id), ["c", "a", "b"])
+        XCTAssertEqual(agent.calls, ["reorder c,a,b"])
+        agent.fail = true
+        await store.move(fromOffsets: IndexSet(integer: 0), toOffset: 3)
+        XCTAssertEqual(store.conversations.map(\.id), ["c", "a", "b"], "a refused move goes back")
+    }
+
+    func testMovingMatchesSwiftUIsMove() {
+        let list = ["a", "b", "c", "d"]
+        XCTAssertEqual(ChatStore.moving(list, fromOffsets: [3], toOffset: 0), ["d", "a", "b", "c"])
+        XCTAssertEqual(ChatStore.moving(list, fromOffsets: [0], toOffset: 4), ["b", "c", "d", "a"])
+        XCTAssertEqual(ChatStore.moving(list, fromOffsets: [0], toOffset: 2), ["b", "a", "c", "d"])
+        XCTAssertEqual(ChatStore.moving(list, fromOffsets: [1, 3], toOffset: 1), ["a", "b", "d", "c"])
+        XCTAssertEqual(ChatStore.moving(list, fromOffsets: [1], toOffset: 1), list)
+    }
+
+    func testOtherDevicesChangesArrive() async {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        store.apply(.conversationRenamed(conv: "a", title: "Three.js dog demo", renamed: false))
+        XCTAssertEqual(store.title(of: "a"), "Three.js dog demo")
+        store.apply(.conversationsReordered(["c", "b"]))
+        XCTAssertEqual(store.conversations.map(\.id), ["a", "c", "b"])
+        store.apply(.conversationDeleted("c"))
+        XCTAssertEqual(store.conversations.map(\.id), ["a", "b"])
+    }
+}
+
+/// An agent that records what Kip asked of it.
+private final class FakeAgent: AgentService, @unchecked Sendable {
+    var calls: [String] = []
+    var fail = false
+    var missing = false
+    private var rows: [ConversationSummary] = [
+        ConversationSummary(id: "a", title: "First"),
+        ConversationSummary(id: "b", title: "Second"),
+        ConversationSummary(id: "c", title: "Third"),
+    ]
+    private let original = ["a": "First", "b": "Second", "c": "Third"]
+
+    private func check() throws {
+        if fail { throw AgentError.server(500, "No.") }
+        if missing { throw AgentError.server(404, "unknown conversation") }
+    }
+
+    func health() async throws -> AgentHealth { AgentHealth(name: "planloop", version: "0", apiVersion: 1, capabilities: []) }
+    func conversations() async throws -> [ConversationSummary] { rows }
+    func createConversation() async throws -> String { "new" }
+    func history(_ conv: String) async throws -> ConversationHistory { ConversationHistory(id: conv, messages: []) }
+    func send(_ text: String, to conv: String) async throws -> String { "r" }
+    func cancel(run: String) async throws {}
+    func approvals() async throws -> [Approval] { [] }
+    func approve(_ id: String) async throws {}
+    func deny(_ id: String) async throws {}
+    func answer(_ id: String, with text: String) async throws {}
+    func events() -> AsyncStream<AgentStreamUpdate> { AsyncStream { $0.finish() } }
+
+    func renameConversation(_ conv: String, to title: String?) async throws -> ConversationSummary {
+        calls.append("rename \(conv) \(title ?? "nil")")
+        try check()
+        let i = rows.firstIndex { $0.id == conv }!
+        rows[i].title = title ?? original[conv]
+        rows[i].renamed = title != nil
+        return rows[i]
+    }
+
+    func deleteConversation(_ conv: String) async throws {
+        calls.append("delete \(conv)")
+        try check()
+        rows.removeAll { $0.id == conv }
+    }
+
+    func reorderConversations(_ ids: [String]) async throws -> [ConversationSummary] {
+        calls.append("reorder \(ids.joined(separator: ","))")
+        try check()
+        rows.sort { (ids.firstIndex(of: $0.id) ?? -1) < (ids.firstIndex(of: $1.id) ?? -1) }
+        return rows
+    }
 }

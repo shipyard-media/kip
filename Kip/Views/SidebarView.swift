@@ -47,11 +47,40 @@ struct SidebarView: View {
                     NavigationLink(value: SidebarItem.conversation(conversation.id)) {
                         ConversationRow(conversation: conversation)
                     }
+                    .contextMenu {
+                        Button("Rename…", systemImage: "pencil") {
+                            navigator.rename(conversation.id, in: store)
+                        }
+                        Divider()
+                        Button("Delete…", systemImage: "trash", role: .destructive) {
+                            navigator.delete(conversation.id, in: store)
+                        }
+                    }
+                    .swipeActions(edge: .trailing) {
+                        // Not role: .destructive, which would take the row away before you
+                        // confirm.
+                        Button("Delete", systemImage: "trash") {
+                            navigator.delete(conversation.id, in: store)
+                        }
+                        .tint(.red)
+                    }
                 }
+                // Your own order, like channels: drag a conversation to move it. Not while
+                // searching, when the rows shown aren't the whole list.
+                .onMove(perform: moveAction)
+                #if os(iOS)
+                .onDelete { offsets in
+                    // Edit mode's delete button asks first, like the swipe.
+                    if let i = offsets.first { navigator.delete(conversations[i].id, in: store) }
+                }
+                #endif
             }
         }
         #if os(macOS)
         .listStyle(.sidebar)
+        .onDeleteCommand {
+            if let id = navigator.selectedConversation { navigator.delete(id, in: store) }
+        }
         #else
         .listStyle(.plain)
         #endif
@@ -82,6 +111,12 @@ struct SidebarView: View {
             ToolbarItem(placement: .topBarLeading) {
                 Button("Settings", systemImage: "gearshape") { navigator.showingSettings = true }
             }
+            if !store.conversations.isEmpty {
+                // Edit shows the handles for putting conversations in your own order.
+                ToolbarItem(placement: .topBarLeading) {
+                    EditButton()
+                }
+            }
             #endif
             ToolbarItem(placement: .primaryAction) {
                 Button("New Message", systemImage: "square.and.pencil") { navigator.newMessage() }
@@ -89,6 +124,13 @@ struct SidebarView: View {
             }
         }
         .refreshable { await store.refresh() }
+    }
+
+    private var moveAction: ((IndexSet, Int) -> Void)? {
+        guard search.isEmpty else { return nil }
+        return { source, destination in
+            Task { await store.move(fromOffsets: source, toOffset: destination) }
+        }
     }
 
     private var conversations: [ConversationSummary] {

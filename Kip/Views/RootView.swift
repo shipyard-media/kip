@@ -7,6 +7,7 @@ struct RootView: View {
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #endif
+    @State private var newName = ""
 
     var body: some View {
         @Bindable var navigator = navigator
@@ -35,6 +36,53 @@ struct RootView: View {
         } message: {
             Text(store.alert ?? "")
         }
+        .alert("Rename Conversation", isPresented: renameShown, presenting: navigator.renaming) { conversation in
+            TextField("Name", text: $newName)
+            Button("Rename") {
+                let name = newName
+                Task { await store.rename(conversation.id, to: name) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Leave it blank to let Kip name it.")
+        }
+        .onChange(of: navigator.renaming) { _, conversation in
+            newName = conversation?.title ?? ""
+        }
+        .confirmationDialog("Delete this conversation?", isPresented: deleteShown,
+                            titleVisibility: .visible, presenting: navigator.deleting) { conversation in
+            Button("Delete", role: .destructive) {
+                navigator.forget(conversation.id)
+                Task { await store.delete(conversation.id) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { conversation in
+            if store.isWorking(in: conversation.id) {
+                Text("Kip will stop what it's doing, then delete it from all your devices. You can't undo this.")
+            } else {
+                Text("It will be deleted from all your devices. You can't undo this.")
+            }
+        }
+        .onChange(of: store.conversations.map(\.id)) { before, now in
+            // Deleted on another device: stop showing it.
+            for id in before where !now.contains(id) {
+                navigator.forget(id)
+            }
+        }
+    }
+
+    private var renameShown: Binding<Bool> {
+        Binding(
+            get: { navigator.renaming != nil },
+            set: { if !$0 { navigator.renaming = nil } }
+        )
+    }
+
+    private var deleteShown: Binding<Bool> {
+        Binding(
+            get: { navigator.deleting != nil },
+            set: { if !$0 { navigator.deleting = nil } }
+        )
     }
 
     @ViewBuilder

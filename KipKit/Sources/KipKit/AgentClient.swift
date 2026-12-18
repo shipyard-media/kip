@@ -44,6 +44,13 @@ public protocol AgentService: Sendable {
     func conversations() async throws -> [ConversationSummary]
     func createConversation() async throws -> String
     func history(_ conv: String) async throws -> ConversationHistory
+    /// Names a conversation; nil or blank goes back to the agent's name for it. Returns the
+    /// conversation as it is now.
+    func renameConversation(_ conv: String, to title: String?) async throws -> ConversationSummary
+    /// Stops anything running in it, then deletes it from your Mac and every device.
+    func deleteConversation(_ conv: String) async throws
+    /// Saves the list's order, top first. Returns the list as it is now.
+    func reorderConversations(_ ids: [String]) async throws -> [ConversationSummary]
     /// Posts a message; returns the run it started.
     func send(_ text: String, to conv: String) async throws -> String
     func cancel(run: String) async throws
@@ -187,6 +194,30 @@ public struct AgentClient: AgentService {
         return try await get("v1/conversations/\(safe)/messages")
     }
 
+    public func renameConversation(_ conv: String, to title: String?) async throws -> ConversationSummary {
+        /// Encodes a missing title as null, which clears the name.
+        struct Rename: Encodable {
+            var title: String?
+            enum CodingKeys: String, CodingKey { case title }
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encode(title, forKey: .title)
+            }
+        }
+        let safe = try Self.segment(conv)
+        return try await send("PATCH", "v1/conversations/\(safe)", body: Rename(title: title))
+    }
+
+    public func deleteConversation(_ conv: String) async throws {
+        let safe = try Self.segment(conv)
+        try await sendWithoutBody("DELETE", "v1/conversations/\(safe)")
+    }
+
+    public func reorderConversations(_ ids: [String]) async throws -> [ConversationSummary] {
+        struct List: Decodable { var conversations: [ConversationSummary] }
+        return try await (send("PUT", "v1/conversations/order", body: ["ids": ids]) as List).conversations
+    }
+
     public func send(_ text: String, to conv: String) async throws -> String {
         struct Started: Decodable { var run: String }
         let safe = try Self.segment(conv)
@@ -322,6 +353,20 @@ public struct AgentClient: AgentService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
         return try await perform(request)
+    }
+
+    /// A request with no body whose answer only matters for its status (DELETE).
+    private func sendWithoutBody(_ method: String, _ path: String) async throws {
+        var request = makeRequest(method, path)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        try Self.check(response, body: data)
     }
 
     private func sendIgnoringReply(_ method: String, _ path: String, body: [String: String] = [:]) async throws {
