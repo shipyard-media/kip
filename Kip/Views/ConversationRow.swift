@@ -34,7 +34,7 @@ struct ConversationRow: View {
                 Text(preview(waiting: waiting))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2, reservesSpace: true)
+                    .lineLimit(2)
             }
             // The separator starts where the text does, as in Messages.
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
