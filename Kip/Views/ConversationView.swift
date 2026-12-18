@@ -247,10 +247,10 @@ struct ConversationView: View {
     @ViewBuilder
     private func footer(for conv: String) -> some View {
         if store.isThinking(in: conv) {
-            TypingIndicator(activity: store.activity[conv])
+            TypingIndicator(activity: store.activity[conv], agent: store.activityAgent[conv])
                 .padding(.bottom, 10)
         } else if let tool = store.activity[conv] {
-            ActivityCaption(tool: tool)
+            ActivityCaption(tool: tool, agent: store.activityAgent[conv])
                 .padding(.bottom, 10)
         }
         if let error = store.runErrors[conv] {
@@ -408,6 +408,7 @@ private struct ConversationNaming: ViewModifier {
 /// ellipsis, and what it's doing underneath.
 struct TypingIndicator: View {
     var activity: String?
+    var agent: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -418,22 +419,23 @@ struct TypingIndicator: View {
                 .frame(width: 56, height: 36)
                 .background(Color("IncomingBubble"), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             if let activity {
-                ActivityCaption(tool: activity)
+                ActivityCaption(tool: activity, agent: agent)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(activity.map { ToolLabel.describe($0) } ?? String(localized: "Your agent is writing"))
+        .accessibilityLabel(activity.map { ToolLabel.describe($0, agent: agent) } ?? String(localized: "Your agent is writing"))
     }
 }
 
 /// "Reading a web page", under the agent's side of the conversation. Never the tool's own name.
 struct ActivityCaption: View {
     let tool: String
+    var agent: String?
 
     var body: some View {
         Label {
-            Text(ToolLabel.describe(tool))
+            Text(ToolLabel.describe(tool, agent: agent))
         } icon: {
             Image(systemName: "gearshape.2")
         }

@@ -66,6 +66,18 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertNil(store.activity["c"])
     }
 
+    func testTheCodingAgentIsNamedWhileItWorks() {
+        let store = ChatStore()
+        store.apply(.tool(conv: "c", run: "r", tool: "exeat.run", state: "started", ok: nil, summary: nil))
+        XCTAssertNil(store.activityAgent["c"])
+        store.apply(.tool(conv: "c", run: "r", tool: "exeat.run", state: "running", ok: nil, summary: nil, agent: "Grok Build"))
+        XCTAssertEqual(store.activity["c"], "exeat.run")
+        XCTAssertEqual(store.activityAgent["c"], "Grok Build")
+        store.apply(.tool(conv: "c", run: "r", tool: "exeat.run", state: "finished", ok: true, summary: "done"))
+        XCTAssertNil(store.activity["c"])
+        XCTAssertNil(store.activityAgent["c"])
+    }
+
     func testTheDemoAgentLoads() async {
         let store = ChatStore.live(environment: ["KIP_DEMO": "1"])
         await store.refresh()
