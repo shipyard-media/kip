@@ -73,6 +73,28 @@ final class AgentEventTests: XCTestCase {
         XCTAssertEqual(a.timeoutSecs, 600)
     }
 
+    func testAnInstallAsksWhatAndWhyInPlainWords() {
+        let json = #"{"type":"approval","approval":{"id":"ap_8bed2e1eac15","sandbox":"sbx_2a683f2c","label":"install Node packages vite, three","detail":"npm install -g vite three","created":"2026-12-17T04:46:12.744135535+00:00","state":"pending","install":{"kind":"npm","what":"Node packages","packages":["vite","three"],"why":"to build the tugboat page"},"expires":"2026-12-17T04:56:12.744139475+00:00"},"conv":"conv_1","run":"run_1"}"#
+        guard case .approval(let a)? = AgentEvent.decode(json) else { return XCTFail("not an approval") }
+        XCTAssertEqual(a.kind, .install)
+        XCTAssertEqual(a.title, "Allow Kip to install vite and three?")
+        XCTAssertEqual(a.target, "To build the tugboat page.")
+        XCTAssertEqual(a.detail, "npm install -g vite three")
+        XCTAssertEqual(a.install?.alwaysNote, "Always Allow lets Kip install Node packages without asking again.")
+        XCTAssertEqual(a.conv, "conv_1")
+        XCTAssertEqual(a.timeoutSecs, 600)
+
+        let rust = InstallAsk(kind: "rust", what: "Rust")
+        XCTAssertEqual(rust.question, "Allow Kip to install Rust?")
+        XCTAssertEqual(InstallAsk(kind: "golang", what: "Go", packages: ["1.23.4"]).question, "Allow Kip to install Go 1.23.4?")
+        let project = InstallAsk(kind: "npm", what: "Node packages", project: "Ultra-Water")
+        XCTAssertEqual(project.question, "Allow Kip to install this project\u{2019}s Node packages?")
+        let system = InstallAsk(kind: "apt", what: "System packages", packages: ["ffmpeg"])
+        XCTAssertEqual(system.alwaysNote, "Always Allow lets Kip install system packages without asking again.")
+        let many = InstallAsk(kind: "pip", what: "Python packages", packages: ["a", "b", "c", "d", "e", "f"])
+        XCTAssertEqual(many.question, "Allow Kip to install a, b, c, d and 2 more?")
+    }
+
     func testASiteThatIsNotAPlainNameIsAnOrdinarySandboxAsk() {
         for odd in ["", "localhost", "linkedin.com/../x", "LinkedIn .com", "x..com", ".com"] {
             let a = ExeatApproval(id: "ap_1", label: "connect example.com", state: "pending", host: "example.com", site: odd).approval

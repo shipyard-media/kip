@@ -50,6 +50,8 @@ public enum ToolLabel {
             return String(localized: "Searching files")
         case "exec", "shell", "bash", "command", "sh":
             return String(localized: "Running a command")
+        case "install":
+            return String(localized: "Installing software")
         case "run":
             if let agent, !agent.isEmpty {
                 return String(localized: "\(agent) is working on your project")
@@ -97,6 +99,10 @@ public enum ToolLabel {
             // A website the rules don't list: "open linkedin.com".
             return (String(localized: "Opening a website"), site)
         }
+        if lower.hasPrefix("install ") {
+            // Software for the agent's workspace: "install Node packages vite, three".
+            return installing(label: String(label.dropFirst("install ".count)))
+        }
         if lower == "git push" || lower.hasPrefix("git push ") {
             return (String(localized: "Sending changes to a code repository"), nil)
         }
@@ -109,6 +115,38 @@ public enum ToolLabel {
             return (describe(label), nil)
         }
         return (label, nil)
+    }
+
+    /// The kinds of software exeat names, longest first, so "Rust crates" wins over "Rust".
+    private static let softwareKinds = [
+        "Node packages", "Python packages", "Rust crates", "Go packages", "System packages", "Rust", "Go",
+    ]
+
+    /// An install as one line: "Installing Node packages" and "vite, three", or "Installing
+    /// Rust". From what the card knew, or from the label the agent's history keeps.
+    public static func installing(_ ask: InstallAsk?) -> (title: String, target: String?) {
+        guard let ask else { return (String(localized: "Installing software"), nil) }
+        let what = ask.whatInSentence
+        if ask.packages.isEmpty {
+            if ask.project != nil, !ask.isToolchain {
+                return (String(localized: "Installing the project\u{2019}s \(what)"), nil)
+            }
+            return (String(localized: "Installing \(what)"), nil)
+        }
+        return (String(localized: "Installing \(what)"), ask.packages.joined(separator: ", "))
+    }
+
+    static func installing(label rest: String) -> (title: String, target: String?) {
+        let rest = rest.trimmingCharacters(in: .whitespaces)
+        if rest.lowercased().hasPrefix("the project") {
+            return (String(localized: "Installing \(rest)"), nil)
+        }
+        for kind in softwareKinds where rest == kind || rest.hasPrefix(kind + " ") {
+            let tail = String(rest.dropFirst(kind.count)).trimmingCharacters(in: .whitespaces)
+            let what = kind.hasPrefix("System ") ? kind.prefix(1).lowercased() + kind.dropFirst() : kind
+            return (String(localized: "Installing \(what)"), tail.isEmpty ? nil : tail)
+        }
+        return (String(localized: "Installing software"), rest.isEmpty ? nil : rest)
     }
 
     /// The label the agent's history falls back to when a sandbox request came without one.

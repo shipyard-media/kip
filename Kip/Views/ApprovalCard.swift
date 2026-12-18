@@ -1,8 +1,8 @@
 import KipKit
 import SwiftUI
 
-/// Something the agent wants your OK for, a website it wants to open, or a question it asked
-/// you.
+/// Something the agent wants your OK for, a website it wants to open, software it wants to
+/// install, or a question it asked you.
 struct ApprovalCard: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
@@ -53,6 +53,11 @@ struct ApprovalCard: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if approval.kind == .install, let install = approval.install {
+                Text("It goes in Kip\u{2019}s own workspace, not on your Mac. \(install.alwaysNote)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let pull = approval.pullRequest {
                 PullRequestPreview(proposal: pull)
@@ -94,7 +99,7 @@ struct ApprovalCard: View {
                     .buttonStyle(.borderless)
                     .font(.callout)
                     .disabled(working)
-            } else if approval.kind == .site {
+            } else if approval.kind == .site || approval.kind == .install {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) { siteButtons }
                     VStack(spacing: 8) { siteButtons }
@@ -136,8 +141,9 @@ struct ApprovalCard: View {
     }
 
     /// Allow Once, Always Allow and Don't Allow, side by side when they fit and stacked when
-    /// they don't. Allow Once lasts until the agent finishes what it's doing now; Always Allow
-    /// lasts until you remove the site in Settings.
+    /// they don't. For a website, Allow Once lasts until the agent finishes what it's doing now;
+    /// for software, it covers this one install. Always Allow lasts until you remove the site,
+    /// or the kind of software, in Settings.
     @ViewBuilder private var siteButtons: some View {
         Button { decide(approve: true) } label: {
             Text("Allow Once").frame(maxWidth: .infinity)
@@ -159,6 +165,7 @@ struct ApprovalCard: View {
         case .question: return "Kip has a question"
         case .sandbox: return "Kip would like access"
         case .site: return "Kip would like to open a website"
+        case .install: return "Kip would like to install software"
         }
     }
 
@@ -168,6 +175,7 @@ struct ApprovalCard: View {
         case .question: return "questionmark.bubble"
         case .sandbox: return "lock.open"
         case .site: return "globe"
+        case .install: return "shippingbox"
         }
     }
 

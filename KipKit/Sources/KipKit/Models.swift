@@ -276,6 +276,9 @@ public struct Approval: Identifiable, Hashable, Sendable {
         case tool, question, sandbox
         /// A website nobody has allowed or refused yet. You can allow it once, always, or not.
         case site
+        /// Software the agent wants to install in its workspace. You can allow it once, always
+        /// for that kind of software, or not.
+        case install
     }
 
     public var id: String
@@ -299,8 +302,10 @@ public struct Approval: Identifiable, Hashable, Sendable {
     public var site: String?
     /// When the agent wants to open a pull request on GitHub: what it would open.
     public var pullRequest: PullRequestProposal?
+    /// For an `.install` ask: what kind of software, which packages and why.
+    public var install: InstallAsk?
 
-    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil) {
+    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -314,6 +319,7 @@ public struct Approval: Identifiable, Hashable, Sendable {
         self.timeoutSecs = timeoutSecs
         self.site = site
         self.pullRequest = pullRequest
+        self.install = install
     }
 
     public var isPending: Bool { state == "pending" }
@@ -325,6 +331,100 @@ public struct Approval: Identifiable, Hashable, Sendable {
     public var expires: Date? {
         guard let created, let timeoutSecs else { return nil }
         return created.addingTimeInterval(TimeInterval(timeoutSecs))
+    }
+}
+
+/// Software the agent asked to install in its workspace, as exeat describes it:
+/// `{kind: "npm", what: "Node packages", packages: ["vite"], project?: ".", why: "…"}`.
+public struct InstallAsk: Decodable, Hashable, Sendable {
+    /// `npm`, `pip`, `cargo`, `go`, `apt`, `rust` or `golang`.
+    public var kind: String
+    /// The kind in plain words: "Node packages", "Rust".
+    public var what: String
+    public var packages: [String]
+    /// The project folder whose own packages are installed, when that's what it is.
+    public var project: String?
+    /// Why, in the agent's words.
+    public var why: String?
+
+    public init(kind: String, what: String, packages: [String] = [], project: String? = nil, why: String? = nil) {
+        self.kind = kind
+        self.what = what
+        self.packages = packages
+        self.project = project
+        self.why = why
+    }
+
+    enum CodingKeys: String, CodingKey { case kind, what, packages, project, why }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        what = (try? c.decodeIfPresent(String.self, forKey: .what)) ?? ""
+        packages = (try? c.decodeIfPresent([String].self, forKey: .packages)) ?? []
+        project = try? c.decodeIfPresent(String.self, forKey: .project)
+        why = try? c.decodeIfPresent(String.self, forKey: .why)
+    }
+
+    /// A toolchain (Rust, Go) rather than packages.
+    var isToolchain: Bool { kind == "rust" || kind == "golang" }
+
+    /// "Node packages", or "system packages" mid-sentence.
+    var whatInSentence: String {
+        let what = self.what.isEmpty ? String(localized: "software") : self.what
+        return what.hasPrefix("System ") ? what.prefix(1).lowercased() + what.dropFirst() : what
+    }
+
+    /// The card's question: "Allow Kip to install vite and three?", "Allow Kip to install
+    /// Rust?", "Allow Kip to install this project's Node packages?".
+    public var question: String {
+        if isToolchain {
+            if let version = packages.first, !version.isEmpty {
+                return String(localized: "Allow Kip to install \(whatInSentence) \(version)?")
+            }
+            return String(localized: "Allow Kip to install \(whatInSentence)?")
+        }
+        if packages.isEmpty {
+            return String(localized: "Allow Kip to install this project\u{2019}s \(whatInSentence)?")
+        }
+        let shown = Array(packages.prefix(4))
+        var names = ListFormatter.localizedString(byJoining: shown)
+        if packages.count > shown.count {
+            names = String(localized: "\(shown.joined(separator: ", ")) and \(packages.count - shown.count) more")
+        }
+        return String(localized: "Allow Kip to install \(names)?")
+    }
+
+    /// What Always Allow covers.
+    public var alwaysNote: String {
+        String(localized: "Always Allow lets Kip install \(whatInSentence) without asking again.")
+    }
+
+    /// Why, as a sentence: "To build the tugboat page."
+    public var reason: String? {
+        guard let why = why?.trimmingCharacters(in: .whitespacesAndNewlines), !why.isEmpty else { return nil }
+        var text = why.prefix(1).uppercased() + why.dropFirst()
+        if let last = text.last, !".!?".contains(last) { text += "." }
+        return text
+    }
+}
+
+/// A kind of software you always allow Kip to install: `{kind: "npm", what: "Node packages"}`.
+public struct AllowedSoftware: Decodable, Hashable, Sendable, Identifiable {
+    public var kind: String
+    public var what: String
+    public var id: String { kind }
+
+    public init(kind: String, what: String) {
+        self.kind = kind
+        self.what = what
+    }
+
+    /// A kind name fit to put in a path: lower-case letters, digits and `-`.
+    static func isPlainKind(_ kind: String) -> Bool {
+        !kind.isEmpty && kind.count <= 32 && kind.unicodeScalars.allSatisfy {
+            ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-"
+        }
     }
 }
 
@@ -377,12 +477,27 @@ struct ExeatApproval: Decodable {
     var expires: String?
     var site: String?
     var pull_request: PullRequestProposal?
+    var install: InstallAsk?
 
     var approval: Approval {
         let created = Timestamp.date(created)
         var timeout: Int?
         if let created, let end = Timestamp.date(expires) {
             timeout = max(0, Int(end.timeIntervalSince(created)))
+        }
+        if let install, !install.kind.isEmpty {
+            // The card says what and why in plain words; the exact command is under Details.
+            return Approval(
+                id: id,
+                kind: .install,
+                title: install.question,
+                target: install.reason,
+                detail: detail,
+                created: created,
+                state: state ?? "pending",
+                timeoutSecs: timeout,
+                install: install
+            )
         }
         if let site = Self.plainSite(site) {
             // The card asks the question itself; the connection's own detail (a CONNECT line,
@@ -447,13 +562,14 @@ struct EventApproval: Decodable {
     var expires: String?
     var site: String?
     var pull_request: PullRequestProposal?
+    var install: InstallAsk?
 
     var isExeat: Bool { id.hasPrefix("ap_") }
 
     func approval(conv eventConv: String?, run eventRun: String?) -> Approval {
         var a: Approval
         if isExeat {
-            a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires, site: site, pull_request: pull_request).approval
+            a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires, site: site, pull_request: pull_request, install: install).approval
         } else {
             a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs).approval
         }

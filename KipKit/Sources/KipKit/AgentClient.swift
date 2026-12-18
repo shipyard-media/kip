@@ -115,6 +115,10 @@ public protocol AgentService: Sendable {
     func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary
     /// Stop allowing a website; the agent asks again the next time it wants it.
     func removeAllowedSite(_ site: String) async throws
+    /// The kinds of software you chose Always Allow for, like Node packages.
+    func allowedSoftware() async throws -> [AllowedSoftware]
+    /// Ask again before installing that kind of software.
+    func removeAllowedSoftware(_ kind: String) async throws
 
     // What the agent made (see `AgentPreview`).
 
@@ -197,6 +201,9 @@ public extension AgentService {
     func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary { throw AgentError.needsUpdate }
     func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary { throw AgentError.needsUpdate }
     func removeAllowedSite(_ site: String) async throws { throw AgentError.notAllowed }
+    // A test double or a Mac too old to install software.
+    func allowedSoftware() async throws -> [AllowedSoftware] { throw AgentError.needsUpdate }
+    func removeAllowedSoftware(_ kind: String) async throws { throw AgentError.needsUpdate }
     func models() async throws -> ModelList { ModelList(models: [], defaultAlias: nil) }
     func setDefaultModel(_ alias: String?) async throws { throw AgentError.notAllowed }
     func setModel(_ alias: String?, for conv: String) async throws { throw AgentError.notAllowed }
@@ -494,6 +501,30 @@ public struct AgentClient: AgentService {
     public func removeAllowedSite(_ site: String) async throws {
         guard let safe = ExeatApproval.plainSite(site) else { throw AgentError.badResponse }
         var request = makeRequest("DELETE", "v1/sites/\(safe)")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let response: URLResponse
+        do {
+            (_, response) = try await session.data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        do {
+            try Self.check(response, body: nil)
+        } catch AgentError.server(404, _) {
+            // Already off the list.
+        }
+    }
+
+    // MARK: Allowed software
+
+    public func allowedSoftware() async throws -> [AllowedSoftware] {
+        struct List: Decodable { var allowed: [AllowedSoftware] }
+        return try await (get("v1/installs") as List).allowed
+    }
+
+    public func removeAllowedSoftware(_ kind: String) async throws {
+        guard AllowedSoftware.isPlainKind(kind) else { throw AgentError.badResponse }
+        var request = makeRequest("DELETE", "v1/installs/\(kind)")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let response: URLResponse
         do {

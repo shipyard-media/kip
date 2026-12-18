@@ -26,6 +26,7 @@ struct SettingsView: View {
     @State private var scanning = false
     /// The websites you always allow.
     @State private var sites: [String]?
+    @State private var software: [AllowedSoftware]?
     /// GitHub and other accounts the agent can use, when your Mac knows about them.
     @State private var github: GitHubConnection?
     #if os(macOS)
@@ -53,6 +54,7 @@ struct SettingsView: View {
             .task(id: store.isConnected) {
                 devices = await PairedDevicesSection.load(from: store)
                 sites = await AllowedSitesSection.load(from: store)
+                software = await AllowedSoftwareSection.load(from: store)
                 github = await ConnectionsSection.load(from: store)
                 #if os(macOS)
                 agents = await CodingAgentsSection.load(from: store)
@@ -89,6 +91,7 @@ struct SettingsView: View {
                 Form {
                     ConnectionsSection(github: $github)
                     AllowedSitesSection(sites: $sites)
+                    AllowedSoftwareSection(software: $software)
                 }
                 .formStyle(.grouped)
                 .tabItem { Label("Connections", systemImage: "link") }
@@ -117,6 +120,7 @@ struct SettingsView: View {
                 UsageSection()
                 PairedDevicesSection(devices: $devices)
                 AllowedSitesSection(sites: $sites)
+                AllowedSoftwareSection(software: $software)
                 ConnectionsSection(github: $github)
                 disconnect
             } else {

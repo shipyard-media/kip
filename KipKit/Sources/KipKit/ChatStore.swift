@@ -200,6 +200,17 @@ public final class ChatStore {
         try await service.removeAllowedSite(site)
     }
 
+    /// The kinds of software you always allow Kip to install, for Settings.
+    public func allowedSoftware() async throws -> [AllowedSoftware] {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.allowedSoftware()
+    }
+
+    public func removeAllowedSoftware(_ kind: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.removeAllowedSoftware(kind)
+    }
+
     // MARK: Connections
 
     /// GitHub as your Mac sees it. Throws when your Mac doesn't know about connections yet,
@@ -834,7 +845,7 @@ public final class ChatStore {
     }
 
     /// "Always Allow" on a website ask: the agent can open that site from now on without
-    /// asking, until it's removed in Settings.
+    /// asking, until it's removed in Settings. On an install ask: that kind of software.
     public func alwaysAllow(_ approval: Approval) async {
         await decide(approval, keeping: .allowed) { try await $0.approve(approval.id, always: true) }
     }
@@ -1131,6 +1142,10 @@ public final class ChatStore {
                 // keep it the way the agent's history words it.
                 record = Record(outcome: outcome, title: String(localized: "Opening a website"),
                                 target: approval.site)
+            case .install:
+                // Worded the way the agent's history words it: "Installing Node packages".
+                let plain = ToolLabel.installing(approval.install)
+                record = Record(outcome: outcome, title: plain.title, target: plain.target)
             default:
                 record = Record(outcome: outcome, title: approval.title, target: approval.target)
             }

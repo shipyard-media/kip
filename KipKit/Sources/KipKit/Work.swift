@@ -50,6 +50,7 @@ public struct WorkStep: Identifiable, Hashable, Sendable {
         case .editFile: return String(localized: "Editing \(target)")
         case .search: return String(localized: "Searching for \u{201C}\(target)\u{201D}")
         case .command: return String(localized: "Running \u{201C}\(target)\u{201D}")
+        case .install: return String(localized: "Installing \(target)")
         case .website: return String(localized: "Using \(target)")
         default: return ToolLabel.describe(tool)
         }
@@ -58,7 +59,7 @@ public struct WorkStep: Identifiable, Hashable, Sendable {
 
 /// What kind of step it was, for counting and for its symbol.
 public enum WorkKind: Hashable, Sendable, CaseIterable {
-    case readFile, editFile, search, command, webPage, website, memoryRead, memoryWrite, project, show, skill, ask, other
+    case readFile, editFile, search, command, install, webPage, website, memoryRead, memoryWrite, project, show, skill, ask, other
 
     public init(tool: String) {
         let name = tool.lowercased()
@@ -78,6 +79,7 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
         case "write", "edit", "patch", "apply_patch", "create": self = .editFile
         case "glob", "grep", "search", "find", "ls", "list": self = .search
         case "exec", "shell", "bash", "command", "sh": self = .command
+        case "install": self = .install
         case "run": self = .project
         default: self = .other
         }
@@ -90,6 +92,7 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
         case .editFile: return "pencil"
         case .search: return "magnifyingglass"
         case .command: return "apple.terminal"
+        case .install: return "shippingbox"
         case .webPage, .website: return "globe"
         case .memoryRead, .memoryWrite: return "brain"
         case .project: return "hammer"
@@ -107,6 +110,7 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
         case .editFile: return count == 1 ? String(localized: "edited a file") : String(localized: "edited \(count) files")
         case .search: return String(localized: "searched your files")
         case .command: return count == 1 ? String(localized: "ran a command") : String(localized: "ran \(count) commands")
+        case .install: return String(localized: "installed software")
         case .webPage: return count == 1 ? String(localized: "read a web page") : String(localized: "read \(count) web pages")
         case .website: return count == 1 ? String(localized: "used a website") : String(localized: "used \(count) websites")
         case .memoryRead: return String(localized: "checked its memory")
