@@ -8,6 +8,9 @@ struct Composer: View {
     var onSend: () -> Void
     var onStop: () -> Void
 
+    /// Counts sends, so each one gives a light tap of haptic feedback on iPhone.
+    @State private var sends = 0
+
     private var canSend: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -30,6 +33,9 @@ struct Composer: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .modifier(BarBackground())
+        #if os(iOS)
+        .sensoryFeedback(.impact(weight: .light), trigger: sends)
+        #endif
     }
 
     @ViewBuilder
@@ -61,6 +67,7 @@ struct Composer: View {
 
     private func send() {
         guard canSend else { return }
+        sends += 1
         onSend()
     }
 }
@@ -100,11 +107,20 @@ private struct RoundButtonSize: ViewModifier {
 }
 
 /// The field's rounded shape: Liquid Glass where the OS has it, a hairline outline before that.
+///
+/// On iPhone and iPad the glass is not interactive. Interactive glass reacts to every touch on
+/// the whole field (it swells and shimmers), and with the Send button inside it, a quick tap on
+/// Send could go to the glass instead of the button, so it took two or three tries. Messages'
+/// field doesn't react to touches either. On the Mac it keeps its pointer highlight.
 private struct FieldBackground: ViewModifier {
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26, macOS 26, *) {
+            #if os(macOS)
             content.glassEffect(.regular.interactive(), in: .rect(cornerRadius: 20))
+            #else
+            content.glassEffect(.regular, in: .rect(cornerRadius: 20))
+            #endif
         } else {
             outlined(content)
         }

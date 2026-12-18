@@ -10,6 +10,11 @@ struct ConversationView: View {
 
     @State private var draft = ""
     @FocusState private var composing: Bool
+    /// A new conversation's first message, shown while the conversation is being made.
+    @State private var pending: String?
+    /// Whether you're reading the latest messages. Only then does the conversation follow new
+    /// messages, the keyboard and a growing field; scroll up and it stays where you are.
+    @State private var atBottom = true
 
     var body: some View {
         GeometryReader { geometry in
@@ -40,15 +45,25 @@ struct ConversationView: View {
                 #if os(iOS)
                 .scrollDismissesKeyboard(.interactively)
                 #endif
+                .modifier(TrackBottom(atBottom: $atBottom) {
+                    proxy.scrollTo(Self.bottom, anchor: .bottom)
+                })
                 .onChange(of: scrollKey) {
+                    guard atBottom else { return }
                     withAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo(Self.bottom, anchor: .bottom)
                     }
                 }
+                // The keyboard coming up, or the field growing a line, makes the pane shorter.
+                // Without this the newest messages would end up behind them.
+                .onChange(of: geometry.size.height) {
+                    guard atBottom else { return }
+                    proxy.scrollTo(Self.bottom, anchor: .bottom)
+                }
             }
         }
         .overlay {
-            if conv == nil, draft.isEmpty {
+            if conv == nil, draft.isEmpty, pending == nil {
                 ContentUnavailableView("New Message", systemImage: "square.and.pencil",
                                        description: Text("Ask your agent anything."))
                     .allowsHitTesting(false)
@@ -93,6 +108,9 @@ struct ConversationView: View {
 
     /// Messages with a time between any two that are more than 15 minutes apart, as Messages does.
     private var rows: [Row] {
+        if conv == nil, let pending {
+            return [.message(ChatMessage(id: "pending", role: .user, text: pending, status: .sending), groupedWithNext: false)]
+        }
         guard let conv, let messages = store.messages[conv] else { return [] }
         var rows: [Row] = []
         var lastDate: Date?
@@ -151,7 +169,7 @@ struct ConversationView: View {
 
     /// Changes whenever something new should scroll into view.
     private var scrollKey: [Int] {
-        guard let conv else { return [] }
+        guard let conv else { return [pending == nil ? 0 : 1] }
         let messages = store.messages[conv] ?? []
         return [
             messages.count,
@@ -163,17 +181,75 @@ struct ConversationView: View {
 
     // MARK: Sending
 
+    /// Clears the field and shows the message straight away; the agent hears about it after.
+    /// Sending always brings you back to the newest messages, as in Messages.
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        // While a new conversation is being made, a second Send would make a second one.
+        guard !text.isEmpty, pending == nil else { return }
         draft = ""
+        atBottom = true
         let current = conv
+        if current == nil { pending = text }
         Task {
-            if let sentTo = await store.send(text, in: current), current == nil {
+            let sentTo = await store.send(text, in: current)
+            guard current == nil else { return }
+            pending = nil
+            if let sentTo {
                 navigator.selection = .conversation(sentTo)
-            } else if current == nil {
+            } else if draft.isEmpty {
                 draft = text
             }
+        }
+    }
+}
+
+/// Keeps `atBottom` up to date from where you scroll (macOS 15 and iOS 18 onwards; before that
+/// the conversation always follows new messages, as it used to). Only your own scrolling counts:
+/// the conversation's own animated scrolls, the keyboard and a growing field don't make it think
+/// you've scrolled away, and when the pane gets shorter it stays at the bottom if you were there.
+private struct TrackBottom: ViewModifier {
+    @Binding var atBottom: Bool
+    var scrollToBottom: () -> Void
+
+    @State private var userScrolling = false
+    @State private var distanceFromEnd: CGFloat = 0
+
+    /// How close to the end still counts as reading the latest messages.
+    private static let slack: CGFloat = 60
+
+    private struct Edge: Equatable {
+        var paneHeight: CGFloat
+        var distanceFromEnd: CGFloat
+    }
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, macOS 15, *) {
+            content
+                .onScrollGeometryChange(for: Edge.self, of: { geometry in
+                    Edge(paneHeight: geometry.containerSize.height,
+                         distanceFromEnd: geometry.contentSize.height - geometry.visibleRect.maxY)
+                }) { old, new in
+                    distanceFromEnd = new.distanceFromEnd
+                    if old.paneHeight != new.paneHeight {
+                        if atBottom { scrollToBottom() }
+                    } else if userScrolling {
+                        atBottom = distanceFromEnd <= Self.slack
+                    }
+                }
+                .onScrollPhaseChange { _, phase in
+                    switch phase {
+                    case .tracking, .interacting, .decelerating:
+                        userScrolling = true
+                    case .idle:
+                        if userScrolling { atBottom = distanceFromEnd <= Self.slack }
+                        userScrolling = false
+                    default:
+                        userScrolling = false
+                    }
+                }
+        } else {
+            content
         }
     }
 }
