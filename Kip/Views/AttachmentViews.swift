@@ -223,7 +223,7 @@ struct MessageAttachments: View {
 
     @ViewBuilder
     private func photo(_ attachment: Attachment) -> some View {
-        if let data = store.previews[attachment.id], let image = Image(data: data) {
+        if let data = store.thumbnails[attachment.id], let image = Image(data: data) {
             image
                 .resizable()
                 .scaledToFit()
@@ -249,7 +249,7 @@ struct MessageAttachments: View {
     @ViewBuilder
     private func video(_ attachment: Attachment) -> some View {
         Group {
-            if let data = store.previews[attachment.id], let image = Image(data: data) {
+            if let data = store.thumbnails[attachment.id], let image = Image(data: data) {
                 image
                     .resizable()
                     .scaledToFit()
@@ -265,7 +265,7 @@ struct MessageAttachments: View {
         }
         .overlay { PlayGlyph() }
         .overlay(alignment: .bottomLeading) {
-            if store.previews[attachment.id] == nil {
+            if store.thumbnails[attachment.id] == nil {
                 Text(attachment.sizeText)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.white)

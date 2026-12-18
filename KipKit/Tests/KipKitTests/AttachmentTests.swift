@@ -68,7 +68,7 @@ final class AttachmentTests: XCTestCase {
         XCTAssertEqual(message?.attachments.map(\.id), ["att_Photojpg"])
         XCTAssertEqual(message?.attachments.first?.path, ".kip/uploads/Photo.jpg")
         // The preview made on this device stays with the uploaded photo.
-        XCTAssertEqual(store.previews["att_Photojpg"], Data([9]))
+        XCTAssertEqual(store.thumbnails["att_Photojpg"], Data([9]))
         // A conversation that starts with only a photo is named after it.
         XCTAssertEqual(store.conversations.first?.title, "Photo.jpg")
     }
@@ -182,7 +182,7 @@ final class AttachmentTests: XCTestCase {
         let big = Attachment(id: "att_v", name: "Long.mp4", type: "video/mp4",
                              size: AttachmentLimits.videoPreviewBytes + 1, kind: .video)
         await store.loadPreview(of: big, in: "c")
-        XCTAssertNil(store.previews["att_v"])
+        XCTAssertNil(store.thumbnails["att_v"])
     }
 
     func testNamesStayApart() {

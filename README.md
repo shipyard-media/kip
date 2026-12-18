@@ -9,7 +9,7 @@ What it does today:
 - **Conversations:** the list of your conversations with the agent, and each one's messages, with the agent's reply streaming in as it writes.
 - **What the agent is doing:** a typing indicator, and what it's doing in plain words ("Reading a file", "Running a command").
 - **Approvals:** when the agent wants your OK, asks you a question, or wants access to something, it shows up in the conversation and under Approvals in the sidebar.
-- **Pairing:** Kip on the Mac shows a QR code; an iPhone or iPad pairs by pointing its Camera at it. Each device gets its own token, and the Mac can remove any of them.
+- **Pairing:** Kip on the Mac shows a QR code; an iPhone or iPad pairs by tapping **Scan Code** in Kip and pointing it at the code (the Camera app works too). Each device gets its own token, and the Mac can remove any of them.
 - **Photos, videos and files:** + beside the message field adds photos and videos (Photo Library, or Take Photo on iPhone and iPad) and files; on the Mac and iPad you can also drag them into a conversation, and on the Mac paste them with ⌘V. They show above the text until you send, and in your message after, the way Messages shows them: photos as pictures, videos as their first frame with a play button, files as chips; tap one to open it in Quick Look, which plays videos full screen. Photos are resized to at most 2048 pixels on the long edge and videos made into 720p MP4s, both without their location, before they leave the device (`AttachmentPreparer`, `VideoPreparer`); your Mac copies everything into the agent's project folder so its tools can open it, and shows photos to models that can see. Up to 10 a message, photos up to 20 MB, videos up to 100 MB, other files up to 50 MB. + only shows when your Mac's agent takes attachments.
 - **What the agent sends you:** when the agent makes or fetches something for you, such as a screenshot of a web page, a chart or a document, it appears in the conversation the same way, on every paired device and when you come back later.
 
@@ -22,7 +22,7 @@ Kip joins your Tailscale network by itself, on the Mac and on each iPhone and iP
 
 1. In Kip on the Mac, open Settings and choose **Sign In with Tailscale…** under Reach Your Mac from Anywhere. Sign in on the page that opens.
 2. Do the same in Kip on each iPhone or iPad, with the same Tailscale account.
-3. On the Mac, choose **Pair iPhone or iPad…**. The QR code now carries the Mac's address on your Tailscale network (`http://kip-<mac>.<tailnet>.ts.net`). Scan it with the phone's Camera and tap **Pair**.
+3. On the Mac, choose **Pair iPhone or iPad…**. The QR code now carries the Mac's address on your Tailscale network (`http://kip-<mac>.<tailnet>.ts.net`). Scan it with **Scan Code** in Kip on the phone and tap **Pair**.
 
 How it fits together:
 
@@ -52,11 +52,20 @@ open "kip://pair?url=http%3A%2F%2F127.0.0.1%3A7878&token=<that token>"
 
 Kip on the Mac talks to the agent at `127.0.0.1`, on this Mac only; that's also what lets Kip open the door for phones.
 
-**Pairing an iPhone or iPad.** In Kip on the Mac, open Settings and choose **Pair iPhone or iPad…**. Point the iPhone's Camera at the QR code, tap the link, and tap **Pair** in Kip. The code works once, for ten minutes; the iPhone trades it for its own token, which Kip keeps in the Keychain. The Mac lists every paired device and can remove one without touching the others. `planloopd --pair` prints the same kind of one-time link.
+**Pairing an iPhone or iPad.** In Kip on the Mac, open Settings and choose **Pair iPhone or iPad…**. In Kip on the iPhone, tap **Scan Code** (on the pairing screen or in Settings), point it at the QR code, and tap **Pair**. The Camera app's link still works the same way. Scan Code uses VisionKit's scanner, or AVFoundation on iPads too old for it, and only reads `kip://pair` links; it never pairs by itself. The code works once, for ten minutes; the iPhone trades it for its own token, which Kip keeps in the Keychain. The Mac lists every paired device and can remove one without touching the others. `planloopd --pair` prints the same kind of one-time link.
 
 Opening a link only fills in Settings; Kip never pairs with a new address without your tap.
 
 planloopd can also listen on the Mac's Tailscale or home network address directly (`PLANLOOP_LISTEN=100.64.0.7:7878`), but that is plain HTTP to an IP address, which App Transport Security blocks by default on iOS 17 and macOS 14. Use the https address above.
+
+## Dictation
+
+The microphone in the message field turns what you say into text as you speak. Nothing is recorded or saved, and audio never leaves your own devices.
+
+- **iPhone and iPad** use the system's on-device speech recognition by default (`SFSpeechRecognizer` with `requiresOnDeviceRecognition`).
+- **Use Your Mac for Dictation** (iPhone and iPad Settings) sends the microphone to Kip on the Mac instead, as 16 kHz PCM over a WebSocket on Kip's private network (`ws://<mac>:81/v1/dictation`, see `KipKit/Sources/KipKit/Dictation.swift`). The Mac sends text back about once a second. If the Mac doesn't answer within 3 seconds, or drops out midway, the phone carries on by itself with what was heard so far. This needs the phone to reach the Mac through Kip's own door (paired with the Mac's `ts.net` name), so not through `tailscale serve`'s https address.
+- **Use This Mac for Dictation** (Mac Settings) downloads [WhisperKit](https://github.com/argmaxinc/WhisperKit)'s `openai_whisper-large-v3-v20240930_turbo_632MB` (Whisper large-v3 turbo, 632 MB) once into Application Support, and runs it on the Neural Engine. Kip on the Mac uses it for its own dictation too; with it off, the Mac uses the system's on-device recognition and tells phones it's off.
+- The Mac answers phones on a loopback WebSocket listener, and Kip's private network passes port 81 to it only while it also passes the agent's port. Before it takes any audio, the Mac checks the phone's token against its own agent (`GET /v1/health` with that token), so a removed device can't dictate.
 
 ## Building
 
@@ -86,6 +95,7 @@ swift test --package-path KipKit
 - `Kip/`: the app (one target for the Mac, iPhone and iPad).
   - `App/`: the app and its navigation.
   - `PrivateNetwork/`: Kip's own Tailscale node, and on the Mac, the door it opens for phones.
+  - `Dictation/`: the microphone button, on-device recognition, and on the Mac, WhisperKit and the dictation door for phones.
   - `Views/`: the sidebar, conversation, message bubbles, composer, approvals and settings.
   - `Resources/`: the asset catalog (the accent color, the incoming bubble color and the app icon), Info.plist additions, the Mac entitlements and the privacy manifest.
 - `KipKit/`: a Swift package with the planloopd client, its event stream, and `ChatStore`, the app's state.

@@ -24,14 +24,22 @@ public final class ChatStore {
     public private(set) var activeRuns: [String: String] = [:]
     /// What the agent is doing right now in a conversation ("Using shell.exec").
     public private(set) var activity: [String: String] = [:]
+    /// The steps the agent is working through in each conversation, for its latest request.
+    public private(set) var plans: [String: AgentPlan] = [:]
     /// The last run's error, shown under the conversation until you send again.
     public private(set) var runErrors: [String: String] = [:]
     /// Pending approvals and questions, oldest first.
     public private(set) var approvals: [Approval] = []
+    /// What the agent showed you in each conversation, oldest first.
+    public private(set) var previews: [String: [AgentPreview]] = [:]
+    /// Where a browser on your other devices reaches this Mac (its address on Kip's private
+    /// network), for share links. The app sets it on the Mac; nil elsewhere.
+    @ObservationIgnored public var shareBase: (@MainActor () -> URL?)?
+    @ObservationIgnored private var pictures: [String: Data] = [:]
     /// A failed action to show once (approving after it expired, for instance).
     public var alert: String?
-    /// Small previews of photos in conversations, by attachment id.
-    public private(set) var previews: [String: Data] = [:]
+    /// Small pictures of photos and videos in conversations, by attachment id.
+    public private(set) var thumbnails: [String: Data] = [:]
 
     /// Kip's own way to reach your Mac from anywhere, when the app has one. Set it before
     /// `start()`.
@@ -125,6 +133,7 @@ public final class ChatStore {
         agent = health
         conversations = []
         messages = [:]
+        previews = [:]
         opened = []
         approvals = []
         start()
@@ -156,6 +165,17 @@ public final class ChatStore {
         try await service.removeDevice(id)
     }
 
+    /// The websites you always allow, for Settings.
+    public func allowedSites() async throws -> [String] {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.allowedSites()
+    }
+
+    public func removeAllowedSite(_ site: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.removeAllowedSite(site)
+    }
+
     /// Forgets the token and stops listening.
     public func disconnect() {
         stop()
@@ -166,11 +186,13 @@ public final class ChatStore {
         connection = .notSetUp
         conversations = []
         messages = [:]
+        previews = [:]
+        pictures = [:]
         approvals = []
         activeRuns = [:]
         activity = [:]
         opened = []
-        previews = [:]
+        thumbnails = [:]
         outgoing = [:]
         files = [:]
     }
@@ -225,6 +247,9 @@ public final class ChatStore {
                 !saved.contains { $0.run == m.run && $0.role == m.role && $0.text == m.text }
             }
             if let run = history.activeRun { activeRuns[conv] = run }
+            if let plan = history.plan { plans[conv] = plan }
+            let shown = history.previews
+            previews[conv] = shown + (previews[conv] ?? []).filter { p in !shown.contains { $0.id == p.id } }
         } catch {
             note(error)
         }
@@ -253,7 +278,7 @@ public final class ChatStore {
         guard let target else { return nil }
         for a in attachments {
             outgoing[a.id] = a
-            if let thumbnail = a.thumbnail { previews[a.id] = thumbnail }
+            if let thumbnail = a.thumbnail { thumbnails[a.id] = thumbnail }
         }
         let local = ChatMessage(id: "local-\(UUID().uuidString)", role: .user, text: text, date: Date(),
                                 status: .sending, attachments: attachments.map(\.attachment))
@@ -278,7 +303,7 @@ public final class ChatStore {
                 guard let pending = outgoing[attachment.id] else { throw AttachmentProblem.unreadable(attachment.name) }
                 let uploaded = try await service.upload(pending, to: conv)
                 ids.append(uploaded.id)
-                if let preview = previews[attachment.id] { previews[uploaded.id] = preview }
+                if let preview = thumbnails[attachment.id] { thumbnails[uploaded.id] = preview }
                 outgoing[attachment.id] = nil
                 update(id, in: conv) { message in
                     if let i = message.attachments.firstIndex(where: { $0.id == attachment.id }) {
@@ -318,7 +343,7 @@ public final class ChatStore {
     /// A small preview of a photo, or a video's first frame, fetched from your Mac the first
     /// time. A big video waits until you open it.
     public func loadPreview(of attachment: Attachment, in conv: String) async {
-        guard attachment.isImage || attachment.isVideo, previews[attachment.id] == nil, !attachment.isLocal,
+        guard attachment.isImage || attachment.isVideo, thumbnails[attachment.id] == nil, !attachment.isLocal,
               !loadingPreviews.contains(attachment.id), let service else { return }
         loadingPreviews.insert(attachment.id)
         defer { loadingPreviews.remove(attachment.id) }
@@ -329,9 +354,9 @@ public final class ChatStore {
         }
         guard let data = try? await service.attachmentData(attachment.id, in: conv) else { return }
         #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
-        previews[attachment.id] = AttachmentPreparer.thumbnail(of: data) ?? data
+        thumbnails[attachment.id] = AttachmentPreparer.thumbnail(of: data) ?? data
         #else
-        previews[attachment.id] = data
+        thumbnails[attachment.id] = data
         #endif
     }
 
@@ -339,9 +364,9 @@ public final class ChatStore {
     /// been opened, so its bubble shows a frame from then on.
     public func loadPoster(of attachment: Attachment, in conv: String) async {
         #if canImport(AVFoundation) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
-        guard attachment.isVideo, previews[attachment.id] == nil,
+        guard attachment.isVideo, thumbnails[attachment.id] == nil,
               let url = try? await file(for: attachment, in: conv) else { return }
-        if let poster = await VideoPreparer.poster(of: url) { previews[attachment.id] = poster }
+        if let poster = await VideoPreparer.poster(of: url) { thumbnails[attachment.id] = poster }
         #endif
     }
 
@@ -380,6 +405,13 @@ public final class ChatStore {
         activeRuns[conv] != nil
     }
 
+    /// The steps to show above a conversation right now, if any: while the agent works on a
+    /// request it broke into steps, and afterwards while some are left undone.
+    public func visiblePlan(in conv: String) -> AgentPlan? {
+        guard let plan = plans[conv], plan.isShown(whileWorking: isWorking(in: conv)) else { return nil }
+        return plan
+    }
+
     /// True while the agent is working but hasn't started writing its reply.
     public func isThinking(in conv: String) -> Bool {
         guard let run = activeRuns[conv] else { return false }
@@ -393,25 +425,37 @@ public final class ChatStore {
     }
 
     public func approve(_ approval: Approval) async {
-        await decide(approval) { try await $0.approve(approval.id) }
+        await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
     }
 
+    /// "Always Allow" on a website ask: the agent can open that site from now on without
+    /// asking, until it's removed in Settings.
+    public func alwaysAllow(_ approval: Approval) async {
+        await decide(approval, keeping: .allowed) { try await $0.approve(approval.id, always: true) }
+    }
+
+    /// Don't Allow, or Decline to Answer for a question.
     public func deny(_ approval: Approval) async {
-        await decide(approval) { try await $0.deny(approval.id) }
+        let outcome: Record.Outcome = approval.kind == .question ? .declined : .denied
+        await decide(approval, keeping: outcome) { try await $0.deny(approval.id) }
     }
 
     public func answer(_ approval: Approval, with text: String) async {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        await decide(approval) { try await $0.answer(approval.id, with: text) }
+        await decide(approval, keeping: nil, answer: text) { try await $0.answer(approval.id, with: text) }
     }
 
-    private func decide(_ approval: Approval, _ call: (any AgentService) async throws -> Void) async {
+    /// Takes the card down, sends your decision, and keeps it in the conversation right away
+    /// (the agent's history has it too, and replaces this copy the next time it loads).
+    private func decide(_ approval: Approval, keeping outcome: Record.Outcome?, answer: String? = nil,
+                        _ call: (any AgentService) async throws -> Void) async {
         guard let service else { return }
         let before = approvals
         approvals.removeAll { $0.id == approval.id }
         do {
             try await call(service)
+            keep(approval, outcome: outcome, answer: answer)
         } catch {
             approvals = before
             alert = message(for: error)
@@ -419,6 +463,62 @@ public final class ChatStore {
                 approvals.removeAll { $0.id == approval.id }
             }
         }
+    }
+
+    // MARK: What the agent made
+
+    /// The cards for one run, in the order the agent showed them.
+    public func previews(in conv: String, run: String?) -> [AgentPreview] {
+        (previews[conv] ?? []).filter { $0.run == run }
+    }
+
+    /// Cards whose run has no reply in the conversation (yet), so they still get a place.
+    public func previewsWithoutReply(in conv: String) -> [AgentPreview] {
+        let runs = Set((messages[conv] ?? []).filter { $0.role == .assistant }.compactMap(\.run))
+        return (previews[conv] ?? []).filter { $0.run == nil || !runs.contains($0.run!) }
+    }
+
+    public func projectFile(_ path: String, range: String? = nil) async throws -> ProjectFile {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.projectFile(path, range: range)
+    }
+
+    /// The picture your Mac took of a page, kept once loaded.
+    public func picture(for preview: AgentPreview) async -> Data? {
+        guard preview.hasPicture, let service else { return nil }
+        if let data = pictures[preview.id] { return data }
+        guard let data = try? await service.previewPicture(preview.id) else { return nil }
+        pictures[preview.id] = data
+        return data
+    }
+
+    /// Whether this device can make share links: the Mac that runs the agent, once it has an
+    /// address other devices can reach.
+    public var canShareLinks: Bool { shareBase?() != nil }
+
+    /// A 24-hour link to the page's folder for a browser on your other devices.
+    public func shareLink(for preview: AgentPreview) async throws -> (link: SharedLink, url: URL) {
+        guard let service else { throw AgentError.notConnected }
+        guard let base = shareBase?() else { throw AgentError.privateNetworkOff }
+        let link = try await service.share(preview.path)
+        guard let url = link.url(on: base) else { throw AgentError.badResponse }
+        return (link, url)
+    }
+
+    public func stopSharing(_ link: SharedLink) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.stopSharing(link.id)
+    }
+
+    /// For Kip on the Mac's page checker: the next page to open, or nil when none came.
+    public func nextPageCheck() async throws -> PageCheckRequest? {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.nextPageCheck()
+    }
+
+    public func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.reportPageCheck(id, result: result, picture: picture)
     }
 
     // MARK: Events
@@ -459,9 +559,14 @@ public final class ChatStore {
             guard let conv else { return }
             activity[conv] = state == "finished" ? nil : tool
         case .approval(let approval):
+            let known = approvals.first { $0.id == approval.id }
             approvals.removeAll { $0.id == approval.id }
             if approval.isPending {
                 approvals.append(approval)
+            } else if let conv = approval.conv ?? known?.conv, opened.contains(conv) {
+                // Answered here or on another device, or ran out of time: the agent's history
+                // now says so, and the conversation shows it where the card was.
+                Task { await load(conv) }
             }
         case .file(let conv, let run, let tc, let text, let attachments):
             receiveFile(conv: conv, run: run, tc: tc, text: text, attachments: attachments)
@@ -470,8 +575,18 @@ public final class ChatStore {
             messages[conv, default: []].append(
                 ChatMessage(id: "note-\(UUID().uuidString)", role: .assistant, text: text, run: run, date: Date())
             )
+        case .preview(let conv, let preview):
+            var list = previews[conv] ?? []
+            if let i = list.firstIndex(where: { $0.id == preview.id }) {
+                list[i] = preview
+            } else {
+                list.append(preview)
+            }
+            previews[conv] = list
         case .lagged:
             Task { await refresh() }
+        case .plan(let conv, _, let plan):
+            plans[conv] = plan
         }
     }
 
@@ -514,6 +629,42 @@ public final class ChatStore {
         guard var list = messages[conv] else { return }
         for i in list.indices where list[i].run == run && list[i].status == .streaming {
             list[i].status = .sent
+        }
+        messages[conv] = list
+    }
+
+    /// What you decided, as the conversation keeps it: the question and your answer as
+    /// messages, or one line ("Allowed", "Declined to answer"). Skips what's already there.
+    private func keep(_ approval: Approval, outcome: Record.Outcome?, answer: String?) {
+        guard let conv = approval.conv else { return }
+        var rows: [ChatMessage] = []
+        let now = Date()
+        if approval.kind == .question {
+            rows.append(ChatMessage(id: "asked-\(approval.id)", role: .assistant, text: approval.title, run: approval.run,
+                                    date: approval.created ?? now, kind: .question, about: approval.id))
+        }
+        if let answer {
+            rows.append(ChatMessage(id: "answer-\(approval.id)", role: .user, text: answer, run: approval.run,
+                                    date: now, kind: .answer, about: approval.id))
+        } else if let outcome {
+            let record: Record
+            switch approval.kind {
+            case .question:
+                record = Record(outcome: outcome)
+            case .site:
+                // The card's own question ("Allow Kip to open …?") reads oddly after the fact;
+                // keep it the way the agent's history words it.
+                record = Record(outcome: outcome, title: String(localized: "Opening a website"),
+                                target: approval.site)
+            default:
+                record = Record(outcome: outcome, title: approval.title, target: approval.target)
+            }
+            rows.append(ChatMessage(id: "record-\(approval.id)", role: .user, text: "", run: approval.run,
+                                    date: now, kind: .record(record), about: approval.id))
+        }
+        var list = messages[conv] ?? []
+        for row in rows where !list.contains(where: { $0.about == row.about && $0.role == row.role }) {
+            list.append(row)
         }
         messages[conv] = list
     }

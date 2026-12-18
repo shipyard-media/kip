@@ -43,6 +43,11 @@ final class PrivateNetworkController {
     @ObservationIgnored private var shownPage: URL?
 
     @ObservationIgnored let node = PrivateNetworkNode()
+    /// On the Mac: the loopback port Kip answers dictation on, so phones can use this Mac's
+    /// dictation through its own door (`DictationWire.networkPort`). nil keeps that door shut.
+    @ObservationIgnored var dictationTarget: UInt16? {
+        didSet { if dictationTarget != oldValue { updateDoor() } }
+    }
     @ObservationIgnored private let hostName: String
     @ObservationIgnored private weak var store: ChatStore?
     @ObservationIgnored private var watcher: Task<Void, Never>?
@@ -56,6 +61,10 @@ final class PrivateNetworkController {
     /// Gives the store its way to the network, and joins again if this device signed in before.
     func attach(to store: ChatStore) {
         self.store = store
+        #if os(macOS)
+        // Share links put this Mac's address on the private network in front.
+        store.shareBase = { [weak self] in self?.addressForOtherDevices }
+        #endif
         guard PrivateNetworkNode.isAvailable, ProcessInfo.processInfo.environment["KIP_DEMO"] != "1" else { return }
         store.network = node
         if PrivateNetworkNode.hasSignedIn {
@@ -228,6 +237,7 @@ final class PrivateNetworkController {
               let port = url.port.flatMap(UInt16.init(exactly:))
         else {
             isLettingDevicesIn = false
+            node.closeDoor(networkPort: DictationWire.networkPort)
             return
         }
         do {
@@ -237,6 +247,13 @@ final class PrivateNetworkController {
         } catch {
             isLettingDevicesIn = false
             doorProblem = Self.describe(error)
+        }
+        // Dictation's door opens only beside the agent's: the Mac checks each phone's token
+        // with the agent before it listens.
+        if isLettingDevicesIn, let dictationTarget {
+            try? node.forward(networkPort: DictationWire.networkPort, to: dictationTarget)
+        } else {
+            node.closeDoor(networkPort: DictationWire.networkPort)
         }
         #endif
     }

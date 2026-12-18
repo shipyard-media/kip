@@ -109,7 +109,7 @@ struct PairedDevicesSection: View {
     }
 }
 
-/// The QR code an iPhone or iPad scans with its Camera to pair. It closes by itself once a new
+/// The QR code an iPhone or iPad scans to pair, with Scan Code in Kip (or the Camera app). It closes by itself once a new
 /// device shows up.
 private struct PairingCodeSheet: View {
     @Environment(ChatStore.self) private var store
@@ -131,8 +131,8 @@ private struct PairingCodeSheet: View {
                     .frame(width: 220, height: 220)
                     .padding(12)
                     .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .accessibilityHint("Scan it with the Camera on your iPhone or iPad.")
-                Text("Open the Camera on your iPhone or iPad, point it at this code, and tap the link that appears. Then tap Pair in Kip.")
+                    .accessibilityHint("Scan it with Kip on your iPhone or iPad.")
+                Text("In Kip on your iPhone or iPad, tap Scan Code and point it at this code. Then tap Pair.")
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 if let expires = offer.expires {

@@ -1,0 +1,138 @@
+import KipKit
+import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+/// Something the agent made, on the agent's side of the conversation: a picture of it when
+/// your Mac took one, what it is, and a tap to open it, like a link in Messages.
+struct PreviewCard: View {
+    @Environment(ChatStore.self) private var store
+    @Environment(PreviewOpener.self) private var opener
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
+    let preview: AgentPreview
+
+    @State private var picture: Image?
+
+    var body: some View {
+        HStack {
+            Button {
+                open()
+            } label: {
+                VStack(alignment: .leading, spacing: 0) {
+                    thumbnail
+                    details
+                }
+                .frame(width: 280, alignment: .leading)
+                .background(Color("IncomingBubble"))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .contextMenu { menu }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("\(preview.kindName): \(preview.title)"))
+            .accessibilityValue(Text(preview.checkSummary ?? ""))
+            .accessibilityHint(Text("Opens it in Kip."))
+            .accessibilityAddTraits(.isButton)
+            #if os(macOS)
+            .help("Open \(preview.title)")
+            #endif
+            Spacer(minLength: 48)
+        }
+        .task(id: preview.id + (preview.hasPicture ? "+" : "")) {
+            guard let data = await store.picture(for: preview) else { return }
+            picture = Self.image(data)
+        }
+    }
+
+    private var thumbnail: some View {
+        ZStack {
+            Rectangle().fill(.quaternary)
+            if let picture {
+                picture
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                Image(systemName: preview.symbol)
+                    .font(.system(size: 34, weight: .light))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 280, height: preview.kind == .page || preview.kind == .image || picture != nil ? 158 : 96)
+        .clipped()
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(preview.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Text(subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            if let summary = preview.checkSummary {
+                Label(summary, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+                    .padding(.top, 2)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+    }
+
+    /// "Web Page · demo"
+    private var subtitle: String {
+        if let folder = preview.folder {
+            return "\(preview.kindName) · \(folder)"
+        }
+        return preview.kindName
+    }
+
+    @ViewBuilder
+    private var menu: some View {
+        Button("Open", systemImage: "arrow.up.forward.app") { open() }
+        #if os(macOS)
+        if preview.kind == .page, store.canShareLinks {
+            Button("Share Link…", systemImage: "link") { opener.share(preview) }
+        }
+        #endif
+    }
+
+    private func open() {
+        #if os(macOS)
+        openWindow(value: preview)
+        #else
+        opener.presented = preview
+        #endif
+    }
+
+    static func image(_ data: Data) -> Image? {
+        #if os(macOS)
+        return NSImage(data: data).map(Image.init(nsImage:))
+        #else
+        return UIImage(data: data).map(Image.init(uiImage:))
+        #endif
+    }
+}
+
+/// What's open from the conversation: the viewer on iPhone and iPad (the Mac gives each its
+/// own window), and the page whose share link is showing.
+@Observable
+@MainActor
+final class PreviewOpener {
+    var presented: AgentPreview?
+    var sharing: AgentPreview?
+
+    func share(_ preview: AgentPreview) {
+        sharing = preview
+    }
+}

@@ -7,6 +7,12 @@ struct KipApp: App {
     @State private var navigator = Navigator.initial()
     /// Kip's own private network (Tailscale), so phones reach the Mac from anywhere.
     @State private var network = PrivateNetworkController()
+    /// The microphone in the message field.
+    @State private var dictation = DictationController()
+    #if os(macOS)
+    /// Opens pages the agent made, out of sight, so it knows they work before showing them.
+    @State private var pageChecker = PageChecker()
+    #endif
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -15,16 +21,22 @@ struct KipApp: App {
                 .environment(store)
                 .environment(navigator)
                 .environment(network)
+                .environment(dictation)
                 .task {
                     #if os(macOS)
                     WindowSnapshot.runIfAsked()
                     #endif
                     // Before start(), so the first requests can go over it.
                     network.attach(to: store)
+                    dictation.attach(to: store, network: network)
                     store.start()
+                    #if os(macOS)
+                    pageChecker.start(with: store)
+                    #endif
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { network.wake() }
+                    if phase == .background { Task { await dictation.stop() } }
                 }
         }
         #if os(macOS)
@@ -39,11 +51,21 @@ struct KipApp: App {
         #endif
 
         #if os(macOS)
+        // What the agent made, each in its own window.
+        WindowGroup("Preview", for: AgentPreview.self) { $preview in
+            if let preview {
+                PreviewViewer(preview: preview)
+                    .environment(store)
+            }
+        }
+        .defaultSize(width: 1100, height: 760)
+
         Settings {
             SettingsView()
                 .environment(store)
                 .environment(navigator)
                 .environment(network)
+                .environment(dictation)
         }
         #endif
     }
