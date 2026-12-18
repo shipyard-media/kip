@@ -7,10 +7,10 @@ struct ConversationRow: View {
     let conversation: ConversationSummary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline) {
                 Text(conversation.title ?? String(localized: "New Message"))
-                    .font(.headline)
+                    .font(.body.weight(.medium))
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if let date = conversation.updated {
@@ -24,7 +24,9 @@ struct ConversationRow: View {
                 .font(.subheadline)
                 .lineLimit(2)
         }
-        .padding(.vertical, 4)
+        // Room to breathe between rows, as in Mail and Messages.
+        .padding(.vertical, 7)
+        .padding(.horizontal, 2)
     }
 
     @ViewBuilder
@@ -33,9 +35,9 @@ struct ConversationRow: View {
         if waiting > 0 {
             Label(waiting == 1 ? String(localized: "Waiting for your OK") : String(localized: "\(waiting) requests waiting for your OK"),
                   systemImage: "hand.raised.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(Color("Sunset"))
         } else if store.isWorking(in: conversation.id) {
-            Text("Working…")
+            Text(store.currentStep(in: conversation.id).map { "\($0.present)\u{2026}" } ?? String(localized: "Kip is on it\u{2026}"))
                 .foregroundStyle(.tint)
         } else if let last = store.messages[conversation.id]?.last {
             Text(verbatim: PlainText.preview(last.text))

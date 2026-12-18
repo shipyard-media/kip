@@ -1,0 +1,81 @@
+import XCTest
+@testable import KipKit
+
+final class MarkdownTests: XCTestCase {
+    func testPlainTextIsOneParagraphWithItsLineBreaks() {
+        XCTAssertEqual(Markdown.blocks("Hi there.\nSecond line."), [.paragraph("Hi there.\nSecond line.")])
+        XCTAssertTrue(Markdown.isPlain("Just **words** and `code`."))
+        XCTAssertEqual(Markdown.blocks(""), [])
+    }
+
+    func testHeadingsAndRules() {
+        XCTAssertEqual(Markdown.blocks("## Plan ##\nText\n\n---\n#NoSpace"), [
+            .heading(level: 2, text: "Plan"),
+            .paragraph("Text"),
+            .rule,
+            .paragraph("#NoSpace"),
+        ])
+    }
+
+    func testListsKeepTheirNumbersDepthAndTicks() {
+        let text = """
+        Steps:
+        1. Read the file
+        2. Fix it
+           - the test too
+        - [x] Done
+        - [ ] Not yet
+        """
+        XCTAssertEqual(Markdown.blocks(text), [
+            .paragraph("Steps:"),
+            .list([
+                MarkdownListItem(text: "Read the file", depth: 0, number: 1),
+                MarkdownListItem(text: "Fix it", depth: 0, number: 2),
+                MarkdownListItem(text: "the test too", depth: 1),
+                MarkdownListItem(text: "Done", depth: 0, checked: true),
+                MarkdownListItem(text: "Not yet", depth: 0, checked: false),
+            ]),
+        ])
+    }
+
+    func testABlankLineBetweenItemsKeepsOneList() {
+        XCTAssertEqual(Markdown.blocks("- a\n\n- b\n\nAfter"), [
+            .list([MarkdownListItem(text: "a"), MarkdownListItem(text: "b")]),
+            .paragraph("After"),
+        ])
+    }
+
+    func testCodeBlocksKeepTheirTextAndLanguage() {
+        XCTAssertEqual(Markdown.blocks("Run:\n```sh\nnpm test\n  # indented\n```\nDone."), [
+            .paragraph("Run:"),
+            .code(language: "sh", text: "npm test\n  # indented"),
+            .paragraph("Done."),
+        ])
+    }
+
+    func testAnUnfinishedCodeBlockStillShowsWhileTheReplyStreams() {
+        XCTAssertEqual(Markdown.blocks("```\nlet a = 1"), [.code(language: nil, text: "let a = 1")])
+    }
+
+    func testTables() {
+        let text = """
+        | Name | Price |
+        | :--- | ---: |
+        | Tea | $3 |
+        | Coffee \\| large |
+        """
+        XCTAssertEqual(Markdown.blocks(text), [
+            .table(header: ["Name", "Price"],
+                   rows: [["Tea", "$3"], ["Coffee | large", ""]],
+                   alignments: [.leading, .trailing]),
+        ])
+    }
+
+    func testAPipeWithoutADelimiterRowIsJustText() {
+        XCTAssertEqual(Markdown.blocks("a | b\nc"), [.paragraph("a | b\nc")])
+    }
+
+    func testQuotes() {
+        XCTAssertEqual(Markdown.blocks("> one\n> two\nthree"), [.quote("one\ntwo"), .paragraph("three")])
+    }
+}

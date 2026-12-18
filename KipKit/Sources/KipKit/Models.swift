@@ -164,6 +164,8 @@ public struct ConversationHistory: Decodable, Sendable {
     public var activeRun: String?
     /// What the agent showed you, oldest first. Empty from an agent too old to show anything.
     public var previews: [AgentPreview]
+    /// What the agent did for each reply, oldest first. Empty from an agent that doesn't say.
+    public var work: [WorkStep] = []
 
     /// A row of the history. Notes the agent sent mid-run, questions you answered and
     /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
@@ -216,7 +218,7 @@ public struct ConversationHistory: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, messages, previews
+        case id, messages, previews, work
         case activeRun = "active_run"
         case plan
     }
@@ -230,6 +232,8 @@ public struct ConversationHistory: Decodable, Sendable {
         plan = try? c.decodeIfPresent(AgentPlan.self, forKey: .plan)
         // One card the app can't read shouldn't hide the conversation.
         previews = (try? c.decodeIfPresent([Lenient<AgentPreview>].self, forKey: .previews))?.compactMap(\.value) ?? []
+        let lines = (try? c.decodeIfPresent([Lenient<WorkStep.Line>].self, forKey: .work))?.compactMap(\.value) ?? []
+        work = lines.enumerated().map { $0.element.step(at: $0.offset) }
     }
 }
 

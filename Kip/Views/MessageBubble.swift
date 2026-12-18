@@ -6,7 +6,9 @@ import AppKit
 import UIKit
 #endif
 
-/// One message. Yours sit on the right in the accent color; the agent's on the left in gray.
+/// One message. Yours sit on the right in a bubble in the accent color, as in Messages. Kip's
+/// replies read as open text on the left, laid out with their headings, lists and code, the
+/// way a note reads rather than a chat log.
 struct MessageBubble: View {
     let message: ChatMessage
     /// The conversation it's in, for fetching its photos and files.
@@ -34,7 +36,11 @@ struct MessageBubble: View {
                                        isSending: message.status == .sending)
                 }
                 if !message.text.isEmpty {
-                    bubble
+                    if isMine {
+                        bubble
+                    } else {
+                        reply
+                    }
                 }
                 if case .failed(let why) = message.status {
                     Text("Not Delivered")
@@ -44,9 +50,28 @@ struct MessageBubble: View {
                 }
             }
             // Long replies wrap at a readable width on the Mac and iPad.
-            .frame(maxWidth: 560, alignment: isMine ? .trailing : .leading)
-            if !isMine { Spacer(minLength: 48) }
+            .frame(maxWidth: isMine ? 560 : 680, alignment: isMine ? .trailing : .leading)
+            if !isMine { Spacer(minLength: 0) }
         }
+    }
+
+    /// Kip's side: no bubble, full Markdown.
+    private var reply: some View {
+        RichText(text: message.text)
+            .font(.body)
+            .tint(Color.accentColor)
+            #if os(macOS)
+            .textSelection(.enabled)
+            #endif
+            .padding(.horizontal, 4)
+            .opacity(message.status == .streaming ? 0.96 : 1)
+            .contextMenu {
+                Button("Copy", systemImage: "doc.on.doc") {
+                    Clipboard.copy(message.text)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text("Kip"))
     }
 
     private var bubble: some View {
@@ -68,7 +93,7 @@ struct MessageBubble: View {
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(isMine ? Text("You: \(message.text)") : Text("Agent: \(message.text)"))
+            .accessibilityLabel(Text("You: \(message.text)"))
     }
 
     /// Bold, italics, code and links; line breaks kept as written.

@@ -20,8 +20,11 @@ final class Navigator {
     /// A pairing link from Scan Code, or opened from outside the app (the Camera app, a
     /// pasted link), waiting in Settings for you to tap Pair.
     var pairing: PairingLink?
+    /// Words to start a new message with, from a suggestion on the welcome screen.
+    var seed: String?
 
-    func newMessage() {
+    func newMessage(startingWith seed: String? = nil) {
+        self.seed = seed
         selection = .newMessage
         compactColumn = .detail
     }

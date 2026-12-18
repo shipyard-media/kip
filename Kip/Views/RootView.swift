@@ -51,7 +51,9 @@ struct RootView: View {
             case .newMessage:
                 ConversationView(conv: nil)
             case nil:
-                ContentUnavailableView("No Conversation Selected", systemImage: "bubble.left.and.bubble.right")
+                WelcomeView { suggestion in
+                    navigator.newMessage(startingWith: suggestion)
+                }
             }
         }
     }
