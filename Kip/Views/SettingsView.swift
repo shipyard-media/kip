@@ -28,10 +28,9 @@ struct SettingsView: View {
     @State private var sites: [String]?
     /// GitHub and other accounts the agent can use, when your Mac knows about them.
     @State private var github: GitHubConnection?
-    #if os(macOS)
-    /// On the Mac itself, the coding agents it can use.
+    /// The coding agents your Mac can use. Any device may look and choose the default; only
+    /// the Mac adds them and signs in.
     @State private var agents: CodingAgentList?
-    #endif
 
     var body: some View {
         content
@@ -54,9 +53,14 @@ struct SettingsView: View {
                 devices = await PairedDevicesSection.load(from: store)
                 sites = await AllowedSitesSection.load(from: store)
                 github = await ConnectionsSection.load(from: store)
-                #if os(macOS)
-                agents = await CodingAgentsSection.load(from: store)
-                #endif
+                if store.isConnected {
+                    agents = try? await store.codingAgents()
+                } else {
+                    agents = nil
+                }
+                // What your Mac can do now (a daily limit, models), in case it was updated
+                // while this device stayed open.
+                await store.refreshHealth()
             }
             .onAppear(perform: takePairing)
             .onChange(of: navigator.pairing) { takePairing() }
@@ -78,8 +82,11 @@ struct SettingsView: View {
                 }
                 .formStyle(.grouped)
                 .tabItem { Label("General", systemImage: "gearshape") }
-                Form { CodingAgentsSection(list: $agents) }
-                    .formStyle(.grouped)
+                Form {
+                    DefaultAgentSection(list: $agents)
+                    CodingAgentsSection(list: $agents)
+                }
+                .formStyle(.grouped)
                     .tabItem { Label("Coding Agents", systemImage: "hammer") }
                 if store.canManageUsage {
                     Form { UsageSection() }
@@ -110,20 +117,63 @@ struct SettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         #else
+        // The same five pages as the Mac's tabs, as rows that open a page each, the way
+        // Settings on iPhone is laid out. This device changes them on your Mac; what only the
+        // Mac can do is shown and labeled, not left out.
         Form {
             if store.isSetUp, store.address != nil {
                 yourMac
-                DefaultModelSection()
-                UsageSection()
-                PairedDevicesSection(devices: $devices)
-                AllowedSitesSection(sites: $sites)
-                ConnectionsSection(github: $github)
+                Section {
+                    SettingsLink(title: "General", symbol: "gearshape.fill", color: .gray) {
+                        Form {
+                            DefaultModelSection()
+                            PrivateNetworkSection()
+                            DictationSection()
+                        }
+                        .navigationTitle("General")
+                    }
+                    SettingsLink(title: "Coding Agents", symbol: "hammer.fill", color: .orange) {
+                        Form {
+                            DefaultAgentSection(list: $agents)
+                            CodingAgentsStatusSection(list: agents)
+                        }
+                        .navigationTitle("Coding Agents")
+                        .refreshable { agents = try? await store.codingAgents() }
+                    }
+                    SettingsLink(title: "Usage", symbol: "gauge.with.dots.needle.33percent", color: .blue) {
+                        Form {
+                            if store.canManageUsage {
+                                UsageSection()
+                            } else {
+                                Section {
+                                    Text("Update Kip on your Mac to see today\u{2019}s use and set a daily limit.")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .navigationTitle("Usage")
+                    }
+                    SettingsLink(title: "Connections", symbol: "link", color: .green) {
+                        Form {
+                            ConnectionsSection(github: $github)
+                            AllowedSitesSection(sites: $sites)
+                        }
+                        .navigationTitle("Connections")
+                    }
+                    SettingsLink(title: "Devices", symbol: "iphone", color: .indigo) {
+                        Form {
+                            ThisDeviceSection()
+                            PairedDevicesSection(devices: $devices)
+                        }
+                        .navigationTitle("Devices")
+                    }
+                }
                 disconnect
             } else {
                 pairing
+                PrivateNetworkSection()
+                DictationSection()
             }
-            PrivateNetworkSection()
-            DictationSection()
             AboutSection()
         }
         .formStyle(.grouped)

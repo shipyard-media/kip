@@ -161,6 +161,9 @@ public protocol AgentService: Sendable {
     func updateCodingAgent(_ id: String) async throws
     /// Removes it from your Mac. Its sign-in stays.
     func removeCodingAgent(_ id: String) async throws
+    /// Which added agent does coding work when you don't name one. Any paired device may
+    /// choose; nil goes back to your Mac's own setting.
+    func setDefaultAgent(_ id: String?) async throws
     /// How an agent is signed in, and the ways it can be. Kip on the Mac only.
     func signInStatus(_ id: String) async throws -> SignInStatus
     /// Saves a key or token on your Mac. Kip on the Mac only; it goes to this Mac itself and
@@ -221,6 +224,7 @@ public extension AgentService {
     func addUncheckedCodingAgent(recipe: String) async throws { throw AgentError.notAllowed }
     func updateCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
     func removeCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
+    func setDefaultAgent(_ id: String?) async throws { throw AgentError.needsUpdate }
     func signInStatus(_ id: String) async throws -> SignInStatus { throw AgentError.notAllowed }
     func signIn(_ id: String, method: String, value: String) async throws -> SignInChange { throw AgentError.notAllowed }
     func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus { throw AgentError.notAllowed }
@@ -639,6 +643,19 @@ public struct AgentClient: AgentService {
     public func removeCodingAgent(_ id: String) async throws {
         let safe = try Self.segment(id)
         try await sendIgnoringReply("DELETE", "v1/coding-agents/\(safe)")
+    }
+
+    public func setDefaultAgent(_ id: String?) async throws {
+        struct Body: Encodable {
+            var agent: String?
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encode(agent, forKey: .agent)
+            }
+            enum CodingKeys: String, CodingKey { case agent }
+        }
+        struct Anything: Decodable {}
+        let _: Anything = try await send("PUT", "v1/default-agent", body: Body(agent: id))
     }
 
     // MARK: Signing coding agents in (Kip on the Mac only)
