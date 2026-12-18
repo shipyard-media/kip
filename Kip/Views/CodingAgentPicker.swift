@@ -118,7 +118,15 @@ struct CodingAgentPicker: View {
         HStack(alignment: .firstTextBaseline) {
             Toggle(isOn: on) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(agent.name)
+                    // The same tag Settings shows on the agent that runs when you name none.
+                    HStack(spacing: 6) {
+                        Text(agent.name)
+                        if agent.isDefault {
+                            Text("Default")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     if !agent.summary.isEmpty {
                         Text(agent.summary)
                             .font(.caption)
@@ -129,7 +137,7 @@ struct CodingAgentPicker: View {
             .toggleStyle(.checkbox)
             .disabled(started || agent.added)
             // Read as one checkbox named for the agent, with its description after.
-            .accessibilityLabel(Text(agent.name))
+            .accessibilityLabel(agent.isDefault ? Text("\(agent.name), Default") : Text(agent.name))
             .accessibilityHint(Text(agent.summary))
             .accessibilityAddTraits(.isToggle)
             .accessibilityIdentifier("coding-agent-\(agent.id)")
