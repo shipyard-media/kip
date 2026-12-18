@@ -572,7 +572,7 @@ public final class ChatStore {
                 activity[run.conv] = nil
                 finish(run: run.id, in: run.conv)
                 if run.state == "error" {
-                    runErrors[run.conv] = run.error ?? String(localized: "Something went wrong.")
+                    runErrors[run.conv] = AgentWords.error(run.error ?? "")
                 }
                 bump(run.conv, title: nil)
             }
