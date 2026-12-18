@@ -5,17 +5,26 @@ import SwiftUI
 struct KipApp: App {
     @State private var store = ChatStore.live()
     @State private var navigator = Navigator.initial()
+    /// Kip's own private network (Tailscale), so phones reach the Mac from anywhere.
+    @State private var network = PrivateNetworkController()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(store)
                 .environment(navigator)
+                .environment(network)
                 .task {
                     #if os(macOS)
                     WindowSnapshot.runIfAsked()
                     #endif
+                    // Before start(), so the first requests can go over it.
+                    network.attach(to: store)
                     store.start()
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { network.wake() }
                 }
         }
         #if os(macOS)
@@ -34,6 +43,7 @@ struct KipApp: App {
             SettingsView()
                 .environment(store)
                 .environment(navigator)
+                .environment(network)
         }
         #endif
     }

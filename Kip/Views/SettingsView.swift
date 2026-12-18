@@ -91,6 +91,8 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            PrivateNetworkSection()
         }
         .formStyle(.grouped)
         .navigationTitle("Settings")

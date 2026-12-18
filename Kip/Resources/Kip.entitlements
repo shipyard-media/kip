@@ -6,5 +6,9 @@
 	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
+	<!-- Kip's private network (Tailscale, inside Kip) listens on its own loopback port and
+	     lets your iPhone and iPad reach this Mac's agent through it. -->
+	<key>com.apple.security.network.server</key>
+	<true/>
 </dict>
 </plist>

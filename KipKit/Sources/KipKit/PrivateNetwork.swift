@@ -1,0 +1,124 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// Kip's own way through to your Mac from anywhere: a private network (Tailscale) that Kip
+/// joins by itself on each device, so no other app is needed. A request to an address on that
+/// network goes through the session this hands out; everything else goes straight.
+public protocol PrivateNetwork: Sendable {
+    /// A session whose requests travel over the private network. Throws
+    /// `AgentError.privateNetworkOff` when this device isn't signed in to it yet.
+    func session() async throws -> URLSession
+}
+
+/// Addresses on the private network: Tailscale's `100.64.0.0/10` and `fd7a:115c:a1e0::/48`,
+/// and names under `ts.net`.
+public enum PrivateNetworkAddress {
+    public static func contains(_ url: URL) -> Bool {
+        guard let host = url.host()?.lowercased() else { return false }
+        return contains(host: host)
+    }
+
+    public static func contains(host raw: String) -> Bool {
+        let host = raw.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+        if host.hasSuffix(".ts.net") { return true }
+        let parts = host.split(separator: ".")
+        if parts.count == 4, let a = UInt8(parts[0]), let b = UInt8(parts[1]),
+           parts.dropFirst(2).allSatisfy({ UInt8($0) != nil }) {
+            return a == 100 && (b & 0xc0) == 64
+        }
+        return host.hasPrefix("fd7a:115c:a1e0:")
+    }
+
+    /// `localhost`, `127.x.x.x` and `::1`: this device itself, which no other device can reach.
+    public static func isLoopback(_ url: URL) -> Bool {
+        guard let raw = url.host()?.lowercased() else { return false }
+        let host = raw.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return host == "localhost" || host.hasSuffix(".localhost") || host == "::1"
+            || host.hasPrefix("127.") || host == "0.0.0.0"
+    }
+}
+
+/// What the private network says about this device: `tailscale_status_json`, the same JSON
+/// as Tailscale's `/localapi/v0/status` (`BackendState`, `AuthURL`, `Self`, …).
+public struct PrivateNetworkStatus: Equatable, Sendable {
+    public enum State: Equatable, Sendable {
+        /// Starting up, or waiting for the network.
+        case starting
+        /// Needs the person to sign in on this page.
+        case needsSignIn(URL?)
+        /// Signed in and on the network.
+        case connected
+        /// Signed in, but the network's owner hasn't approved this device yet.
+        case needsApproval
+        case stopped
+    }
+
+    public var state: State
+    /// This device's name on the network, `kip-todds-mac.tail1234.ts.net`, without the dot.
+    public var name: String?
+    /// Its IPv4 address there, `100.x.y.z`.
+    public var address: String?
+    /// Who it's signed in as, `todd@example.com`, when the network says.
+    public var account: String?
+
+    public init(state: State, name: String? = nil, address: String? = nil, account: String? = nil) {
+        self.state = state
+        self.name = name
+        self.address = address
+        self.account = account
+    }
+
+    public init?(json data: Data) {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let backend = root["BackendState"] as? String ?? ""
+        let authURL = (root["AuthURL"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
+            .flatMap { $0.scheme == "https" ? $0 : nil }
+        switch backend {
+        case "Running": state = .connected
+        case "NeedsLogin": state = .needsSignIn(authURL)
+        case "NeedsMachineAuth": state = .needsApproval
+        case "Stopped": state = .stopped
+        default: state = authURL.map { .needsSignIn($0) } ?? .starting
+        }
+        let me = root["Self"] as? [String: Any]
+        let dns = (me?["DNSName"] as? String).map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }
+        name = (dns?.isEmpty ?? true) ? nil : dns?.lowercased()
+        address = (me?["TailscaleIPs"] as? [String])?.first { !$0.contains(":") }
+        if let userID = me?["UserID"], let users = root["User"] as? [String: Any],
+           let user = users["\(userID)"] as? [String: Any] {
+            account = user["LoginName"] as? String
+        } else {
+            account = nil
+        }
+    }
+
+    /// Where another device reaches this one on `port`: its name when it has one (Kip allows
+    /// plain HTTP under `ts.net`; the network itself is encrypted end to end), else its address.
+    public func url(port: Int) -> URL? {
+        guard state == .connected, let host = name ?? address else { return nil }
+        var c = URLComponents()
+        c.scheme = "http"
+        c.host = host
+        if port != 80 { c.port = port }
+        return c.url
+    }
+}
+
+/// A name for this device on the private network: `kip-` and the device's name in lowercase
+/// letters, digits and hyphens, so it reads well in the network's device list.
+public func privateNetworkHostName(for deviceName: String) -> String {
+    let folded = deviceName.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current).lowercased()
+    var out = ""
+    for scalar in folded.unicodeScalars {
+        if ("a"..."z").contains(Character(scalar)) || ("0"..."9").contains(Character(scalar)) {
+            out.unicodeScalars.append(scalar)
+        } else if !out.hasSuffix("-") {
+            out.append("-")
+        }
+    }
+    let trimmed = out.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    let name = "kip-" + (trimmed.isEmpty ? "device" : trimmed)
+    return String(name.prefix(63)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+}

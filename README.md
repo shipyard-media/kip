@@ -16,26 +16,38 @@ Kip never names the pieces the agent is built from (planloop, exeat, musterbook)
 
 ## Connecting to your agent
 
-Kip talks to `planloopd` over your tailnet, through `tailscale serve`, so the connection is HTTPS with a real certificate and works away from home. On the Mac that runs the agent:
+Kip joins your Tailscale network by itself, on the Mac and on each iPhone and iPad, using Tailscale's embeddable library (`libtailscale`). There's no VPN to turn on and no other app to install, and only Kip's own connections use it, so phones reach the Mac from any network.
 
-1. In the Tailscale admin console, on the DNS page, turn on MagicDNS and HTTPS Certificates.
-2. Put Tailscale in front of planloopd, and keep planloopd on this Mac only:
+1. In Kip on the Mac, open Settings and choose **Sign In with Tailscale…** under Reach Your Mac from Anywhere. Sign in on the page that opens.
+2. Do the same in Kip on each iPhone or iPad, with the same Tailscale account.
+3. On the Mac, choose **Pair iPhone or iPad…**. The QR code now carries the Mac's address on your Tailscale network (`http://kip-<mac>.<tailnet>.ts.net`). Scan it with the phone's Camera and tap **Pair**.
 
-   ```sh
-   tailscale serve --bg 7878                    # https://<machine>.<tailnet>.ts.net -> 127.0.0.1:7878
-   export PLANLOOP_LISTEN=127.0.0.1:7878
-   export PLANLOOP_PUBLIC_URL=https://studio.tail1234.ts.net   # what `tailscale serve status` shows
-   planloopd --pair                             # prints a kip://pair?… link
-   ```
+How it fits together:
 
-Then start `planloopd` with the same settings.
+- Each Kip shows up as its own device in your Tailscale admin console (`kip-…`). Signing out in Settings removes Kip's sign-in from that device.
+- On the Mac, Kip passes connections from the Tailscale network on port 80 to the agent's own port on this Mac, and only that port. The agent's Mac-only routes (the sign-in door) listen on another loopback port, which nothing on the network reaches. Every request still needs the device's own token.
+- Kip on the Mac has to be open for phones to reach it.
+- The connection is plain HTTP inside Tailscale's encrypted tunnel, which App Transport Security allows for `ts.net` names (Info.plist).
+- Kip's Tailscale sign-in is kept in `Application Support/PrivateNetwork`, left out of backups, and never in the agent's sandbox.
+
+The agent itself never puts a Mac-only address (`127.0.0.1`) in a pairing link, and Kip won't show or open one.
+
+**If the Mac already runs the Tailscale app**, `tailscale serve` works too, and the agent finds its address by itself:
+
+```sh
+tailscale serve --bg 7878                    # https://<machine>.<tailnet>.ts.net -> 127.0.0.1:7878
+export PLANLOOP_LISTEN=127.0.0.1:7878
+planloopd --pair                             # prints a kip://pair?… link with that address
+```
 
 **Pairing the Mac itself.** For now, until Kip for Mac runs the agent itself, give the Mac its own device, one that can pair the others:
 
 ```sh
 planloopd devices add --name "$(scutil --get ComputerName)" --admin   # prints {"device":…,"token":"…"}
-open "kip://pair?url=https%3A%2F%2Fstudio.tail1234.ts.net&token=<that token>"
+open "kip://pair?url=http%3A%2F%2F127.0.0.1%3A7878&token=<that token>"
 ```
+
+Kip on the Mac talks to the agent at `127.0.0.1`, on this Mac only; that's also what lets Kip open the door for phones.
 
 **Pairing an iPhone or iPad.** In Kip on the Mac, open Settings and choose **Pair iPhone or iPad…**. Point the iPhone's Camera at the QR code, tap the link, and tap **Pair** in Kip. The code works once, for ten minutes; the iPhone trades it for its own token, which Kip keeps in the Keychain. The Mac lists every paired device and can remove one without touching the others. `planloopd --pair` prints the same kind of one-time link.
 
@@ -48,6 +60,8 @@ planloopd can also listen on the Mac's Tailscale or home network address directl
 You need Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```sh
+brew install go
+scripts/build-libtailscale.sh   # builds Vendor/Libtailscale.xcframework, once
 xcodegen generate        # makes Kip.xcodeproj from project.yml
 open Kip.xcodeproj       # the Kip scheme runs on My Mac, an iPhone or an iPad
 ```
@@ -68,6 +82,7 @@ swift test --package-path KipKit
 
 - `Kip/`: the app (one target for the Mac, iPhone and iPad).
   - `App/`: the app and its navigation.
+  - `PrivateNetwork/`: Kip's own Tailscale node, and on the Mac, the door it opens for phones.
   - `Views/`: the sidebar, conversation, message bubbles, composer, approvals and settings.
   - `Resources/`: the asset catalog (the accent color, the incoming bubble color and the app icon), Info.plist additions, the Mac entitlements and the privacy manifest.
 - `KipKit/`: a Swift package with the planloopd client, its event stream, and `ChatStore`, the app's state.
