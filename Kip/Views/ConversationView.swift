@@ -45,9 +45,7 @@ struct ConversationView: View {
                 #if os(iOS)
                 .scrollDismissesKeyboard(.interactively)
                 #endif
-                .modifier(TrackBottom(atBottom: $atBottom) {
-                    proxy.scrollTo(Self.bottom, anchor: .bottom)
-                })
+                .modifier(TrackBottom(atBottom: $atBottom))
                 .onChange(of: scrollKey) {
                     guard atBottom else { return }
                     withAnimation(.easeOut(duration: 0.2)) {
@@ -55,9 +53,12 @@ struct ConversationView: View {
                     }
                 }
                 // The keyboard coming up, or the field growing a line, makes the pane shorter.
-                // Without this the newest messages would end up behind them.
-                .onChange(of: geometry.size.height) {
-                    guard atBottom else { return }
+                // Without this the newest messages would end up behind them. Only when it gets
+                // shorter: while the keyboard goes away (above all when you swipe it down) the
+                // pane grows every frame, and scrolling then fights your finger and can leave the
+                // keyboard stuck part of the way down. A taller pane keeps the bottom in view anyway.
+                .onChange(of: geometry.size.height) { old, new in
+                    guard atBottom, new < old else { return }
                     proxy.scrollTo(Self.bottom, anchor: .bottom)
                 }
             }
@@ -207,10 +208,9 @@ struct ConversationView: View {
 /// Keeps `atBottom` up to date from where you scroll (macOS 15 and iOS 18 onwards; before that
 /// the conversation always follows new messages, as it used to). Only your own scrolling counts:
 /// the conversation's own animated scrolls, the keyboard and a growing field don't make it think
-/// you've scrolled away, and when the pane gets shorter it stays at the bottom if you were there.
+/// you've scrolled away.
 private struct TrackBottom: ViewModifier {
     @Binding var atBottom: Bool
-    var scrollToBottom: () -> Void
 
     @State private var userScrolling = false
     @State private var distanceFromEnd: CGFloat = 0
@@ -231,9 +231,8 @@ private struct TrackBottom: ViewModifier {
                          distanceFromEnd: geometry.contentSize.height - geometry.visibleRect.maxY)
                 }) { old, new in
                     distanceFromEnd = new.distanceFromEnd
-                    if old.paneHeight != new.paneHeight {
-                        if atBottom { scrollToBottom() }
-                    } else if userScrolling {
+                    // A change of the pane's height is the keyboard or the field, not you.
+                    if old.paneHeight == new.paneHeight, userScrolling {
                         atBottom = distanceFromEnd <= Self.slack
                     }
                 }
