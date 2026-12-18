@@ -124,4 +124,18 @@ private final class FakeNetwork: PrivateNetwork, @unchecked Sendable {
         guard on else { throw AgentError.privateNetworkOff }
         return made
     }
+
+    func testFindsTheSignInUnderAFolderWithASpace() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appending(path: "Kip Tests \(UUID().uuidString)/Application Support/PrivateNetwork", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: base.deletingLastPathComponent().deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        XCTAssertFalse(PrivateNetworkStateFile.exists(in: base))
+        XCTAssertNil(PrivateNetworkStateFile.size(in: base))
+        try Data("{}".utf8).write(to: PrivateNetworkStateFile.url(in: base))
+        XCTAssertTrue(PrivateNetworkStateFile.exists(in: base))
+        XCTAssertEqual(PrivateNetworkStateFile.size(in: base), 2)
+        // The mistake this guards against: a percent-encoded path never finds the file.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: PrivateNetworkStateFile.url(in: base).path()))
+    }
 }
