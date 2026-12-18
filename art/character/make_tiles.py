@@ -7,7 +7,7 @@ and set on the pale sky of Kip's tile, so it reads the same in light and dark mo
   match closely enough to loop without a jump).
 - kip-working.mp4: the small tile's loop while Kip works, 0.67-4.25 s of the smoke clip.
 
-Every frame puts the boat in the same place: bottom-centred, 74% of the tile wide, leaving the
+Every frame puts the boat in the same place: bottom-centred, 68% of the tile wide, leaving the
 top for the flag and smoke. The tile's colours match KipMark.tileTop and tileBottom in Swift.
 
     python3 make_tiles.py kip.jpg rocking-source.mp4 smoke-source.mp4 OUTDIR
@@ -86,13 +86,33 @@ def keyed(rgb):
     a = mask_for(rgb)
     return np.dstack([rgb, (a * 255).astype(np.uint8)]), a
 
-def build_clip(path, start, end, fps, size, out):
+WIDTH = 0.68      # of the tile, for the boat's hull
+GAP = 0.12        # under the hull
+
+def fade_smoke(rgba, band, height):
+    """The smoke clip's puffs rise off the top of the video, so they'd be cut flat on the tile.
+    Fade them out as they rise: over the top `height` rows, in the columns `band` (x0, x1) where
+    the smoke is, with soft sides. The flag, left of the funnel, is left alone."""
+    h, w = rgba.shape[:2]
+    y = np.arange(h)[:, None] / height
+    vertical = np.clip(y, 0, 1) ** 1.5
+    x = np.arange(w)[None, :]
+    soft = 40.0
+    inside = np.clip((x - band[0]) / soft, 0, 1) * np.clip((band[1] - x) / soft, 0, 1)
+    keep = 1 - inside * (1 - vertical)
+    out = rgba.copy()
+    out[..., 3] = (out[..., 3] * keep).astype(np.uint8)
+    return out
+
+def build_clip(path, start, end, fps, size, out, smoke=None):
     fr = frames(path, start, end, fps)
     rgbas, boxes = [], []
     for f in fr:
         rgba, a = keyed(f)
+        if smoke:
+            rgba = fade_smoke(rgba, *smoke)
         rgbas.append(rgba); boxes.append(boat_box(a))
-    canv = normalize(rgbas, boxes, size, width_frac=0.74, bottom_pad=0.10)
+    canv = normalize(rgbas, boxes, size, width_frac=WIDTH, bottom_pad=GAP)
     tiles = [on_tile(c) for c in canv]
     p = subprocess.Popen(['ffmpeg','-v','error','-y','-f','rawvideo','-pix_fmt','rgb24','-s',f'{size}x{size}','-r',str(fps),'-i','-',
                           '-c:v','libx264','-preset','slow','-crf','22','-pix_fmt','yuv420p','-movflags','+faststart','-tag:v','avc1','-an',out], stdin=subprocess.PIPE)
@@ -105,8 +125,8 @@ if __name__ == "__main__":
     still, rock, smoke, outdir = sys.argv[1], sys.argv[2], sys.argv[3], pathlib.Path(sys.argv[4])
     outdir.mkdir(parents=True, exist_ok=True)
     build_clip(rock, 1.625, 7.875, 24, 360, str(outdir / "kip-idle.mp4"))
-    build_clip(smoke, 0.667, 4.25, 24, 144, str(outdir / "kip-working.mp4"))
+    build_clip(smoke, 0.667, 4.25, 24, 144, str(outdir / "kip-working.mp4"), smoke=((330, 600), 140))
     rgb = np.asarray(Image.open(still).convert("RGB"))
     rgba, a = keyed(rgb)
-    canvas = normalize([rgba], [boat_box(a)], 360, width_frac=0.74, bottom_pad=0.10)[0]
+    canvas = normalize([rgba], [boat_box(a)], 360, width_frac=WIDTH, bottom_pad=GAP)[0]
     on_tile(canvas).save(outdir / "KipMark.png", optimize=True)
