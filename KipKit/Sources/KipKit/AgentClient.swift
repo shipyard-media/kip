@@ -15,6 +15,8 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
     /// The pairing code is wrong, used already, or out of date.
     case badCode
     case unreachable(String)
+    /// The Mac's agent is too old to sign coding agents in from Kip.
+    case signInUnavailable
     case server(Int, String)
     case badResponse
 
@@ -30,6 +32,8 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
             return "That pairing code has expired or was already used. Show a new code on your Mac and try again."
         case .unreachable(let detail):
             return "Kip can't reach your Mac. " + detail
+        case .signInUnavailable:
+            return "Update Kip on this Mac to sign coding agents in from here."
         case .server(_, let message):
             return message
         case .badResponse:
@@ -68,6 +72,15 @@ public protocol AgentService: Sendable {
     func updateCodingAgent(_ id: String) async throws
     /// Removes it from your Mac. Its sign-in stays.
     func removeCodingAgent(_ id: String) async throws
+    /// How an agent is signed in, and the ways it can be. Kip on the Mac only.
+    func signInStatus(_ id: String) async throws -> SignInStatus
+    /// Saves a key or token on your Mac. Kip on the Mac only; it goes to this Mac itself and
+    /// never across the network.
+    func signIn(_ id: String, method: String, value: String) async throws -> SignInChange
+    /// Starts an account sign-in on your Mac; the status then shows a page and a code.
+    func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus
+    /// Forgets a saved key or token, or signs out of the account.
+    func signOut(_ id: String, method: String) async throws -> SignInChange
 }
 
 public extension AgentService {
@@ -79,6 +92,10 @@ public extension AgentService {
     func addUncheckedCodingAgent(recipe: String) async throws { throw AgentError.notAllowed }
     func updateCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
     func removeCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
+    func signInStatus(_ id: String) async throws -> SignInStatus { throw AgentError.notAllowed }
+    func signIn(_ id: String, method: String, value: String) async throws -> SignInChange { throw AgentError.notAllowed }
+    func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus { throw AgentError.notAllowed }
+    func signOut(_ id: String, method: String) async throws -> SignInChange { throw AgentError.notAllowed }
 }
 
 /// A device paired with your Mac: `{id, name, admin, created, current}`.
@@ -283,6 +300,46 @@ public struct AgentClient: AgentService {
         try await sendIgnoringReply("DELETE", "v1/coding-agents/\(safe)")
     }
 
+    // MARK: Signing coding agents in (Kip on the Mac only)
+
+    /// Sign-ins go through a door planloopd opens on 127.0.0.1 alone, never through the
+    /// address a phone uses, so a key never crosses the network. The door takes this Mac's
+    /// own token; the agent refuses any other device.
+    func signInDoor() async throws -> AgentClient {
+        let mac: ThisMac = try await get("v1/devices/this-mac")
+        guard let url = ThisMac.loopback(mac.signInURL) else { throw AgentError.signInUnavailable }
+        return AgentClient(address: AgentAddress(url: url, token: address.token), session: session)
+    }
+
+    public func signInStatus(_ id: String) async throws -> SignInStatus {
+        let safe = try Self.segment(id)
+        return try await signInDoor().get("v1/coding-agents/\(safe)/sign-in")
+    }
+
+    public func signIn(_ id: String, method: String, value: String) async throws -> SignInChange {
+        struct Body: Encodable { var method: String; var value: String }
+        let safe = try Self.segment(id)
+        let how = try Self.segment(method)
+        return try await signInDoor().send("POST", "v1/coding-agents/\(safe)/sign-in", body: Body(method: how, value: value))
+    }
+
+    public func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus {
+        struct Body: Encodable { var method: String }
+        struct Started: Decodable { var account: AccountSignIn? }
+        let safe = try Self.segment(id)
+        let how = try Self.segment(method)
+        let door = try await signInDoor()
+        let _: Started = try await door.send("POST", "v1/coding-agents/\(safe)/sign-in", body: Body(method: how))
+        return try await door.get("v1/coding-agents/\(safe)/sign-in")
+    }
+
+    public func signOut(_ id: String, method: String) async throws -> SignInChange {
+        struct Nothing: Encodable {}
+        let safe = try Self.segment(id)
+        let how = try Self.segment(method)
+        return try await signInDoor().send("DELETE", "v1/coding-agents/\(safe)/sign-in/\(how)", body: Nothing())
+    }
+
     /// Trades a one-time code from your Mac's QR code for this device's own token, and returns
     /// the address to keep. Needs no token itself.
     public static func pair(_ invite: PairingInvite, name: String, session: URLSession? = nil) async throws -> AgentAddress {
@@ -396,7 +453,7 @@ public struct AgentClient: AgentService {
         let problem = body.flatMap { try? JSONDecoder().decode(Problem.self, from: $0) }
         switch problem?.code {
         case "bad_code": throw AgentError.badCode
-        case "not_admin": throw AgentError.notAllowed
+        case "not_admin", "mac_only": throw AgentError.notAllowed
         case "unpaired": throw AgentError.unauthorized
         default: break
         }

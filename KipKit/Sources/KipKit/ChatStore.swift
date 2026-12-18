@@ -164,6 +164,35 @@ public final class ChatStore {
         try await service.removeCodingAgent(id)
     }
 
+    // MARK: Signing coding agents in (Kip on the Mac that runs them, only)
+
+    /// Keys are typed only on the Mac that runs the agents. Elsewhere this refuses before
+    /// anything is sent, and the Mac's agent refuses too.
+    private func macService() throws -> AgentService {
+        #if os(macOS)
+        guard let service else { throw AgentError.notConnected }
+        return service
+        #else
+        throw AgentError.notAllowed
+        #endif
+    }
+
+    public func signInStatus(_ id: String) async throws -> SignInStatus {
+        try await macService().signInStatus(id)
+    }
+
+    public func signIn(_ id: String, method: String, value: String) async throws -> SignInChange {
+        try await macService().signIn(id, method: method, value: value)
+    }
+
+    public func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus {
+        try await macService().startAccountSignIn(id, method: method)
+    }
+
+    public func signOut(_ id: String, method: String) async throws -> SignInChange {
+        try await macService().signOut(id, method: method)
+    }
+
     /// Forgets the token and stops listening.
     public func disconnect() {
         stop()

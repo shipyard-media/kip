@@ -13,6 +13,7 @@ struct CodingAgentPicker: View {
     @State private var picked: Set<String>
     @State private var started = false
     @State private var problem: String?
+    @State private var signingIn: CodingAgent?
 
     /// Set once you've added agents or chosen Not Now, so the list doesn't come back.
     static let shownKey = "codingAgentPickerShown"
@@ -50,7 +51,7 @@ struct CodingAgentPicker: View {
             } else if started {
                 Text(list.isAdding
                      ? "Downloading. You can close this; Kip keeps going in the background."
-                     : "Done. Each agent needs signing in on this Mac before its first task.")
+                     : "Sign each agent in before its first task. You can also do this later in Settings.")
                     .foregroundStyle(.secondary)
             }
             HStack {
@@ -70,6 +71,12 @@ struct CodingAgentPicker: View {
         }
         .padding(24)
         .frame(width: 500)
+        .sheet(item: $signingIn) { agent in
+            SignInSheet(agent: agent) {
+                Task { if let fresh = try? await store.codingAgents() { list = fresh } }
+            }
+            .environment(store)
+        }
         .task(id: started && list.isAdding) {
             guard started, list.isAdding else { return }
             while !Task.isCancelled {
@@ -127,6 +134,16 @@ struct CodingAgentPicker: View {
             .accessibilityAddTraits(.isToggle)
             .accessibilityIdentifier("coding-agent-\(agent.id)")
             Spacer()
+            if started, picked.contains(agent.id) || agent.added, agent.state != .failed {
+                if agent.signedIn {
+                    Text("Signed In")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Button("Sign In…") { signingIn = agent }
+                        .accessibilityLabel("Sign in to \(agent.name)")
+                }
+            }
             switch agent.state {
             case .adding:
                 ProgressView().controlSize(.small)

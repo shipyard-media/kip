@@ -13,6 +13,7 @@ struct CodingAgentsSection: View {
     @State private var working: Set<String> = []
     @State private var problem: String?
     @State private var showingRecipe = false
+    @State private var signingIn: CodingAgent?
 
     var body: some View {
         if let list {
@@ -48,6 +49,10 @@ struct CodingAgentsSection: View {
                 RecipeSheet { refresh() }
                     .environment(store)
             }
+            .sheet(item: $signingIn) { agent in
+                SignInSheet(agent: agent) { refresh() }
+                    .environment(store)
+            }
         } else {
             Section {
                 Text("Coding agents are added and signed in with Kip on the Mac that runs them.")
@@ -67,6 +72,10 @@ struct CodingAgentsSection: View {
     }
 
     private func perform(_ action: CodingAgentRow.Action, on agent: CodingAgent) {
+        if action == .signIn {
+            signingIn = agent
+            return
+        }
         working.insert(agent.id)
         problem = nil
         Task {
@@ -75,6 +84,7 @@ struct CodingAgentsSection: View {
                 case .add: try await store.addCodingAgent(agent.id)
                 case .update: try await store.updateCodingAgent(agent.id)
                 case .remove: try await store.removeCodingAgent(agent.id)
+                case .signIn: break
                 }
             } catch {
                 problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -91,7 +101,7 @@ struct CodingAgentsSection: View {
 
 /// One agent: its name and what it is, and on the right what you can do with it.
 struct CodingAgentRow: View {
-    enum Action { case add, update, remove }
+    enum Action { case add, update, remove, signIn }
 
     let agent: CodingAgent
     let busy: Bool
@@ -130,10 +140,10 @@ struct CodingAgentRow: View {
                         .help(agent.problem ?? "")
                 }
             }
+            .accessibilityElement(children: .combine)
             Spacer()
             trailing
         }
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -144,19 +154,30 @@ struct CodingAgentRow: View {
                 Text("Adding…").foregroundStyle(.secondary)
             }
         } else if agent.state == .added {
-            Menu {
-                Button("Update Now") { act(.update) }
-                Button("Remove", role: .destructive) { act(.remove) }
-            } label: {
-                Text("Added")
+            HStack(spacing: 8) {
+                if !agent.signedIn {
+                    Button("Sign In…") { act(.signIn) }
+                        .accessibilityLabel("Sign in to \(agent.name)")
+                }
+                addedMenu
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .accessibilityLabel("\(agent.name) options")
         } else {
             Button(agent.state == .failed ? "Try Again" : "Add") { act(.add) }
                 .accessibilityLabel("Add \(agent.name)")
         }
+    }
+
+    private var addedMenu: some View {
+        Menu {
+            Button(agent.signedIn ? "Sign-In Settings…" : "Sign In…") { act(.signIn) }
+            Button("Update Now") { act(.update) }
+            Button("Remove", role: .destructive) { act(.remove) }
+        } label: {
+            Text("Added")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .accessibilityLabel("\(agent.name) options")
     }
 }
 
