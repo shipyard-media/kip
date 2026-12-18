@@ -275,6 +275,12 @@ public final class ChatStore {
         try await service.removeCodingAgent(id)
     }
 
+    /// Makes an added agent the one that does coding work when you don't name one.
+    public func setDefaultAgent(_ id: String?) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.setDefaultAgent(id)
+    }
+
     // MARK: Signing coding agents in (Kip on the Mac that runs them, only)
 
     /// Keys are typed only on the Mac that runs the agents. Elsewhere this refuses before
@@ -330,7 +336,9 @@ public final class ChatStore {
     public func refresh() async {
         guard let service else { return }
         do {
-            if agent == nil { agent = try await service.health() }
+            // Every time, not just the first: your Mac may have been updated while this device
+            // stayed open, and what it can do (a daily limit, models) comes from here.
+            agent = try await service.health()
             async let list = service.conversations()
             async let waiting = service.approvals()
             let (convs, pending) = try await (list, waiting)
@@ -412,6 +420,12 @@ public final class ChatStore {
     // MARK: Daily usage limit
 
     /// Your Mac keeps a daily limit Kip can show and change.
+    /// Asks your Mac again what it can do, for Settings.
+    public func refreshHealth() async {
+        guard let service, let health = try? await service.health() else { return }
+        agent = health
+    }
+
     public var canManageUsage: Bool {
         agent?.capabilities.contains("usage_limit") == true
     }
@@ -445,11 +459,21 @@ public final class ChatStore {
         }
     }
 
-    /// Raises today's limit, then sends the request the limit stopped again.
+    /// Raises today's limit, then sends the request the limit stopped again, in place: the
+    /// same bubble moves to the end and goes out once more, the way Try Again on a failed
+    /// message does, so it doesn't show twice.
     public func raiseAndContinue(by tokens: Int, run: String?, in conv: String) async {
         guard await raiseDailyLimit(by: tokens) else { return }
         limitHits[conv] = nil
-        if let run { await tryAgain(run: run, in: conv) }
+        guard let run, let request = request(for: run, in: conv),
+              let i = messages[conv]?.firstIndex(where: { $0.id == request.id }) else { return }
+        var again = messages[conv]!.remove(at: i)
+        again.status = .sending
+        again.date = Date()
+        again.run = nil
+        messages[conv, default: []].append(again)
+        runErrors[conv] = nil
+        await deliver(again.id, in: conv)
     }
 
     /// Switch on the agent's card.

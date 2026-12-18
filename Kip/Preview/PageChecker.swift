@@ -80,12 +80,22 @@ final class PageChecker: NSObject, WKNavigationDelegate {
         config.userContentController.addUserScript(
             WKUserScript(source: Self.watchErrors, injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
-        // A window off every screen, so the page draws (WebGL included) without being seen.
-        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -20_000, y: -20_000), size: size),
+        // A window on the screen but all but invisible: WebKit pauses animation, requestAnimationFrame
+        // and WebGL in a window that is off every screen or covered, which left pictures of
+        // animated pages showing only their first frame. This one sits in the corner of the main
+        // screen above other windows, at 1% opacity, clicks pass through it, and screen sharing and
+        // screenshots leave it out.
+        let screen = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: screen.minX, y: screen.minY), size: size),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.ignoresMouseEvents = true
         window.alphaValue = 0.01
+        window.isOpaque = false
+        window.hasShadow = false
+        window.level = .floating
+        window.sharingType = .none
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .transient, .fullScreenAuxiliary]
         let web = WKWebView(frame: CGRect(origin: .zero, size: size), configuration: config)
         web.navigationDelegate = self
         window.contentView = web
@@ -99,8 +109,12 @@ final class PageChecker: NSObject, WKNavigationDelegate {
 
         web.load(URLRequest(url: PreviewURL.url(for: request.path)))
         let loaded = await waitForLoad(timeout: .seconds(15))
-        // Give scripts and animations a moment to draw their first frames.
-        if loaded { try? await Task.sleep(for: .milliseconds(1500)) }
+        // Give scripts and animations a moment to draw, then wait for frames that were actually
+        // painted, so the picture shows the page as it looks rather than before it drew.
+        if loaded {
+            try? await Task.sleep(for: .milliseconds(1500))
+            await Self.waitForFrames(in: web)
+        }
 
         var errors: [String] = []
         if let found = try? await web.evaluateJavaScript("window.__kipErrors ? window.__kipErrors() : []") as? [String] {
@@ -126,6 +140,19 @@ final class PageChecker: NSObject, WKNavigationDelegate {
         } catch {
             Self.log.error("Couldn't report a page check: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    /// Two animation frames in a row, which means the page has painted since it was last asked.
+    /// Gives up after two seconds, for a page that never paints (or a WebKit that won't run it).
+    private static func waitForFrames(in web: WKWebView) async {
+        let script = """
+        await new Promise((done) => {
+          const stop = setTimeout(done, 2000);
+          requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(stop); done(); }));
+        });
+        return true;
+        """
+        _ = try? await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
     }
 
     private func waitForLoad(timeout: Duration) async -> Bool {

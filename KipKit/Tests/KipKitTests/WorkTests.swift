@@ -1,6 +1,7 @@
 import XCTest
 @testable import KipKit
 
+@MainActor
 final class WorkTests: XCTestCase {
     private func step(_ tool: String, _ target: String? = nil, ok: Bool? = true) -> WorkStep {
         WorkStep(id: UUID().uuidString, run: "r", tool: tool, target: target, ok: ok, finished: true)
