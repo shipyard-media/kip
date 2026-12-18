@@ -50,6 +50,27 @@ final class AgentEventTests: XCTestCase {
         XCTAssertTrue(a.isPending)
     }
 
+    func testAnUnlistedSiteAsksInPlainWords() {
+        let json = #"{"type":"approval","approval":{"id":"ap_8bed2e1eac14","sandbox":"sbx_2a683f2c","label":"open linkedin.com","detail":"CONNECT www.linkedin.com:443","created":"2026-12-17T04:46:12.744135535+00:00","state":"pending","host":"www.linkedin.com","site":"linkedin.com","expires":"2026-12-17T04:56:12.744139475+00:00"},"conv":"conv_1","run":"run_1"}"#
+        guard case .approval(let a)? = AgentEvent.decode(json) else { return XCTFail("not an approval") }
+        XCTAssertEqual(a.kind, .site)
+        XCTAssertEqual(a.site, "linkedin.com")
+        XCTAssertEqual(a.title, "Allow Kip to open linkedin.com?")
+        XCTAssertNil(a.target)
+        XCTAssertNil(a.detail, "the connection's own detail means nothing to people")
+        XCTAssertEqual(a.conv, "conv_1")
+        XCTAssertEqual(a.timeoutSecs, 600)
+    }
+
+    func testASiteThatIsNotAPlainNameIsAnOrdinarySandboxAsk() {
+        for odd in ["", "localhost", "linkedin.com/../x", "LinkedIn .com", "x..com", ".com"] {
+            let a = ExeatApproval(id: "ap_1", label: "connect example.com", state: "pending", host: "example.com", site: odd).approval
+            XCTAssertEqual(a.kind, .sandbox, odd)
+            XCTAssertNil(a.site, odd)
+        }
+        XCTAssertEqual(ExeatApproval.plainSite("LinkedIn.com"), "linkedin.com")
+    }
+
     func testNanosecondTimesAreRead() {
         XCTAssertEqual(Timestamp.millisecondsOnly("2026-12-17T04:46:12.744135535+00:00"), "2026-12-17T04:46:12.744+00:00")
         XCTAssertEqual(Timestamp.millisecondsOnly("2026-12-17T09:41:00.123-08:00"), "2026-12-17T09:41:00.123-08:00")
@@ -79,5 +100,41 @@ final class AgentEventTests: XCTestCase {
         let list = try JSONDecoder().decode(List.self, from: Data(#"{"conversations":[{"id":"conv_1","title":"Hi","runs":1,"last_run":"run_1","updated":"2026-12-17T09:41:02.000-08:00","active_run":"run_2"},{"id":"conv_2","runs":0}]}"#.utf8))
         XCTAssertEqual(list.conversations.first?.activeRun, "run_2")
         XCTAssertNil(list.conversations.last?.title)
+    }
+
+    func testAnsweredQuestionsAndDecisionsStayInTheHistory() throws {
+        let json = #"""
+        {"id":"conv_1","messages":[
+          {"seq":1,"run":"run_1","role":"user","content":"plan my surf"},
+          {"seq":3,"run":"run_1","role":"assistant","content":"Which beach?","kind":"question","id":"tc_1"},
+          {"seq":4,"run":"run_1","role":"user","content":"Goldenwest","kind":"answer","id":"tc_1","state":"answered"},
+          {"seq":5,"run":"run_1","role":"assistant","content":"Checking the tide now.","kind":"note"},
+          {"seq":7,"run":"run_1","role":"user","content":"","kind":"approval","id":"tc_2","state":"approved","tool":"exeat.read","label":"exeat.read: README.md"},
+          {"seq":9,"run":"run_1","role":"user","content":"","kind":"approval","id":"ap_3f9c","state":"denied","tool":"exeat.run","label":"connect linkedin.com"},
+          {"seq":11,"run":"run_1","role":"user","content":"","kind":"answer","id":"tc_4","state":"expired"},
+          {"seq":12,"run":"run_1","role":"user","content":"","kind":"something_new"}
+        ]}
+        """#
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        let m = history.messages
+        XCTAssertEqual(m.count, 7, "a kind this Kip doesn't know is left out")
+        XCTAssertEqual(m[1].kind, .question)
+        XCTAssertEqual(m[1].role, .assistant)
+        XCTAssertEqual(m[2].kind, .answer)
+        XCTAssertEqual(m[2].text, "Goldenwest")
+        XCTAssertEqual(m[2].about, "tc_1")
+        XCTAssertEqual(m[3].kind, .message)
+        XCTAssertEqual(m[4].kind, .record(Record(outcome: .allowed, title: "Reading a file", target: "README.md")))
+        XCTAssertEqual(m[5].kind, .record(Record(outcome: .denied, title: "Connecting to a website", target: "linkedin.com")),
+                       "a sandbox request is named by its own label, not the tool that was running")
+        XCTAssertEqual(m[6].kind, .record(Record(outcome: .unanswered)))
+        XCTAssertFalse(m[4].isBubble)
+        XCTAssertTrue(m[2].isBubble)
+    }
+
+    func testASandboxRequestWithNoLabelNamesNoBuildingBlock() throws {
+        let json = #"{"id":"c","messages":[{"seq":1,"role":"user","content":"","kind":"approval","id":"ap_1","state":"expired","tool":"exeat.run","label":"exeat approval"}]}"#
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        XCTAssertEqual(history.messages.first?.kind, .record(Record(outcome: .unanswered, title: "Using a tool")))
     }
 }

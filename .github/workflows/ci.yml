@@ -35,6 +35,11 @@ jobs:
       - name: Xcode
         run: xcodebuild -version
 
+      - name: Build Tailscale's library
+        run: |
+          brew install go
+          scripts/build-libtailscale.sh
+
       - name: Generate the project
         run: |
           brew install xcodegen

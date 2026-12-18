@@ -17,8 +17,8 @@ final class Navigator {
     var compactColumn: NavigationSplitViewColumn = .sidebar
     /// iPhone and iPad show Settings as a sheet; the Mac has its own Settings window.
     var showingSettings = false
-    /// A pairing link opened from outside the app (the Camera, a pasted link), waiting in
-    /// Settings for you to tap Pair.
+    /// A pairing link from Scan Code, or opened from outside the app (the Camera app, a
+    /// pasted link), waiting in Settings for you to tap Pair.
     var pairing: PairingLink?
 
     func newMessage() {

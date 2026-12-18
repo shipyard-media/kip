@@ -1,7 +1,8 @@
 import KipKit
 import SwiftUI
 
-/// Something the agent wants your OK for, or a question it asked you.
+/// Something the agent wants your OK for, a website it wants to open, or a question it asked
+/// you.
 struct ApprovalCard: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
@@ -39,6 +40,12 @@ struct ApprovalCard: View {
                 }
             }
             .accessibilityElement(children: .combine)
+            if approval.kind == .site {
+                Text("Some sites only show their pages to people who are signed in, so the agent may still see little there.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let pull = approval.pullRequest {
                 PullRequestPreview(proposal: pull)
             } else if let detail = approval.detail, !detail.isEmpty {
@@ -67,6 +74,13 @@ struct ApprovalCard: View {
                     .buttonStyle(.borderless)
                     .font(.callout)
                     .disabled(working)
+            } else if approval.kind == .site {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { siteButtons }
+                    VStack(spacing: 8) { siteButtons }
+                }
+                .controlSize(.large)
+                .disabled(working)
             } else {
                 HStack(spacing: 10) {
                     Button(role: .destructive) { decide(approve: false) } label: {
@@ -101,11 +115,30 @@ struct ApprovalCard: View {
         }
     }
 
+    /// Allow Once, Always Allow and Don't Allow, side by side when they fit and stacked when
+    /// they don't. Allow Once lasts until the agent finishes what it's doing now; Always Allow
+    /// lasts until you remove the site in Settings.
+    @ViewBuilder private var siteButtons: some View {
+        Button { decide(approve: true) } label: {
+            Text("Allow Once").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        Button { decide(approve: true, always: true) } label: {
+            Text("Always Allow").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        Button(role: .destructive) { decide(approve: false) } label: {
+            Text("Don't Allow").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+    }
+
     private var kindTitle: LocalizedStringKey {
         switch approval.kind {
         case .tool: return "Wants your OK"
         case .question: return "Asks you"
         case .sandbox: return "Wants access"
+        case .site: return "Wants to open a website"
         }
     }
 
@@ -114,13 +147,16 @@ struct ApprovalCard: View {
         case .tool: return "hand.raised"
         case .question: return "questionmark.bubble"
         case .sandbox: return "lock.open"
+        case .site: return "globe"
         }
     }
 
-    private func decide(approve: Bool) {
+    private func decide(approve: Bool, always: Bool = false) {
         working = true
         Task {
-            if approve {
+            if approve && always {
+                await store.alwaysAllow(approval)
+            } else if approve {
                 await store.approve(approval)
             } else {
                 await store.deny(approval)

@@ -22,6 +22,8 @@ final class ToolLabelTests: XCTestCase {
         XCTAssertEqual(ToolLabel.describe("musterbook__memory_search"), "Checking its memory")
         XCTAssertEqual(ToolLabel.describe("user.ask"), "Asking you")
         XCTAssertEqual(ToolLabel.describe("user.notify"), "Letting you know")
+        XCTAssertEqual(ToolLabel.describe("user.show"), "Showing you what it made")
+        XCTAssertEqual(ToolLabel.describe("preview.check"), "Trying it out on your Mac")
         XCTAssertEqual(ToolLabel.describe("skills.find"), "Looking up a skill")
         XCTAssertEqual(ToolLabel.describe("something.new"), "Using a tool")
     }
@@ -61,6 +63,9 @@ final class ToolLabelTests: XCTestCase {
         plain = ToolLabel.approval(tool: nil, label: "connect api.github.com")
         XCTAssertEqual(plain.title, "Connecting to a website")
         XCTAssertEqual(plain.target, "api.github.com")
+        plain = ToolLabel.approval(tool: nil, label: "open linkedin.com")
+        XCTAssertEqual(plain.title, "Opening a website")
+        XCTAssertEqual(plain.target, "linkedin.com")
         plain = ToolLabel.approval(tool: nil, label: "git push --force")
         XCTAssertEqual(plain.title, "Sending changes to a code repository")
         plain = ToolLabel.approval(tool: nil, label: "exeat.read: notes.txt")

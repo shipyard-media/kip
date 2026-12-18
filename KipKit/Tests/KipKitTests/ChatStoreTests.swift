@@ -70,7 +70,7 @@ final class ChatStoreTests: XCTestCase {
         let store = ChatStore.live(environment: ["KIP_DEMO": "1"])
         await store.refresh()
         XCTAssertEqual(store.conversations.count, 4)
-        XCTAssertEqual(store.pendingApprovals.count, 3)
+        XCTAssertEqual(store.pendingApprovals.count, 4)
         let first = store.conversations[0].id
         await store.open(first)
         XCTAssertEqual(store.messages[first]?.count, 4)
@@ -79,9 +79,89 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(store.messages[first]?.last?.status, .sent)
     }
 
+    func testAlwaysAllowTellsTheMacAndTakesTheCardDown() async {
+        let agent = RecordingAgent()
+        let store = ChatStore(service: agent)
+        let site = Approval(id: "ap_1", kind: .site, title: "Allow Kip to open linkedin.com?", conv: "c", site: "linkedin.com")
+        let other = Approval(id: "ap_2", kind: .site, title: "Allow Kip to open x.com?", conv: "c", site: "x.com")
+        store.apply(.approval(site))
+        store.apply(.approval(other))
+        await store.alwaysAllow(site)
+        await store.approve(other)
+        XCTAssertTrue(store.pendingApprovals.isEmpty)
+        // Both stay in the conversation as one "Allowed" line, in the history's own words.
+        let kept = (store.messages["c"] ?? []).map(\.kind)
+        XCTAssertEqual(kept, [
+            .record(Record(outcome: .allowed, title: "Opening a website", target: "linkedin.com")),
+            .record(Record(outcome: .allowed, title: "Opening a website", target: "x.com")),
+        ])
+        try? await store.removeAllowedSite("linkedin.com")
+        let calls = await agent.calls
+        XCTAssertEqual(calls, ["approve ap_1 always", "approve ap_2", "remove linkedin.com"])
+    }
+
     func testThePairingDemoStartsUnpaired() {
         let store = ChatStore.live(environment: ["KIP_DEMO": "1", "KIP_DEMO_SCREEN": "pairing"])
         XCTAssertFalse(store.isSetUp)
         XCTAssertEqual(store.connection, .notSetUp)
     }
+
+    func testAnAnsweredQuestionStaysInTheConversation() async {
+        let store = ChatStore.live(environment: ["KIP_DEMO": "1"])
+        await store.refresh()
+        let question = store.pendingApprovals.first { $0.kind == .question }!
+        let conv = question.conv!
+        await store.open(conv)
+        let before = store.messages[conv]?.count ?? 0
+        await store.answer(question, with: "The family one")
+        XCTAssertTrue(store.approvals(in: conv).isEmpty)
+        let added = Array(store.messages[conv]!.dropFirst(before))
+        XCTAssertEqual(added.map(\.kind), [.question, .answer])
+        XCTAssertEqual(added.map(\.role), [.assistant, .user])
+        XCTAssertEqual(added.map(\.text), [question.title, "The family one"])
+    }
+
+    func testADecisionStaysAsOneLine() async {
+        let store = ChatStore.live(environment: ["KIP_DEMO": "1"])
+        await store.refresh()
+        let ask = store.pendingApprovals.first { $0.kind == .tool }!
+        let conv = ask.conv!
+        await store.open(conv)
+        await store.deny(ask)
+        await store.deny(ask)
+        let records = store.messages[conv]!.filter { !$0.isBubble }
+        XCTAssertEqual(records.map(\.kind), [.record(Record(outcome: .denied, title: ask.title, target: ask.target))],
+                       "kept once, even if the decision arrives twice")
+    }
+
+    func testAnAnswerFromAnotherDeviceTakesTheCardDown() {
+        let store = ChatStore()
+        var asked = Approval(id: "tc_1", kind: .question, title: "Which beach?", conv: "c")
+        store.apply(.approval(asked))
+        XCTAssertEqual(store.approvals(in: "c").count, 1)
+        asked.state = "answered"
+        store.apply(.approval(asked))
+        XCTAssertTrue(store.approvals(in: "c").isEmpty)
+    }
+}
+
+/// Records what Kip asks of the Mac.
+private actor RecordingAgent: AgentService {
+    var calls: [String] = []
+
+    func health() async throws -> AgentHealth { throw AgentError.notConnected }
+    func conversations() async throws -> [ConversationSummary] { [] }
+    func createConversation() async throws -> String { throw AgentError.notConnected }
+    func history(_ conv: String) async throws -> ConversationHistory { throw AgentError.notConnected }
+    func send(_ text: String, to conv: String) async throws -> String { throw AgentError.notConnected }
+    func cancel(run: String) async throws {}
+    func approvals() async throws -> [Approval] { [] }
+    func approve(_ id: String) async throws { calls.append("approve \(id)") }
+    func approve(_ id: String, always: Bool) async throws {
+        calls.append(always ? "approve \(id) always" : "approve \(id)")
+    }
+    func deny(_ id: String) async throws { calls.append("deny \(id)") }
+    func answer(_ id: String, with text: String) async throws {}
+    func removeAllowedSite(_ site: String) async throws { calls.append("remove \(site)") }
+    nonisolated func events() -> AsyncStream<AgentStreamUpdate> { AsyncStream { $0.finish() } }
 }

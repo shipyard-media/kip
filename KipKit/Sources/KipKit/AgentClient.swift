@@ -15,8 +15,21 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
     /// The pairing code is wrong, used already, or out of date.
     case badCode
     case unreachable(String)
+    /// The Mac is on Kip's private network, and this device isn't signed in to it yet.
+    case privateNetworkOff
+    /// A pairing link that points at the Mac itself (`127.0.0.1`), which no other device can
+    /// reach. Kip on an older Mac made these.
+    case unreachableLink
     case server(Int, String)
     case badResponse
+    /// Your Mac's agent is too old to take photos and files.
+    case attachmentsUnsupported
+    case attachmentTooLarge
+    /// It looks like a private key or certificate, which never leaves your devices.
+    case attachmentPrivate
+    case attachmentEmpty
+    /// The agent on your Mac is too old for this.
+    case needsUpdate
 
     public var errorDescription: String? {
         switch self {
@@ -30,10 +43,24 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
             return "That pairing code has expired or was already used. Show a new code on your Mac and try again."
         case .unreachable(let detail):
             return "Kip can't reach your Mac. " + detail
+        case .privateNetworkOff:
+            return "To reach your Mac from anywhere, sign in to Tailscale in Kip's Settings with the same account as your Mac."
+        case .unreachableLink:
+            return "This code only works on your Mac itself. Update Kip on your Mac, then show a new code."
         case .server(_, let message):
             return message
         case .badResponse:
             return "Your Mac sent something Kip doesn't understand. Updating Kip on both devices may help."
+        case .attachmentsUnsupported:
+            return "Your Mac can't take photos or files yet. Updating Kip on your Mac may help."
+        case .attachmentTooLarge:
+            return "That's too big to send. Photos can be up to 20 MB, videos up to 100 MB and other files up to 50 MB."
+        case .attachmentPrivate:
+            return "That looks like a private key or certificate, so Kip didn't send it."
+        case .attachmentEmpty:
+            return "That file is empty."
+        case .needsUpdate:
+            return "Kip on your Mac needs an update for this."
         }
     }
 }
@@ -46,6 +73,12 @@ public protocol AgentService: Sendable {
     func history(_ conv: String) async throws -> ConversationHistory
     /// Posts a message; returns the run it started.
     func send(_ text: String, to conv: String) async throws -> String
+    /// Gives your Mac a photo or file for a message you're about to send in `conv`.
+    func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment
+    /// Posts a message with photos and files already uploaded; returns the run it started.
+    func send(_ text: String, attachments: [String], to conv: String) async throws -> String
+    /// A photo or file from a conversation, as it was sent.
+    func attachmentData(_ id: String, in conv: String) async throws -> Data
     func cancel(run: String) async throws
     func approvals() async throws -> [Approval]
     func approve(_ id: String) async throws
@@ -58,6 +91,31 @@ public protocol AgentService: Sendable {
     /// A new one-time code for pairing another device. Only the Mac itself may ask.
     func newPairingCode() async throws -> PairingOffer
     func removeDevice(_ id: String) async throws
+    /// Allow a website for good ("Always Allow"), not only for this run. Only a `.site` ask
+    /// takes `always`; for anything else it is the same as `approve(_:)`.
+    func approve(_ id: String, always: Bool) async throws
+    /// The websites you always allow, like "linkedin.com", sorted.
+    func allowedSites() async throws -> [String]
+    /// Stop allowing a website; the agent asks again the next time it wants it.
+    func removeAllowedSite(_ site: String) async throws
+
+    // What the agent made (see `AgentPreview`).
+
+    /// A file from the project folder on your Mac. `range` is an HTTP Range value
+    /// (`bytes=0-`), for video. A refusal comes back as a `ProjectFile` with its status, so the
+    /// viewer can say why in its own words.
+    func projectFile(_ path: String, range: String?) async throws -> ProjectFile
+    /// The picture your Mac took of a page it checked.
+    func previewPicture(_ id: String) async throws -> Data
+    /// A 24-hour link to a page's folder that a browser on your other devices can open. Only
+    /// the Mac itself may ask.
+    func share(_ path: String) async throws -> SharedLink
+    func stopSharing(_ id: String) async throws
+    /// The next page the agent wants Kip on the Mac to look at, or nil when none came in a
+    /// while. Only the Mac itself may ask.
+    func nextPageCheck() async throws -> PageCheckRequest?
+    /// What Kip on the Mac saw, with the picture it took.
+    func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws
     /// GitHub as your Mac sees it. A Mac too old to know about connections answers 404.
     func gitHub() async throws -> GitHubConnection
     /// Asks GitHub for a code to type on github.com/login/device.
@@ -73,9 +131,31 @@ public protocol AgentService: Sendable {
 }
 
 public extension AgentService {
+    func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
+        throw AgentError.attachmentsUnsupported
+    }
+
+    func send(_ text: String, attachments: [String], to conv: String) async throws -> String {
+        guard attachments.isEmpty else { throw AgentError.attachmentsUnsupported }
+        return try await send(text, to: conv)
+    }
+
+    func attachmentData(_ id: String, in conv: String) async throws -> Data {
+        throw AgentError.attachmentsUnsupported
+    }
+
+    func approve(_ id: String, always: Bool) async throws { try await approve(id) }
+    func allowedSites() async throws -> [String] { [] }
+    func removeAllowedSite(_ site: String) async throws { throw AgentError.notAllowed }
     func devices() async throws -> [PairedDevice] { throw AgentError.notAllowed }
     func newPairingCode() async throws -> PairingOffer { throw AgentError.notAllowed }
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
+    func projectFile(_ path: String, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
+    func previewPicture(_ id: String) async throws -> Data { throw AgentError.needsUpdate }
+    func share(_ path: String) async throws -> SharedLink { throw AgentError.notAllowed }
+    func stopSharing(_ id: String) async throws { throw AgentError.notAllowed }
+    func nextPageCheck() async throws -> PageCheckRequest? { throw AgentError.notAllowed }
+    func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws { throw AgentError.notAllowed }
     func gitHub() async throws -> GitHubConnection { throw AgentError.notAllowed }
     func startGitHubSignIn() async throws -> GitHubConnection { throw AgentError.notAllowed }
     func cancelGitHubSignIn() async throws -> GitHubConnection { throw AgentError.notAllowed }
@@ -143,13 +223,23 @@ public struct PairingOffer: Decodable, Hashable, Sendable, Identifiable {
     public var id: String { code }
     public var expires: Date?
     public var link: String?
+    /// Why there's no link, when there isn't (`tailscale_missing`, `tailscale_https_off`, …).
+    public var problem: String?
 
-    enum CodingKeys: String, CodingKey { case code, expires, link }
+    enum CodingKeys: String, CodingKey { case code, expires, link, problem }
+    private struct Problem: Decodable { var code: String? }
 
-    public init(code: String, expires: Date?, link: String?) {
+    public init(code: String, expires: Date?, link: String?, problem: String? = nil) {
         self.code = code
         self.expires = expires
         self.link = link
+        self.problem = problem
+    }
+
+    /// The link a phone can use: never one that points at the Mac itself.
+    public var usableLink: String? {
+        guard let link, let invite = PairingInvite(link: link), invite.isReachableFromOtherDevices else { return nil }
+        return link
     }
 
     public init(from decoder: Decoder) throws {
@@ -157,6 +247,7 @@ public struct PairingOffer: Decodable, Hashable, Sendable, Identifiable {
         code = try c.decode(String.self, forKey: .code)
         expires = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .expires))
         link = try c.decodeIfPresent(String.self, forKey: .link)
+        problem = (try? c.decodeIfPresent(Problem.self, forKey: .problem))?.code
     }
 }
 
@@ -171,9 +262,12 @@ public enum AgentStreamUpdate: Sendable, Equatable {
 public struct AgentClient: AgentService {
     public var address: AgentAddress
     private let session: URLSession
+    /// Carries requests to an address on Kip's private network (`PrivateNetworkAddress`).
+    private let network: (any PrivateNetwork)?
 
-    public init(address: AgentAddress, session: URLSession? = nil) {
+    public init(address: AgentAddress, session: URLSession? = nil, network: (any PrivateNetwork)? = nil) {
         self.address = address
+        self.network = network
         if let session {
             self.session = session
         } else {
@@ -212,6 +306,64 @@ public struct AgentClient: AgentService {
         return try await (send("POST", "v1/conversations/\(safe)/messages", body: ["content": text]) as Started).run
     }
 
+    public func send(_ text: String, attachments: [String], to conv: String) async throws -> String {
+        struct Body: Encodable { var content: String; var attachments: [String] }
+        struct Started: Decodable { var run: String }
+        let safe = try Self.segment(conv)
+        for id in attachments { _ = try Self.segment(id) }
+        let body = Body(content: text, attachments: attachments)
+        return try await (send("POST", "v1/conversations/\(safe)/messages", body: body) as Started).run
+    }
+
+    public func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
+        let safe = try Self.segment(conv)
+        var request = makeRequest("POST", "v1/conversations/\(safe)/attachments")
+        request.url = Self.withName(attachment.name, request.url!)
+        request.setValue(attachment.type, forHTTPHeaderField: "Content-Type")
+        // A 50 MB file over a phone's connection takes a while.
+        request.timeoutInterval = 5 * 60
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.upload(for: request, from: attachment.data)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        try Self.check(response, body: data)
+        do {
+            return try JSONDecoder().decode(Attachment.self, from: data)
+        } catch {
+            throw AgentError.badResponse
+        }
+    }
+
+    public func attachmentData(_ id: String, in conv: String) async throws -> Data {
+        let safeConv = try Self.segment(conv)
+        let safe = try Self.segment(id)
+        var request = makeRequest("GET", "v1/conversations/\(safeConv)/attachments/\(safe)", accept: "*/*")
+        request.timeoutInterval = 5 * 60
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        try Self.check(response, body: data)
+        return data
+    }
+
+    /// `?name=` with everything but letters, digits and `-._~` escaped: your Mac reads `+` as
+    /// a space, so "a+b.txt" has to go as `a%2Bb.txt`.
+    static func withName(_ name: String, _ url: URL) -> URL {
+        var allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        allowed.insert(charactersIn: "-._~")
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        parts?.percentEncodedQuery = "name=" + encoded
+        return parts?.url ?? url
+    }
+
     public func cancel(run: String) async throws {
         let safe = try Self.segment(run)
         try await sendIgnoringReply("POST", "v1/runs/\(safe)/cancel")
@@ -226,6 +378,14 @@ public struct AgentClient: AgentService {
         try await sendIgnoringReply("POST", "v1/approvals/\(safe)/approve")
     }
 
+    public func approve(_ id: String, always: Bool) async throws {
+        guard always else { return try await approve(id) }
+        let safe = try Self.segment(id)
+        struct Always: Encodable { var always = true }
+        struct Anything: Decodable {}
+        let _: Anything = try await send("POST", "v1/approvals/\(safe)/approve", body: Always())
+    }
+
     public func deny(_ id: String) async throws {
         let safe = try Self.segment(id)
         try await sendIgnoringReply("POST", "v1/approvals/\(safe)/deny")
@@ -234,6 +394,30 @@ public struct AgentClient: AgentService {
     public func answer(_ id: String, with text: String) async throws {
         let safe = try Self.segment(id)
         try await sendIgnoringReply("POST", "v1/approvals/\(safe)/answer", body: ["text": text])
+    }
+
+    // MARK: Allowed websites
+
+    public func allowedSites() async throws -> [String] {
+        struct List: Decodable { var sites: [String] }
+        return try await (get("v1/sites") as List).sites.sorted()
+    }
+
+    public func removeAllowedSite(_ site: String) async throws {
+        guard let safe = ExeatApproval.plainSite(site) else { throw AgentError.badResponse }
+        var request = makeRequest("DELETE", "v1/sites/\(safe)")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let response: URLResponse
+        do {
+            (_, response) = try await session.data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        do {
+            try Self.check(response, body: nil)
+        } catch AgentError.server(404, _) {
+            // Already off the list.
+        }
     }
 
     // MARK: Paired devices
@@ -253,7 +437,7 @@ public struct AgentClient: AgentService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let response: URLResponse
         do {
-            (_, response) = try await session.data(for: request)
+            (_, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
             throw AgentError.unreachable(error.localizedDescription)
         }
@@ -294,25 +478,154 @@ public struct AgentClient: AgentService {
 
     /// Trades a one-time code from your Mac's QR code for this device's own token, and returns
     /// the address to keep. Needs no token itself.
-    public static func pair(_ invite: PairingInvite, name: String, session: URLSession? = nil) async throws -> AgentAddress {
+    public static func pair(_ invite: PairingInvite, name: String, session: URLSession? = nil, network: (any PrivateNetwork)? = nil) async throws -> AgentAddress {
         struct Body: Encodable { var code: String; var name: String }
         struct Paired: Decodable { var token: String }
-        let client = AgentClient(address: AgentAddress(url: invite.url, token: ""), session: session)
+        guard !PrivateNetworkAddress.isLoopback(invite.url) else { throw AgentError.unreachableLink }
+        let client = AgentClient(address: AgentAddress(url: invite.url, token: ""), session: session, network: network)
         let paired: Paired = try await client.send("POST", "v1/pair", body: Body(code: invite.code, name: name))
         guard !paired.token.isEmpty else { throw AgentError.badResponse }
         return AgentAddress(url: invite.url, token: paired.token)
+    }
+
+    // MARK: What the agent made
+
+    public func projectFile(_ path: String, range: String?) async throws -> ProjectFile {
+        guard let encoded = Self.filePath(path),
+              let url = Self.url(on: address.url, percentEncodedPath: "v1/files/" + encoded) else {
+            return ProjectFile(data: Data(#"{"code":"bad_path"}"#.utf8), status: 400, headers: [:])
+        }
+        var request = makeRequest("GET", "", accept: "*/*", timeout: 120)
+        request.url = url
+        if let range { request.setValue(range, forHTTPHeaderField: "Range") }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await urlSession().data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else { throw AgentError.badResponse }
+        if http.statusCode == 401 { throw AgentError.unauthorized }
+        var headers: [String: String] = [:]
+        for name in ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"] {
+            if let value = http.value(forHTTPHeaderField: name) { headers[name] = value }
+        }
+        return ProjectFile(data: data, status: http.statusCode, headers: headers)
+    }
+
+    public func previewPicture(_ id: String) async throws -> Data {
+        let safe = try Self.segment(id)
+        let request = makeRequest("GET", "v1/previews/\(safe)/image", accept: "image/png")
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await urlSession().data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        try Self.check(response, body: data)
+        return data
+    }
+
+    public func share(_ path: String) async throws -> SharedLink {
+        try await send("POST", "v1/shares", body: ["path": path])
+    }
+
+    public func stopSharing(_ id: String) async throws {
+        let safe = try Self.segment(id)
+        var request = makeRequest("DELETE", "v1/shares/\(safe)")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await urlSession().data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        // Already stopped or expired is what you wanted.
+        if (response as? HTTPURLResponse)?.statusCode == 404 { return }
+        try Self.check(response, body: data)
+    }
+
+    public func nextPageCheck() async throws -> PageCheckRequest? {
+        // The agent holds the request for up to 25 seconds when there's nothing to check.
+        let request = makeRequest("GET", "v1/renders/next", timeout: 40)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await urlSession().data(for: request)
+        } catch let error as URLError {
+            throw AgentError.unreachable(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else { throw AgentError.badResponse }
+        if http.statusCode == 204 { return nil }
+        if http.statusCode == 404 { throw AgentError.needsUpdate }
+        try Self.check(response, body: data)
+        do {
+            return try JSONDecoder().decode(PageCheckRequest.self, from: data)
+        } catch {
+            throw AgentError.badResponse
+        }
+    }
+
+    public func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws {
+        let safe = try Self.segment(id)
+        // The picture first: the agent goes on as soon as it has the result.
+        if let picture {
+            var request = makeRequest("POST", "v1/renders/\(safe)/image")
+            request.setValue("image/png", forHTTPHeaderField: "Content-Type")
+            request.httpBody = picture
+            do {
+                let (data, response) = try await urlSession().data(for: request)
+                try Self.check(response, body: data)
+            } catch let error as URLError {
+                throw AgentError.unreachable(error.localizedDescription)
+            }
+        }
+        let _: [String: Bool] = try await send("POST", "v1/renders/\(safe)", body: result)
+    }
+
+    /// A project path for a URL: each part percent-encoded, nothing that climbs out. A
+    /// trailing `/` stays, for a folder's page. nil for `..`, `.`, empty parts or a leading `/`.
+    static func filePath(_ path: String) -> String? {
+        var parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let trailing = parts.count > 1 && parts.last == ""
+        if trailing { parts.removeLast() }
+        if parts == [""] { return "" }
+        guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("\0") }) else {
+            return nil
+        }
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let encoded = parts.compactMap { $0.addingPercentEncoding(withAllowedCharacters: allowed) }
+        guard encoded.count == parts.count else { return nil }
+        return encoded.joined(separator: "/") + (trailing ? "/" : "")
+    }
+
+    /// `base` with `path` (already percent-encoded) after the base's own path.
+    static func url(on base: URL, percentEncodedPath path: String) -> URL? {
+        guard var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        var prefix = c.percentEncodedPath
+        if !prefix.hasSuffix("/") { prefix += "/" }
+        c.percentEncodedPath = prefix + path
+        c.query = nil
+        c.fragment = nil
+        return c.url
     }
 
     // MARK: Events
 
     public func events() -> AsyncStream<AgentStreamUpdate> {
         let request = makeRequest("GET", "v1/events", accept: "text/event-stream", timeout: 60 * 60 * 24)
-        let session = self.session
+        let client = self
         return AsyncStream { continuation in
             let task = Task {
                 var backoff: UInt64 = 1
                 while !Task.isCancelled {
                     do {
+                        // Asked again each time: the private network may have restarted.
+                        let session = try await client.urlSession()
                         let (bytes, response) = try await session.bytes(for: request)
                         try Self.check(response, body: nil)
                         continuation.yield(.connected)
@@ -343,6 +656,15 @@ public struct AgentClient: AgentService {
     }
 
     // MARK: Plumbing
+
+    /// The private network's session for an address on it, when Kip has one; else the
+    /// direct session.
+    func urlSession() async throws -> URLSession {
+        if let network, PrivateNetworkAddress.contains(address.url) {
+            return try await network.session()
+        }
+        return session
+    }
 
     /// Ids go into paths; planloop's are `c_…`, `r_…`, `tc_…`, exeat's similar. Refuse anything else.
     static func segment(_ id: String) throws -> String {
@@ -384,7 +706,7 @@ public struct AgentClient: AgentService {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await urlSession().data(for: request)
         } catch let error as URLError {
             throw AgentError.unreachable(error.localizedDescription)
         }
@@ -407,9 +729,14 @@ public struct AgentClient: AgentService {
         case "bad_code": throw AgentError.badCode
         case "not_admin": throw AgentError.notAllowed
         case "unpaired": throw AgentError.unauthorized
+        case "too_large": throw AgentError.attachmentTooLarge
+        case "secret_file": throw AgentError.attachmentPrivate
+        case "empty": throw AgentError.attachmentEmpty
         default: break
         }
         if http.statusCode == 401 { throw AgentError.unauthorized }
+        // Too big for your Mac to even read: no code, only the status.
+        if http.statusCode == 413 { throw AgentError.attachmentTooLarge }
         let message = problem?.error ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
         throw AgentError.server(http.statusCode, message)
     }

@@ -19,6 +19,12 @@ public enum ToolLabel {
                 return String(localized: "Checking its memory")
             }
         }
+        if name == "user.show" {
+            return String(localized: "Showing you what it made")
+        }
+        if name == "preview.check" {
+            return String(localized: "Trying it out on your Mac")
+        }
         if name.hasPrefix("user.") {
             return verb == "notify"
                 ? String(localized: "Letting you know")
@@ -52,7 +58,8 @@ public enum ToolLabel {
     /// What an approval card says, in plain words: a phrase for what the agent wants to do and,
     /// when there is one, what it's about. The agent labels its asks `tool: target`
     /// ("exeat.read: README.md"), which becomes "Reading a file" and "README.md". The sandbox's
-    /// own labels ("connect api.github.com", "git push") become plain words the same way.
+    /// own labels ("connect api.github.com", "open linkedin.com", "git push") become plain words
+    /// the same way.
     public static func approval(tool: String?, label: String?) -> (title: String, target: String?) {
         let label = label?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let tool, !tool.isEmpty {
@@ -81,6 +88,10 @@ public enum ToolLabel {
             let host = String(label.dropFirst("connect ".count)).trimmingCharacters(in: .whitespaces)
             return (String(localized: "Connecting to a website"), host.isEmpty ? nil : host)
         }
+        if lower.hasPrefix("open "), let site = ExeatApproval.plainSite(String(label.dropFirst("open ".count))) {
+            // A website the rules don't list: "open linkedin.com".
+            return (String(localized: "Opening a website"), site)
+        }
         if lower == "git push" || lower.hasPrefix("git push ") {
             return (String(localized: "Sending changes to a code repository"), nil)
         }
@@ -93,6 +104,12 @@ public enum ToolLabel {
             return (describe(label), nil)
         }
         return (label, nil)
+    }
+
+    /// The label the agent's history falls back to when a sandbox request came without one.
+    /// It names a building block and says nothing in plain words, so Kip leaves it out.
+    static func isPlaceholder(_ label: String?) -> Bool {
+        label?.trimmingCharacters(in: .whitespaces).lowercased() == "exeat approval"
     }
 
     /// `exeat.read`, `musterbook__memory_search`: one word with a dot or `__` in it.

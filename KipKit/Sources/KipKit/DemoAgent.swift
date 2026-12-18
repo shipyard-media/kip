@@ -21,7 +21,7 @@ public struct DemoAgent: AgentService {
     private static let dentist = "conv_demo_dentist"
 
     public func health() async throws -> AgentHealth {
-        AgentHealth(name: "planloop", version: "0.1.0", apiVersion: 1, capabilities: ["history"])
+        AgentHealth(name: "planloop", version: "0.1.0", apiVersion: 1, capabilities: ["history", "attachments"])
     }
 
     public func conversations() async throws -> [ConversationSummary] {
@@ -63,14 +63,38 @@ public struct DemoAgent: AgentService {
                 (.assistant, "Here's a start: tent, sleeping bags, headlamps, a water filter, the camp stove, and layers for the cold nights.", 60 * 26),
             ]
         }
-        let messages = lines.enumerated().map { i, line in
+        var messages = lines.enumerated().map { i, line in
             ChatMessage(id: "\(conv)#\(i)", role: line.0, text: line.1, run: "run_demo_\(i / 2)", date: Self.ago(line.2))
+        }
+        if conv == Self.trip {
+            // A question you answered and something you allowed stay in the conversation.
+            let run = "run_demo_9"
+            messages += [
+                ChatMessage(id: "\(conv)#q", role: .assistant, text: "How many nights are you staying?", run: run,
+                            date: Self.ago(60 * 26 - 1), kind: .question, about: "tc_demo_nights"),
+                ChatMessage(id: "\(conv)#a", role: .user, text: "Two nights", run: run,
+                            date: Self.ago(60 * 26 - 2), kind: .answer, about: "tc_demo_nights"),
+                ChatMessage(id: "\(conv)#r", role: .user, text: "", run: run, date: Self.ago(60 * 26 - 2),
+                            kind: .record(Record(outcome: .allowed, title: "Saving to memory", target: "Camping pack list")),
+                            about: "tc_demo_memory"),
+                ChatMessage(id: "\(conv)#d", role: .assistant, text: "Saved. For two nights, add a second fuel canister and a warmer layer for Saturday.", run: run,
+                            date: Self.ago(60 * 26 - 3)),
+            ]
         }
         return ConversationHistory(id: conv, messages: messages)
     }
 
     public func send(_ text: String, to conv: String) async throws -> String {
         "run_demo_\(UUID().uuidString.prefix(8).lowercased())"
+    }
+
+    public func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
+        Attachment(id: "att_demo_\(UUID().uuidString.prefix(8).lowercased())", name: attachment.name,
+                   type: attachment.type, size: attachment.data.count, kind: attachment.kind)
+    }
+
+    public func send(_ text: String, attachments: [String], to conv: String) async throws -> String {
+        try await send(text, to: conv)
     }
 
     public func cancel(run: String) async throws {}
@@ -84,12 +108,17 @@ public struct DemoAgent: AgentService {
                      conv: Self.dentist, run: "run_demo_0", created: Self.ago(60 * 5)),
             Approval(id: "ap_demo_sandbox", kind: .sandbox, title: "Connecting to a website", target: "api.github.com",
                      detail: "GET requests only, for the next hour", created: Self.ago(12)),
+            Approval(id: "ap_demo_site", kind: .site, title: "Allow Kip to open linkedin.com?",
+                     created: Self.ago(3), site: "linkedin.com"),
         ]
     }
 
     public func approve(_ id: String) async throws {}
     public func deny(_ id: String) async throws {}
     public func answer(_ id: String, with text: String) async throws {}
+    public func approve(_ id: String, always: Bool) async throws {}
+    public func allowedSites() async throws -> [String] { ["github.com", "wikipedia.org"] }
+    public func removeAllowedSite(_ site: String) async throws {}
 
     #if os(macOS)
     /// On the Mac, the demo is the Mac that runs the agent, so Settings shows its devices.
@@ -115,15 +144,27 @@ public struct DemoAgent: AgentService {
     public func events() -> AsyncStream<AgentStreamUpdate> {
         AsyncStream { continuation in
             continuation.yield(.connected)
+            // The Studio update is waiting for your OK partway through its steps.
+            continuation.yield(.event(.plan(conv: Self.brew, run: "run_demo_0", plan: Self.brewSteps)))
         }
     }
 }
 
+extension DemoAgent {
+    static let brewSteps = AgentPlan(title: "Update everything on the Studio", steps: [
+        .init(id: "s2", text: "Check which apps and tools are out of date", state: .done),
+        .init(id: "s3", text: "List what an update would change", state: .done),
+        .init(id: "s4", text: "Update the 14 packages", state: .active),
+        .init(id: "s5", text: "Check everything still opens", state: .pending),
+    ], run: "run_demo_0")
+}
+
 extension ConversationHistory {
     /// For the demo agent and tests.
-    public init(id: String, messages: [ChatMessage], activeRun: String? = nil) {
+    public init(id: String, messages: [ChatMessage], activeRun: String? = nil, previews: [AgentPreview] = []) {
         self.id = id
         self.messages = messages
         self.activeRun = activeRun
+        self.previews = previews
     }
 }

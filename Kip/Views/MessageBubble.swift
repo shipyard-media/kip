@@ -9,6 +9,8 @@ import UIKit
 /// One message. Yours sit on the right in the accent color; the agent's on the left in gray.
 struct MessageBubble: View {
     let message: ChatMessage
+    /// The conversation it's in, for fetching its photos and files.
+    var conv: String?
     var onRetry: () -> Void = {}
 
     private var isMine: Bool { message.role == .user }
@@ -27,7 +29,13 @@ struct MessageBubble: View {
                 .accessibilityLabel("Not delivered. Try again.")
             }
             VStack(alignment: isMine ? .trailing : .leading, spacing: 3) {
-                bubble
+                if !message.attachments.isEmpty {
+                    MessageAttachments(attachments: message.attachments, conv: conv, isMine: isMine,
+                                       isSending: message.status == .sending)
+                }
+                if !message.text.isEmpty {
+                    bubble
+                }
                 if case .failed(let why) = message.status {
                     Text("Not Delivered")
                         .font(.caption2.weight(.medium))
