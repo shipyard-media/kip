@@ -43,14 +43,17 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
     public var lastRun: String?
     public var updated: Date?
     public var activeRun: String?
+    /// The model this conversation keeps. nil: it follows the app-wide default.
+    public var alias: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, renamed, runs, updated
+        case id, title, renamed, runs, updated, alias
         case lastRun = "last_run"
         case activeRun = "active_run"
     }
 
-    public init(id: String, title: String?, renamed: Bool = false, runs: Int = 0, lastRun: String? = nil, updated: Date? = nil, activeRun: String? = nil) {
+    public init(id: String, title: String?, renamed: Bool = false, runs: Int = 0, lastRun: String? = nil, updated: Date? = nil, activeRun: String? = nil, alias: String? = nil) {
+        self.alias = alias
         self.id = id
         self.title = title
         self.renamed = renamed
@@ -69,6 +72,7 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
         lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)
         updated = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .updated))
         activeRun = try c.decodeIfPresent(String.self, forKey: .activeRun)
+        alias = try c.decodeIfPresent(String.self, forKey: .alias)
     }
 }
 

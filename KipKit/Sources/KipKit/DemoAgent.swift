@@ -21,13 +21,26 @@ public struct DemoAgent: AgentService {
     private static let dentist = "conv_demo_dentist"
 
     public func health() async throws -> AgentHealth {
-        AgentHealth(name: "planloop", version: "0.1.0", apiVersion: 1, capabilities: ["history", "attachments"])
+        AgentHealth(name: "planloop", version: "0.1.0", apiVersion: 1, capabilities: ["history", "attachments", "model_choice"])
     }
+
+    public func models() async throws -> ModelList {
+        ModelList(models: [
+            AgentModel(alias: "haiku", name: "Claude Haiku 4.5", provider: "Anthropic"),
+            AgentModel(alias: "opus", name: "Claude Opus 4.5", provider: "Anthropic"),
+            AgentModel(alias: "grok", name: "Grok 4", provider: "xAI"),
+            AgentModel(alias: "local", name: "qwen3:14b", provider: "On this Mac", available: false),
+        ], defaultAlias: "haiku")
+    }
+
+    public func setDefaultModel(_ alias: String?) async throws {}
+
+    public func setModel(_ alias: String?, for conv: String) async throws {}
 
     public func conversations() async throws -> [ConversationSummary] {
         [
             ConversationSummary(id: Self.weather, title: "Will it rain on Saturday?", runs: 2, updated: Self.ago(4)),
-            ConversationSummary(id: Self.brew, title: "Update everything on the Studio", runs: 1, updated: Self.ago(38)),
+            ConversationSummary(id: Self.brew, title: "Update everything on the Studio", runs: 1, updated: Self.ago(38), alias: "opus"),
             ConversationSummary(id: Self.dentist, title: "Find a time for the dentist next week", runs: 1, updated: Self.ago(60 * 5)),
             ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26)),
         ]

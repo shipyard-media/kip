@@ -103,7 +103,7 @@ struct ConversationView: View {
                     .allowsHitTesting(false)
             }
         }
-        .modifier(ConversationTitle(conv: conv))
+        .modifier(ConversationNaming(conv: conv))
         // The steps the agent is working through, pinned under the title so you can always
         // see where it is, however far you scroll.
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -114,6 +114,19 @@ struct ConversationView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .toolbar {
+            if store.canChooseModels {
+                #if os(iOS)
+                ToolbarItem(placement: .principal) {
+                    ConversationTitle(title: title, conv: conv)
+                }
+                #else
+                ToolbarItem(placement: .automatic) {
+                    ModelMenu(conv: conv)
+                }
+                #endif
+            }
+        }
         .task(id: conv) {
             if let conv { await store.open(conv) }
         }
@@ -134,6 +147,10 @@ struct ConversationView: View {
         .onAppear {
             if conv == nil { composing = true }
         }
+    }
+
+    private var title: String {
+        conv.map(store.title(of:)) ?? String(localized: "New Message")
     }
 
     // MARK: Rows
@@ -242,6 +259,10 @@ struct ConversationView: View {
             ApprovalCard(approval: approval)
                 .padding(.vertical, 6)
         }
+        ForEach(store.modelOffers(in: conv)) { offer in
+            ModelOfferCard(offer: offer)
+                .padding(.vertical, 6)
+        }
     }
 
     /// Changes whenever something new should scroll into view.
@@ -254,6 +275,7 @@ struct ConversationView: View {
             store.previews[conv]?.count ?? 0,
             store.isThinking(in: conv) ? 1 : 0,
             store.approvals(in: conv).count,
+            store.modelOffers(in: conv).count,
         ]
     }
 
@@ -349,7 +371,7 @@ private struct TrackBottom: ViewModifier {
 
 /// The conversation's name as the title. Like a document's, it's a menu with Rename, which
 /// edits the title in place, and Delete. A new message has a plain title until it's sent.
-private struct ConversationTitle: ViewModifier {
+private struct ConversationNaming: ViewModifier {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
     let conv: String?
