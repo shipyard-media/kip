@@ -21,7 +21,15 @@ struct ModelsAndConnectionsPage: View {
                 Button("Done") { dismiss() }
             }
         }
-        .task(id: store.isConnected) { if let fresh = await ConnectionsSection.load(from: store) { github = fresh } }
+        .task(id: store.isConnected) {
+            if store.isConnected {
+                // A failed reload keeps the last status; being disconnected clears it.
+                if let fresh = await ConnectionsSection.load(from: store) { github = fresh }
+            } else {
+                github = nil
+                gitHubSignIn = nil
+            }
+        }
     }
 }
 #endif

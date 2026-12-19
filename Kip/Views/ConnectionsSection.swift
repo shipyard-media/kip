@@ -20,6 +20,9 @@ struct ConnectionsSection: View {
     @State private var working = false
     @State private var problem: String?
     @State private var confirmingDisconnect = false
+    /// Whether this section is on screen. Connect can finish after you go back from
+    /// Settings › Connections; then its code sheet shouldn't open later.
+    @State private var presence = Presence()
 
     var body: some View {
         if let github {
@@ -33,6 +36,8 @@ struct ConnectionsSection: View {
             } footer: {
                 footer(for: github)
             }
+            .onAppear { presence.onScreen = true }
+            .onDisappear { presence.onScreen = false }
             .confirmationDialog("Disconnect GitHub?", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
                 Button("Disconnect", role: .destructive, action: disconnect)
                 Button("Cancel", role: .cancel) {}
@@ -154,9 +159,11 @@ struct ConnectionsSection: View {
     // MARK: Actions
 
     private func connect() {
+        let presence = presence
         run {
             let status = try await store.startGitHubSignIn()
             github = status
+            guard presence.onScreen else { return }
             signIn = status.signIn
         }
     }
@@ -301,4 +308,11 @@ private struct GitHubCodeSheetPresenter: ViewModifier {
             .environment(store)
         }
     }
+}
+
+/// Tracks whether the Connections section is on screen, shared with a Connect request
+/// that's still waiting for your Mac.
+@MainActor
+private final class Presence {
+    var onScreen = true
 }

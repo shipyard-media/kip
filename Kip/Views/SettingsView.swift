@@ -59,7 +59,13 @@ struct SettingsView: View {
                 devices = await PairedDevicesSection.load(from: store)
                 sites = await AllowedSitesSection.load(from: store)
                 software = await AllowedSoftwareSection.load(from: store)
-                if let fresh = await ConnectionsSection.load(from: store) { github = fresh }
+                if store.isConnected {
+                    // A failed reload keeps the last status; being disconnected clears it.
+                    if let fresh = await ConnectionsSection.load(from: store) { github = fresh }
+                } else {
+                    github = nil
+                    gitHubSignIn = nil
+                }
                 if store.isConnected {
                     agents = try? await store.codingAgents()
                 } else {
