@@ -1,7 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-
+    "Conversations" : {
+      "comment" : "Title of the conversation list on iPhone and iPad"
+    }
   },
   "version" : "1.0"
 }

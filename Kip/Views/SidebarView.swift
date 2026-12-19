@@ -86,7 +86,12 @@ struct SidebarView: View {
         #else
         .listStyle(.plain)
         #endif
+        #if os(iOS)
+        .navigationTitle(listTitle)
+        .navigationBarTitleDisplayMode(sizeClass == .compact ? .inline : .automatic)
+        #else
         .navigationTitle("Kip")
+        #endif
         .searchable(text: $search, prompt: "Search")
         .overlay {
             #if os(iOS)
@@ -127,6 +132,17 @@ struct SidebarView: View {
         }
         .refreshable { await store.refresh() }
     }
+
+    #if os(iOS)
+    private var listTitle: String {
+        // agentName: wire to Named Agents (#29) when it lands; optional, nil-safe.
+        switch HeaderTitle.list(isSetUp: store.isSetUp, agentName: nil) {
+        case .none: ""
+        case .conversations: String(localized: "Conversations")
+        case .agent(let name): name
+        }
+    }
+    #endif
 
     private var moveAction: ((IndexSet, Int) -> Void)? {
         guard search.isEmpty else { return nil }
