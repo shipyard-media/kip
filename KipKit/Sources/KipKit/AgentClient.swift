@@ -144,6 +144,10 @@ public protocol AgentService: Sendable {
     func allowedSoftware() async throws -> [AllowedSoftware]
     /// Ask again before installing that kind of software.
     func removeAllowedSoftware(_ kind: String) async throws
+    /// Reminders and scheduled tasks: those waiting, and those that ended this week.
+    func schedule() async throws -> [ScheduledItem]
+    /// Cancels one that's still waiting. Gone already: no error.
+    func cancelScheduled(_ id: String) async throws
 
     // What the agent made (see `AgentPreview`).
 
@@ -232,6 +236,9 @@ public extension AgentService {
     // A test double or a Mac too old to install software.
     func allowedSoftware() async throws -> [AllowedSoftware] { throw AgentError.needsUpdate }
     func removeAllowedSoftware(_ kind: String) async throws { throw AgentError.needsUpdate }
+    // A test double or a Mac too old to keep reminders.
+    func schedule() async throws -> [ScheduledItem] { throw AgentError.needsUpdate }
+    func cancelScheduled(_ id: String) async throws { throw AgentError.needsUpdate }
     func models() async throws -> ModelList { ModelList(models: [], defaultAlias: nil) }
     func setDefaultModel(_ alias: String?) async throws { throw AgentError.notAllowed }
     func setModel(_ alias: String?, for conv: String) async throws { throw AgentError.notAllowed }
@@ -444,6 +451,7 @@ public struct AgentClient: AgentService {
             var attachments: [String]?
             var alias: String?
             let client = "kip"
+            var time_zone = TimeZone.current.identifier
         }
         struct Started: Decodable { var run: String }
         let safe = try Self.segment(conv)
@@ -558,6 +566,27 @@ public struct AgentClient: AgentService {
             try Self.check(response, body: nil)
         } catch AgentError.server(404, _) {
             // Already off the list.
+        }
+    }
+
+    // MARK: Reminders and scheduled tasks
+
+    public func schedule() async throws -> [ScheduledItem] {
+        struct List: Decodable { var items: [Lenient<ScheduledItem>] }
+        var request = makeRequest("GET", "v1/schedule")
+        if let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.percentEncodedQuery = "finished=1"
+            request.url = parts.url ?? url
+        }
+        return try await (perform(request) as List).items.compactMap(\.value)
+    }
+
+    public func cancelScheduled(_ id: String) async throws {
+        let safe = try Self.segment(id)
+        do {
+            try await sendWithoutBody("DELETE", "v1/schedule/\(safe)")
+        } catch AgentError.server(404, _) {
+            // Already gone.
         }
     }
 

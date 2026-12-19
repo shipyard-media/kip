@@ -37,6 +37,12 @@ public enum AgentEvent: Sendable, Equatable {
     case defaultModel(String)
     /// Today's use or the daily limit changed, from any device.
     case usage(UsageSummary)
+    /// A reminder or scheduled task was set, went off, finished or was cancelled (`change`:
+    /// added, fired, skipped, done, cancelled), here or on another device. `run` is the run
+    /// that set it, for `added`.
+    case schedule(change: String, item: ScheduledItem, run: String?)
+    /// A reminder went off: its words, in its conversation.
+    case reminder(conv: String, run: String?, id: String, text: String, late: Bool)
 
     struct Raw: Decodable {
         var type: String
@@ -66,6 +72,11 @@ public enum AgentEvent: Sendable, Equatable {
         var name: String?
         var `default`: String?
         var usage: Lenient<UsageSummary>?
+        // Lenient, so another event's fields of the same name never stop it decoding.
+        var item: Lenient<ScheduledItem>?
+        var id: Lenient<String>?
+        var text: Lenient<String>?
+        var late: Lenient<Bool>?
     }
 
     /// `run` is a run id string on most events and the whole run record on `run` events.
@@ -151,6 +162,14 @@ public enum AgentEvent: Sendable, Equatable {
         case "usage":
             guard let u = raw.usage?.value else { return nil }
             return .usage(u)
+        case "schedule":
+            guard let item = raw.item?.value, let change = raw.change else { return nil }
+            let run = raw.run?.id
+            return .schedule(change: change, item: item, run: run?.isEmpty == false ? run : nil)
+        case "reminder":
+            guard let conv = raw.conv, let id = raw.id?.value, let text = raw.text?.value else { return nil }
+            let run = raw.run?.id
+            return .reminder(conv: conv, run: run?.isEmpty == false ? run : nil, id: id, text: text, late: raw.late?.value ?? false)
         default:
             return nil
         }

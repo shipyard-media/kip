@@ -60,6 +60,24 @@ public final class ChatStore {
     public private(set) var modelOffers: [String: [ModelOffer]] = [:]
     /// The model picked for a new message before it's sent. nil: the default.
     public var newMessageModel: String?
+    /// Reminders and scheduled tasks: those waiting, soonest first, then those that ended this
+    /// week. Empty with a Mac too old to keep them.
+    public private(set) var scheduled: [ScheduledItem] = []
+    /// Whether the schedule is known: read from your Mac at least once since this device
+    /// connected to it, or your Mac said it keeps no reminders. Until then an empty list means
+    /// "not read yet", not "nothing scheduled", and this device's reminder notifications stay.
+    public private(set) var scheduleLoaded = false
+    /// Goes up whenever the schedule changes here: a schedule event, a cancel, a new pairing.
+    /// A read that started before the latest change doesn't replace what that change did.
+    private var scheduleRevision = 0
+    /// Which Mac this device is connected to, counted up on each pairing or disconnect, so an
+    /// answer from the previous Mac is ignored.
+    private var pairing = 0
+    /// The session used to reach a newly paired Mac; nil for the usual one. Tests set their own.
+    var connectSession: URLSession?
+    /// For each item, how many times a schedule event changed it, to tell whether a cancel's
+    /// item was changed elsewhere while the cancel was on its way.
+    private var itemChanges: [String: Int] = [:]
 
     /// Kip's own way to reach your Mac from anywhere, when the app has one. Set it before
     /// `start()`.
@@ -144,7 +162,7 @@ public final class ChatStore {
 
     /// Checks the agent answers with this address and token, then saves them and connects.
     public func connect(to address: AgentAddress) async throws {
-        let client = AgentClient(address: address, network: network)
+        let client = AgentClient(address: address, session: connectSession, network: network)
         let health = try await client.health()
         stop()
         saved?.save(address)
@@ -160,6 +178,11 @@ public final class ChatStore {
         opened = []
         approvals = []
         timedOut = []
+        // The previous Mac's reminders: its list, and whether it was read.
+        pairing += 1
+        scheduled = []
+        scheduleLoaded = false
+        itemChanges = [:]
         start()
     }
 
@@ -330,6 +353,10 @@ public final class ChatStore {
         thumbnails = [:]
         outgoing = [:]
         files = [:]
+        pairing += 1
+        scheduled = []
+        scheduleLoaded = false
+        itemChanges = [:]
     }
 
     /// Reloads the conversation list, the approvals and every open conversation.
@@ -358,6 +385,8 @@ public final class ChatStore {
                 if let run = conv.activeRun { activeRuns[conv.id] = run } else { activeRuns[conv.id] = nil }
             }
             for conv in opened { await load(conv) }
+            // After the conversations are shown: a slow answer here doesn't hold up the chat.
+            await refreshSchedule()
         } catch {
             note(error)
         }
@@ -501,6 +530,104 @@ public final class ChatStore {
         if let list = try? await service.models() { modelList = list }
     }
 
+    // MARK: Reminders and scheduled tasks
+
+    /// Whether your Mac keeps reminders: Settings lists them only then.
+    public var canSchedule: Bool {
+        agent?.capabilities.contains("schedule") == true
+    }
+
+    /// The reminders and tasks still waiting, soonest first.
+    public var upcoming: [ScheduledItem] {
+        scheduled.filter(\.isActive)
+    }
+
+    /// A reminder or task as it is now, by id, while your Mac still lists it.
+    public func scheduledItem(_ id: String) -> ScheduledItem? {
+        scheduled.first { $0.id == id }
+    }
+
+    /// Reads the list again. Quiet when it can't: what was known stays. An answer older than
+    /// the latest change here (a schedule event, a cancel) or from a previous pairing is
+    /// dropped, and the schedule counts as loaded only once a full list is applied. When your
+    /// Mac keeps no reminders, the list is known to be empty.
+    public func refreshSchedule() async {
+        guard let service, let agent else { return }
+        let mac = pairing
+        guard agent.capabilities.contains("schedule") else {
+            // Connected to a Mac without reminders: nothing of a previous Mac's stays.
+            scheduled = []
+            scheduleLoaded = true
+            return
+        }
+        // If the first read, before anything was loaded, is dropped because a schedule event
+        // or a cancel came in while it was waiting, read again: that event only added its own
+        // item, so the list here is partial until a full read is applied.
+        for _ in 0..<3 {
+            let revision = scheduleRevision
+            guard let list = try? await service.schedule(), mac == pairing else { return }
+            guard revision == scheduleRevision else {
+                if scheduleLoaded { return }
+                continue
+            }
+            scheduled = Self.ordered(list)
+            scheduleLoaded = true
+            return
+        }
+    }
+
+    /// Cancel, on a card or in Settings. It shows as cancelled at once, and comes back if your
+    /// Mac says no.
+    public func cancel(_ item: ScheduledItem) async {
+        guard let service else { return }
+        let mac = pairing
+        let previous = scheduled.first { $0.id == item.id }
+        let changes = itemChanges[item.id] ?? 0
+        if let i = scheduled.firstIndex(where: { $0.id == item.id }) {
+            scheduled[i].state = .cancelled
+            scheduled[i].next = nil
+            scheduled[i].upcoming = []
+            scheduled = Self.ordered(scheduled)
+            scheduleRevision += 1
+        }
+        do {
+            try await service.cancelScheduled(item.id)
+            // Read it back: an item that had already finished stays as it ended, not Cancelled.
+            if mac == pairing { await refreshSchedule() }
+        } catch {
+            guard mac == pairing else { return }
+            alert = message(for: error)
+            // Undo only this item, and only if nothing else changed it meanwhile; then read
+            // the list again in case your Mac did cancel it after all.
+            if (itemChanges[item.id] ?? 0) == changes,
+               let previous, let i = scheduled.firstIndex(where: { $0.id == item.id }),
+               scheduled[i].state == .cancelled {
+                scheduled[i] = previous
+                scheduled = Self.ordered(scheduled)
+                scheduleRevision += 1
+            }
+            await refreshSchedule()
+        }
+    }
+
+    /// Waiting ones first, soonest first; then the rest, as they were.
+    static func ordered(_ items: [ScheduledItem]) -> [ScheduledItem] {
+        let waiting = items.filter(\.isActive).sorted { ($0.next ?? .distantFuture) < ($1.next ?? .distantFuture) }
+        return waiting + items.filter { !$0.isActive }
+    }
+
+    private func upsert(_ item: ScheduledItem) {
+        scheduleRevision += 1
+        itemChanges[item.id, default: 0] += 1
+        var list = scheduled
+        if let i = list.firstIndex(where: { $0.id == item.id }) {
+            list[i] = item
+        } else {
+            list.append(item)
+        }
+        scheduled = Self.ordered(list)
+    }
+
     // MARK: Conversations
 
     public func title(of conv: String) -> String {
@@ -521,13 +648,23 @@ public final class ChatStore {
         guard let service else { return }
         do {
             let history = try await service.history(conv)
-            let local = (messages[conv] ?? []).filter { $0.status != .sent }
+            // Also keep reminder lines and cards that came in live while this was loading:
+            // they're already sent, but the history read may have started before them.
+            let local = (messages[conv] ?? []).filter { $0.status != .sent || $0.isReminder || $0.isScheduleCard }
             let saved = history.messages
             // Keep what's still on its way (a reply streaming in, a message being sent). A message
             // of yours that your Mac already saved, while this device was still waiting to hear
             // its run, is the same message: matched by its words and time, it shows once.
             messages[conv] = saved + local.filter { m in
                 !saved.contains { s in
+                    if m.isReminder || m.isScheduleCard {
+                        // A repeating reminder goes off again with the same id: only the same
+                        // occurrence, at about the same time, is the same line.
+                        guard (s.isReminder || s.isScheduleCard), s.isReminder == m.isReminder, s.about == m.about else { return false }
+                        if m.isScheduleCard { return true }
+                        guard let saved = s.date, let live = m.date else { return true }
+                        return abs(saved.timeIntervalSince(live)) < 120
+                    }
                     guard s.role == m.role, s.text == m.text else { return false }
                     if s.run == m.run { return true }
                     guard m.run == nil, m.role == .user, let sent = s.date, let mine = m.date else { return false }
@@ -1103,6 +1240,27 @@ public final class ChatStore {
             modelList.defaultAlias = alias
         case .usage(let summary):
             usage = summary
+        case .schedule(let change, let item, let run):
+            upsert(item)
+            if change == "added", opened.contains(item.conv),
+               !(messages[item.conv] ?? []).contains(where: { $0.about == item.id && $0.isScheduleCard }) {
+                // The card goes where the agent set it; your Mac's history has it there too.
+                messages[item.conv, default: []].append(
+                    ChatMessage(id: "schedule-\(item.id)", role: .assistant, text: item.text, run: run, date: Date(),
+                                kind: .schedule(item), about: item.id)
+                )
+            }
+            if item.kind == .task, change == "fired" || change == "done", opened.contains(item.conv) {
+                // The request it posted, and its reply as it comes.
+                Task { await load(item.conv) }
+            }
+        case .reminder(let conv, let run, let id, let text, let late):
+            guard opened.contains(conv) else { return }
+            messages[conv, default: []].append(
+                ChatMessage(id: "reminder-\(id)-\(UUID().uuidString)", role: .assistant, text: text, run: run,
+                            date: Date(), kind: .reminder(late: late), about: id)
+            )
+            bump(conv, title: nil)
         }
     }
 
@@ -1193,7 +1351,8 @@ public final class ChatStore {
 
     /// The checklist and talking to you show up in their own ways, not as steps.
     static func isQuiet(_ tool: String) -> Bool {
-        tool.hasPrefix("plan.") || WorkKind(tool: tool) == .ask
+        // A reminder shows as its own card instead.
+        tool.hasPrefix("plan.") || tool.hasPrefix("schedule.") || WorkKind(tool: tool) == .ask
     }
 
     /// Adds a step as it starts, and marks it done when it finishes.

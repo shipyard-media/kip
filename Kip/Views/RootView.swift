@@ -43,7 +43,12 @@ struct RootView: View {
         #if os(iOS)
         .sheet(isPresented: $navigator.showingSettings) {
             NavigationStack {
-                SettingsView()
+                if navigator.showingDemoReminders {
+                    Form { RemindersSection() }
+                        .navigationTitle("Reminders")
+                } else {
+                    SettingsView()
+                }
             }
         }
         #endif

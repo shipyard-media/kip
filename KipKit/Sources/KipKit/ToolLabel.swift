@@ -32,6 +32,13 @@ public enum ToolLabel {
                 ? String(localized: "Letting you know")
                 : String(localized: "Asking you")
         }
+        if name.hasPrefix("schedule.") || name.hasPrefix("schedule__") {
+            switch verb {
+            case "list": return String(localized: "Checking your reminders")
+            case "cancel": return String(localized: "Cancelling a reminder")
+            default: return String(localized: "Setting a reminder")
+            }
+        }
         if name.hasPrefix("skill") || verb.hasPrefix("skill") {
             return String(localized: "Looking up a skill")
         }

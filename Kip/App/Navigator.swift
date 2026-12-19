@@ -17,6 +17,8 @@ final class Navigator {
     var compactColumn: NavigationSplitViewColumn = .sidebar
     /// iPhone and iPad show Settings as a sheet; the Mac has its own Settings window.
     var showingSettings = false
+    /// Demo screenshots only: Settings opens on Reminders.
+    var showingDemoReminders = false
     /// A pairing link from Scan Code, or opened from outside the app (the Camera app, a
     /// pasted link), waiting in Settings for you to tap Pair.
     var pairing: PairingLink?
@@ -62,7 +64,7 @@ final class Navigator {
     }
 
     /// In demo mode (`KIP_DEMO=1`), `KIP_DEMO_SCREEN` picks what the window opens on, for
-    /// screenshots: list, conversation, approvals or settings; or, with nothing paired,
+    /// screenshots: list, conversation, approvals, settings or reminders; or, with nothing paired,
     /// unpaired (the first window) or pairing (Settings, ready to pair).
     static func initial(environment: [String: String] = ProcessInfo.processInfo.environment) -> Navigator {
         let nav = Navigator()
@@ -74,6 +76,10 @@ final class Navigator {
             nav.show(.approvals)
         case "settings", "pairing":
             nav.showingSettings = true
+        case "reminders":
+            // Settings › Reminders, opened straight away for screenshots.
+            nav.showingSettings = true
+            nav.showingDemoReminders = true
         default:
             break
         }

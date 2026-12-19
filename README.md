@@ -72,6 +72,12 @@ The microphone in the message field turns what you say into text as you speak. N
 - **Use This Mac for Dictation** (Mac Settings) downloads [WhisperKit](https://github.com/argmaxinc/WhisperKit)'s `openai_whisper-large-v3-v20240930_turbo_632MB` (Whisper large-v3 turbo, 632 MB) once into Application Support, and runs it on the Neural Engine. Kip on the Mac uses it for its own dictation too; with it off, the Mac uses the system's on-device recognition and tells phones it's off.
 - The Mac answers phones on a loopback WebSocket listener, and Kip's private network passes port 81 to it only while it also passes the agent's port. Before it takes any audio, the Mac checks the phone's token against its own agent (`GET /v1/health` with that token), so a removed device can't dictate.
 
+## Reminders and scheduled tasks
+
+Ask Kip to remind you of something, or to do something later or on a schedule ("every weekday at 8:30 remind me to stand up", "every morning at 7, check the weather"). The agent on your Mac keeps them (`GET /v1/schedule`) and fires them itself, so they go off with Kip closed: a reminder is written into its conversation, and a task posts its request there as a new message marked **Scheduled**. Each one shows as a card in the conversation with **Cancel**, and **Settings › Reminders** lists them all.
+
+Notifications are local, with no push server or Apple setup: each device puts every upcoming time on its own clock (`UNTimeIntervalNotificationTrigger`, up to 60 at once) and keeps that list in step with the Mac's whenever it hears of a change (`Kip/App/Notifications.swift`). So a reminder rings on the iPhone even when it can't reach the Mac. The cost is that one cancelled on another device while this one was closed can still ring here once. Kip never asks for notifications out of the blue: the first reminder's card says why and offers **Turn On Notifications** and **Not Now**, and only that tap brings up the system's question. With notifications off in Settings, the card says so and offers **Open Settings**.
+
 ## Building
 
 You need Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
