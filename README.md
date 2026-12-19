@@ -1,6 +1,6 @@
 # Kip
 
-Kip is the native Mac, iPhone and iPad app for messaging your own agent, which runs on your Mac. Under the hood that's Shipyard's [planloop](https://github.com/shipyard-media/planloop); people using Kip never need to know.
+Kip is the native Mac, iPhone and iPad app for messaging your own agent, which runs on your Mac. It's built on top of [planloop](https://github.com/shipyard-media/planloop), [exeat](https://github.com/shipyard-media/exeat), [musterbook](https://github.com/shipyard-media/musterbook) and [cronloop](https://github.com/shipyard-media/cronloop).
 
 It's a plain SwiftUI app meant to feel like it came with the system: system fonts and colors, SF Symbols, a sidebar on the Mac and iPad and a stack on iPhone, light and dark, Dynamic Type and VoiceOver.
 
