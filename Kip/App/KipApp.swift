@@ -42,8 +42,11 @@ struct KipApp: App {
                 .onChange(of: store.address?.url) { network.updateDoor() }
                 #endif
                 // Each upcoming reminder on this device's own clock, kept in step with your Mac.
-                .onChange(of: store.scheduled) { _, items in
-                    notifications.sync(items)
+                .onChange(of: store.scheduled) { _, _ in
+                    notifications.sync(from: store)
+                }
+                .onChange(of: store.scheduleLoaded) { _, _ in
+                    notifications.sync(from: store)
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
@@ -51,7 +54,7 @@ struct KipApp: App {
                         Task {
                             await notifications.refresh()
                             await store.refreshSchedule()
-                            notifications.sync(store.scheduled)
+                            notifications.sync(from: store)
                         }
                     }
                     if phase == .background { Task { await dictation.stop() } }

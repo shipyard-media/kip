@@ -134,7 +134,10 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(store.pendingApprovals.count, 4)
         let first = store.conversations[0].id
         await store.open(first)
-        XCTAssertEqual(store.messages[first]?.count, 4)
+        XCTAssertEqual(store.messages[first]?.count, 7, "four messages, a reminder card, a reminder and a scheduled request")
+        XCTAssertEqual(store.messages[first]?.filter(\.isScheduleCard).count, 1)
+        XCTAssertEqual(store.upcoming.count, 3, "demo mode lists its reminders")
+        XCTAssertTrue(store.scheduleLoaded)
         let sentTo = await store.send("Thanks!", in: first)
         XCTAssertEqual(sentTo, first)
         XCTAssertEqual(store.messages[first]?.last?.status, .sent)

@@ -102,6 +102,20 @@ public struct DemoAgent: AgentService {
         var messages = lines.enumerated().map { i, line in
             ChatMessage(id: "\(conv)#\(i)", role: line.0, text: line.1, run: "run_demo_\(i / 2)", date: Self.ago(line.2))
         }
+        if conv == Self.weather {
+            // Reminders and scheduled tasks, as planloop keeps them in a conversation: the card
+            // where it was set, a reminder going off, and a request a scheduled task posted.
+            let tennis = Self.demoSchedule[0]
+            let forecast = Self.demoSchedule[2]
+            messages += [
+                ChatMessage(id: "\(conv)#card", role: .assistant, text: tennis.text, run: "run_demo_1",
+                            date: Self.ago(4), kind: .schedule(tennis), about: tennis.id),
+                ChatMessage(id: "\(conv)#stretch", role: .assistant, text: "Stand up and stretch.", run: "run_demo_4",
+                            date: Self.ago(2), kind: .reminder(late: false), about: "sch_demo_stretch"),
+                ChatMessage(id: "\(conv)#forecast", role: .user, text: forecast.text, run: "run_demo_5",
+                            date: Self.ago(1), scheduled: forecast.id),
+            ]
+        }
         if conv == Self.trip {
             // A question you answered and something you allowed stay in the conversation.
             let run = "run_demo_9"
@@ -204,6 +218,31 @@ public struct DemoAgent: AgentService {
 
     public func removeDevice(_ id: String) async throws {}
     #endif
+
+    /// Demo reminders and scheduled tasks: one reminder once, one every weekday, and a task
+    /// every morning.
+    static var demoSchedule: [ScheduledItem] {
+        let calendar = Calendar.current
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: Date())) ?? Date()
+        func at(_ hour: Int, _ minute: Int = 0, days: Int = 0) -> Date {
+            calendar.date(byAdding: DateComponents(day: days, hour: hour, minute: minute), to: tomorrow) ?? tomorrow
+        }
+        let friday = calendar.nextDate(after: Date(), matching: DateComponents(hour: 9, weekday: 6), matchingPolicy: .nextTime) ?? at(9)
+        return [
+            ScheduledItem(id: "sch_demo_tennis", conv: weather, kind: .reminder, text: "Book the tennis court",
+                          when: "Friday at 9:00 AM", next: friday, upcoming: [friday]),
+            ScheduledItem(id: "sch_demo_stretch", conv: weather, kind: .reminder, text: "Stand up and stretch",
+                          when: "Tomorrow at 8:30 AM", repeats: "Every weekday at 8:30 AM", next: at(8, 30),
+                          upcoming: [at(8, 30), at(8, 30, days: 1), at(8, 30, days: 2)]),
+            ScheduledItem(id: "sch_demo_forecast", conv: weather, kind: .task, text: "Check the weekend forecast",
+                          when: "Tomorrow at 7:00 AM", repeats: "Every morning at 7:00 AM", next: at(7),
+                          upcoming: [at(7), at(7, days: 1)]),
+        ]
+    }
+
+    public func schedule() async throws -> [ScheduledItem] { Self.demoSchedule }
+
+    public func cancelScheduled(_ id: String) async throws {}
 
     public func events() -> AsyncStream<AgentStreamUpdate> {
         AsyncStream { continuation in

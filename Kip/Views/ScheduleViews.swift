@@ -15,7 +15,17 @@ struct ScheduleCard: View {
 
     @State private var working = false
 
-    private var current: ScheduledItem { store.scheduledItem(item.id) ?? item }
+    /// The item as it is now. Once the list has been read and no longer has it (it ended
+    /// more than a week ago), an old card doesn't look active again or offer Cancel.
+    private var current: ScheduledItem {
+        if let now = store.scheduledItem(item.id) { return now }
+        guard store.scheduleLoaded, item.isActive else { return item }
+        var ended = item
+        ended.state = .done
+        ended.next = nil
+        ended.upcoming = []
+        return ended
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -123,7 +133,7 @@ private struct NotificationOffer: View {
                     Button {
                         asking = true
                         Task {
-                            await notifications.turnOn(then: store.scheduled)
+                            await notifications.turnOn()
                             asking = false
                         }
                     } label: {
@@ -214,7 +224,7 @@ struct RemindersSection: View {
                 Label("Notifications are on", systemImage: "checkmark.circle")
             case .notAsked:
                 Button("Turn On Notifications") {
-                    Task { await notifications.turnOn(then: store.scheduled) }
+                    Task { await notifications.turnOn() }
                 }
             case .denied:
                 HStack {

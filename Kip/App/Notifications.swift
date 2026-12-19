@@ -38,23 +38,27 @@ final class Notifications: NSObject {
     private(set) var declined: Bool
 
     /// The most notifications one device keeps waiting; iOS keeps at most 64 for an app.
-    static let limit = 60
-    private static let prefix = "kip.schedule."
     private static let declinedKey = "kip.notifications.notNow"
 
     @ObservationIgnored private var showing: (String) -> Bool = { _ in false }
     @ObservationIgnored private var open: (String) -> Void = { _ in }
-    @ObservationIgnored private var lastSynced: [String: Date]?
+    /// Writes the pending notifications, one sync at a time.
+    @ObservationIgnored private let syncer = NotificationSync(center: SystemNotificationCenter())
+    /// The store, to read the schedule as it is when notifications are turned on.
+    @ObservationIgnored private weak var store: ChatStore?
 
     override init() {
         declined = UserDefaults.standard.bool(forKey: Self.declinedKey)
         super.init()
+        // Here, not in a view's task: a tap on a reminder that launches Kip from closed
+        // arrives as soon as the app starts.
+        UNUserNotificationCenter.current().delegate = self
     }
 
     /// Takes over the notification center's delegate: a reminder for the conversation you're
     /// reading stays quiet, and tapping one opens its conversation.
     func attach(to store: ChatStore, navigator: Navigator) {
-        UNUserNotificationCenter.current().delegate = self
+        self.store = store
         showing = { [weak navigator] conv in
             navigator?.selectedConversation == conv && Notifications.isActive
         }
@@ -74,6 +78,14 @@ final class Notifications: NSObject {
 
     /// Reads what the system says now (you may have changed it in Settings).
     func refresh() async {
+        // Screenshots in demo mode: KIP_DEMO_NOTIFICATIONS=notAsked or denied shows the card's
+        // notification offer in that state, whatever this device's setting is.
+        let environment = ProcessInfo.processInfo.environment
+        if environment["KIP_DEMO"] == "1", let demo = environment["KIP_DEMO_NOTIFICATIONS"] {
+            permission = demo == "denied" ? .denied : .notAsked
+            declined = false
+            return
+        }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         switch settings.authorizationStatus {
         case .notDetermined: permission = .notAsked
@@ -83,11 +95,12 @@ final class Notifications: NSObject {
     }
 
     /// Turn On Notifications: the system's own question, asked only now.
-    func turnOn(then items: [ScheduledItem]) async {
+    func turnOn() async {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
         await refresh()
-        lastSynced = nil
-        sync(items)
+        syncer.invalidate()
+        // The list as it is now, not as it was before the system's question opened.
+        if let store { sync(from: store) }
     }
 
     /// Not Now on a card.
@@ -117,35 +130,16 @@ final class Notifications: NSObject {
     }
 
     /// Puts each upcoming time on this device's clock, and takes off what's no longer coming.
-    /// Does nothing until notifications are allowed.
-    func sync(_ items: [ScheduledItem]) {
-        guard permission == .allowed else { return }
-        let now = Date()
-        var wanted: [(id: String, item: ScheduledItem, date: Date)] = []
-        for item in items where item.isActive {
-            for (i, date) in item.upcoming.enumerated() where date > now {
-                wanted.append(("\(Self.prefix)\(item.id).\(i)", item, date))
-            }
-        }
-        wanted.sort { $0.date < $1.date }
-        wanted = Array(wanted.prefix(Self.limit))
-        let plan = Dictionary(wanted.map { ($0.id, $0.date) }, uniquingKeysWith: { a, _ in a })
-        guard plan != lastSynced else { return }
-        lastSynced = plan
-        let center = UNUserNotificationCenter.current()
-        Task {
-            let pending = await center.pendingNotificationRequests()
-            let ours = pending.map(\.identifier).filter { $0.hasPrefix(Self.prefix) }
-            center.removePendingNotificationRequests(withIdentifiers: ours.filter { plan[$0] == nil })
-            for want in wanted {
-                let request = UNNotificationRequest(identifier: want.id, content: Self.content(for: want.item),
-                                                    trigger: Self.trigger(at: want.date))
-                try? await center.add(request)
-            }
-        }
+    /// Does nothing until notifications are allowed, or until the schedule has actually been
+    /// read from your Mac: an empty list that was never loaded (offline at launch) isn't
+    /// "nothing scheduled", and must not remove the reminders already set on this device.
+    func sync(from store: ChatStore) {
+        guard permission == .allowed, store.scheduleLoaded else { return }
+        let items = store.scheduled
+        Task { await syncer.sync(items) }
     }
 
-    private static func content(for item: ScheduledItem) -> UNMutableNotificationContent {
+    fileprivate static func content(for item: ScheduledItem) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         switch item.kind {
         case .reminder:
@@ -161,7 +155,7 @@ final class Notifications: NSObject {
     }
 
     /// The moment itself, so a trip to another time zone doesn't move it.
-    private static func trigger(at date: Date) -> UNNotificationTrigger {
+    fileprivate static func trigger(at date: Date) -> UNNotificationTrigger {
         UNTimeIntervalNotificationTrigger(timeInterval: max(1, date.timeIntervalSinceNow), repeats: false)
     }
 }
@@ -171,9 +165,12 @@ extension Notifications: UNUserNotificationCenterDelegate {
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         let conv = notification.request.content.userInfo["conv"] as? String
         Task { @MainActor in
-            // Reading that conversation already: it shows there, so no banner.
+            // Reading that conversation already: it shows there, so no banner. Unless the Mac
+            // can't be reached: then the reminder isn't written into the conversation, and
+            // without a banner it would go unseen.
             let reading = conv.map { self.showing($0) } ?? false
-            completionHandler(reading ? [.list] : [.banner, .list, .sound])
+            let reached = self.store?.connection == .connected
+            completionHandler(reading && reached ? [.list] : [.banner, .list, .sound])
         }
     }
 
@@ -184,5 +181,23 @@ extension Notifications: UNUserNotificationCenterDelegate {
             if let conv { self.open(conv) }
             completionHandler()
         }
+    }
+}
+
+/// UNUserNotificationCenter, for NotificationSync.
+@MainActor
+struct SystemNotificationCenter: LocalNotificationCenter {
+    func pendingIdentifiers() async -> [String] {
+        await UNUserNotificationCenter.current().pendingNotificationRequests().map(\.identifier)
+    }
+
+    func removePending(identifiers: [String]) async {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
+    }
+
+    func add(identifier: String, item: ScheduledItem, at date: Date) async throws {
+        let request = UNNotificationRequest(identifier: identifier, content: Notifications.content(for: item),
+                                            trigger: Notifications.trigger(at: date))
+        try await UNUserNotificationCenter.current().add(request)
     }
 }

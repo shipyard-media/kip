@@ -63,6 +63,21 @@ public final class ChatStore {
     /// Reminders and scheduled tasks: those waiting, soonest first, then those that ended this
     /// week. Empty with a Mac too old to keep them.
     public private(set) var scheduled: [ScheduledItem] = []
+    /// Whether the schedule is known: read from your Mac at least once since this device
+    /// connected to it, or your Mac said it keeps no reminders. Until then an empty list means
+    /// "not read yet", not "nothing scheduled", and this device's reminder notifications stay.
+    public private(set) var scheduleLoaded = false
+    /// Goes up whenever the schedule changes here: a schedule event, a cancel, a new pairing.
+    /// A read that started before the latest change doesn't replace what that change did.
+    private var scheduleRevision = 0
+    /// Which Mac this device is connected to, counted up on each pairing or disconnect, so an
+    /// answer from the previous Mac is ignored.
+    private var pairing = 0
+    /// The session used to reach a newly paired Mac; nil for the usual one. Tests set their own.
+    var connectSession: URLSession?
+    /// For each item, how many times a schedule event changed it, to tell whether a cancel's
+    /// item was changed elsewhere while the cancel was on its way.
+    private var itemChanges: [String: Int] = [:]
 
     /// Kip's own way to reach your Mac from anywhere, when the app has one. Set it before
     /// `start()`.
@@ -147,7 +162,7 @@ public final class ChatStore {
 
     /// Checks the agent answers with this address and token, then saves them and connects.
     public func connect(to address: AgentAddress) async throws {
-        let client = AgentClient(address: address, network: network)
+        let client = AgentClient(address: address, session: connectSession, network: network)
         let health = try await client.health()
         stop()
         saved?.save(address)
@@ -163,6 +178,11 @@ public final class ChatStore {
         opened = []
         approvals = []
         timedOut = []
+        // The previous Mac's reminders: its list, and whether it was read.
+        pairing += 1
+        scheduled = []
+        scheduleLoaded = false
+        itemChanges = [:]
         start()
     }
 
@@ -333,7 +353,10 @@ public final class ChatStore {
         thumbnails = [:]
         outgoing = [:]
         files = [:]
+        pairing += 1
         scheduled = []
+        scheduleLoaded = false
+        itemChanges = [:]
     }
 
     /// Reloads the conversation list, the approvals and every open conversation.
@@ -347,7 +370,6 @@ public final class ChatStore {
             async let waiting = service.approvals()
             let (convs, pending) = try await (list, waiting)
             await loadModels()
-            await refreshSchedule()
             // The agent keeps your own order, like channels: new conversations on top, and a
             // reply never moves one.
             conversations = convs
@@ -363,6 +385,8 @@ public final class ChatStore {
                 if let run = conv.activeRun { activeRuns[conv.id] = run } else { activeRuns[conv.id] = nil }
             }
             for conv in opened { await load(conv) }
+            // After the conversations are shown: a slow answer here doesn't hold up the chat.
+            await refreshSchedule()
         } catch {
             note(error)
         }
@@ -517,28 +541,56 @@ public final class ChatStore {
         scheduled.first { $0.id == id }
     }
 
-    /// Reads the list again. Quiet when it can't: what was known stays.
+    /// Reads the list again. Quiet when it can't: what was known stays. An answer older than
+    /// the latest change here (a schedule event, a cancel) or from a previous pairing is
+    /// dropped. When your Mac keeps no reminders, the list is known to be empty.
     public func refreshSchedule() async {
-        guard let service, canSchedule else { return }
-        if let list = try? await service.schedule() { scheduled = Self.ordered(list) }
+        guard let service, let agent else { return }
+        let mac = pairing
+        guard agent.capabilities.contains("schedule") else {
+            // Connected to a Mac without reminders: nothing of a previous Mac's stays.
+            scheduled = []
+            scheduleLoaded = true
+            return
+        }
+        let revision = scheduleRevision
+        guard let list = try? await service.schedule(), mac == pairing else { return }
+        scheduleLoaded = true
+        guard revision == scheduleRevision else { return }
+        scheduled = Self.ordered(list)
     }
 
     /// Cancel, on a card or in Settings. It shows as cancelled at once, and comes back if your
     /// Mac says no.
     public func cancel(_ item: ScheduledItem) async {
         guard let service else { return }
-        let before = scheduled
+        let mac = pairing
+        let previous = scheduled.first { $0.id == item.id }
+        let changes = itemChanges[item.id] ?? 0
         if let i = scheduled.firstIndex(where: { $0.id == item.id }) {
             scheduled[i].state = .cancelled
             scheduled[i].next = nil
             scheduled[i].upcoming = []
             scheduled = Self.ordered(scheduled)
+            scheduleRevision += 1
         }
         do {
             try await service.cancelScheduled(item.id)
+            // Read it back: an item that had already finished stays as it ended, not Cancelled.
+            if mac == pairing { await refreshSchedule() }
         } catch {
-            scheduled = before
+            guard mac == pairing else { return }
             alert = message(for: error)
+            // Undo only this item, and only if nothing else changed it meanwhile; then read
+            // the list again in case your Mac did cancel it after all.
+            if (itemChanges[item.id] ?? 0) == changes,
+               let previous, let i = scheduled.firstIndex(where: { $0.id == item.id }),
+               scheduled[i].state == .cancelled {
+                scheduled[i] = previous
+                scheduled = Self.ordered(scheduled)
+                scheduleRevision += 1
+            }
+            await refreshSchedule()
         }
     }
 
@@ -549,6 +601,8 @@ public final class ChatStore {
     }
 
     private func upsert(_ item: ScheduledItem) {
+        scheduleRevision += 1
+        itemChanges[item.id, default: 0] += 1
         var list = scheduled
         if let i = list.firstIndex(where: { $0.id == item.id }) {
             list[i] = item
@@ -578,13 +632,23 @@ public final class ChatStore {
         guard let service else { return }
         do {
             let history = try await service.history(conv)
-            let local = (messages[conv] ?? []).filter { $0.status != .sent }
+            // Also keep reminder lines and cards that came in live while this was loading:
+            // they're already sent, but the history read may have started before them.
+            let local = (messages[conv] ?? []).filter { $0.status != .sent || $0.isReminder || $0.isScheduleCard }
             let saved = history.messages
             // Keep what's still on its way (a reply streaming in, a message being sent). A message
             // of yours that your Mac already saved, while this device was still waiting to hear
             // its run, is the same message: matched by its words and time, it shows once.
             messages[conv] = saved + local.filter { m in
                 !saved.contains { s in
+                    if m.isReminder || m.isScheduleCard {
+                        // A repeating reminder goes off again with the same id: only the same
+                        // occurrence, at about the same time, is the same line.
+                        guard (s.isReminder || s.isScheduleCard), s.isReminder == m.isReminder, s.about == m.about else { return false }
+                        if m.isScheduleCard { return true }
+                        guard let saved = s.date, let live = m.date else { return true }
+                        return abs(saved.timeIntervalSince(live)) < 120
+                    }
                     guard s.role == m.role, s.text == m.text else { return false }
                     if s.run == m.run { return true }
                     guard m.run == nil, m.role == .user, let sent = s.date, let mine = m.date else { return false }
