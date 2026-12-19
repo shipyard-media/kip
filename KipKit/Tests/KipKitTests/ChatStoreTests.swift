@@ -206,6 +206,19 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(store.messages["c"]?.first?.status, .sent)
     }
 
+    func testHeaderTitlesInTheDemoStore() async throws {
+        let unpaired = ChatStore.live(environment: ["KIP_DEMO": "1", "KIP_DEMO_SCREEN": "unpaired"])
+        XCTAssertEqual(HeaderTitle.list(isSetUp: unpaired.isSetUp, agentName: nil), .none)
+
+        let store = ChatStore.live(environment: ["KIP_DEMO": "1"])
+        await store.refresh()
+        let id = try XCTUnwrap(store.conversations.first?.id)
+        XCTAssertEqual(HeaderTitle.list(isSetUp: store.isSetUp, agentName: nil), .conversations)
+
+        store.apply(.conversationRenamed(conv: id, title: "Updated forecast", renamed: true))
+        XCTAssertEqual(store.title(of: id), "Updated forecast")
+    }
+
     func testDemoScreensCanStartWithNothingPaired() {
         for screen in ["pairing", "unpaired"] {
             let store = ChatStore.live(environment: ["KIP_DEMO": "1", "KIP_DEMO_SCREEN": screen])

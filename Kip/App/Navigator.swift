@@ -23,6 +23,8 @@ final class Navigator {
     var showingProfileMenu = false
     var showingModelsAndConnections = false
     var showingSettings = false
+    /// iPhone and iPad: the Settings tab to open once the profile popover has finished closing.
+    var settingsAfterProfileMenu: SettingsTab?
     /// Demo screenshots only: Settings opens on Reminders.
     var showingDemoReminders = false
     /// A pairing link from Scan Code, or opened from outside the app (the Camera app, a

@@ -47,16 +47,31 @@ struct ProfileFooter: View {
             ProfileMenu(name: name, status: status)
                 #if os(iOS)
                 .presentationCompactAdaptation(.popover)
+                // Runs once the popover's content has left the screen, after it closes.
+                .onDisappear(perform: openSettingsAfterMenu)
                 #endif
         }
         .task {
             // AppKit and iPadOS split-view skip presenting a popover whose binding starts true
             // before the sidebar is mounted. Re-triggering once it appears makes demo mode show it.
-            guard navigator.showingProfileMenu else { return }
+            guard DemoScreen(environment: ProcessInfo.processInfo.environment) == .profile,
+                  navigator.showingProfileMenu else { return }
             navigator.showingProfileMenu = false
-            try? await Task.sleep(for: .milliseconds(500))
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard !Task.isCancelled else { return }
             navigator.showingProfileMenu = true
         }
+    }
+
+    /// Opens Settings once the profile popover has finished closing. On iPhone and iPad,
+    /// showing the Settings sheet while the popover is still closing can drop the sheet.
+    private func openSettingsAfterMenu() {
+        #if os(iOS)
+        guard let tab = navigator.settingsAfterProfileMenu else { return }
+        navigator.settingsAfterProfileMenu = nil
+        navigator.showingModelsAndConnections = tab == .connections
+        navigator.showingSettings = true
+        #endif
     }
 
     @ViewBuilder
@@ -158,13 +173,14 @@ struct ProfileMenu: View {
     }
 
     private func settings(_ tab: SettingsTab) {
-        navigator.showingProfileMenu = false
         #if os(macOS)
+        navigator.showingProfileMenu = false
         navigator.settingsTab = tab
         openSettings()
         #else
-        navigator.showingModelsAndConnections = tab == .connections
-        navigator.showingSettings = true
+        // Close the popover first; the footer opens Settings when it has finished closing.
+        navigator.settingsAfterProfileMenu = tab
+        navigator.showingProfileMenu = false
         #endif
     }
 }

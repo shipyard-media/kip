@@ -7,6 +7,9 @@
     "Connected to your Mac" : {
 
     },
+    "Conversations" : {
+      "comment" : "Title of the conversation list on iPhone and iPad"
+    },
     "Connecting through Tailscale…" : {
 
     },
