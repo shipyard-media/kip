@@ -807,6 +807,171 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertFalse(store.messages["a"]?.contains { $0.status == .queued || $0.status == .sending } ?? true)
     }
 
+    func testErrorCardStaysWhenQueuedFollowUpStartsAfterError() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        await store.send("Follow up", in: "a")
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "queued")))
+
+        // run_1 fails, and your Mac starts the queued follow-up right away.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "error", error: "model unreachable")))
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "running")))
+        XCTAssertEqual(store.activeRuns["a"], "run_2")
+        XCTAssertEqual(store.runErrors["a"], "model unreachable", "the failed run's error card stays visible")
+        XCTAssertEqual(store.messages["a"]?.last?.status, .sent)
+
+        // Sending again clears it, as before.
+        await store.send("Again", in: "a")
+        XCTAssertNil(store.runErrors["a"])
+    }
+
+    func testLimitCardStaysWhenQueuedFollowUpStartsAfterLimit() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        await store.send("Follow up", in: "a")
+
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "limit", limit: UsageLimitHit(kind: .tokens))))
+        XCTAssertNotNil(store.limitHits["a"])
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "running")))
+        XCTAssertEqual(store.activeRuns["a"], "run_2")
+        XCTAssertNotNil(store.limitHits["a"], "the usage-limit card stays visible")
+    }
+
+    func testErrorCardStaysWhenFollowUpStartsBeforeItsReceipt() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        agent.holdSends = true
+        let sending = Task { await store.send("Follow up", in: "a") }
+        await waitForHeldSend(agent)
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "error", error: "model unreachable")))
+        // Your follow-up is echoed back and its run starts before its receipt arrives.
+        store.apply(.userMessage(conv: "a", run: "run_2", content: "Follow up"))
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "running")))
+        XCTAssertEqual(store.runErrors["a"], "model unreachable")
+
+        agent.holdSends = false
+        agent.releaseSends()
+        await sending.value
+        XCTAssertEqual(store.runErrors["a"], "model unreachable")
+        XCTAssertEqual(store.messages["a"]?.last?.status, .sent)
+    }
+
+    func testNewRunThatWasNotQueuedStillClearsTheErrorCard() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [SendReceipt(run: "run_1", queued: false)]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "error", error: "model unreachable")))
+        XCTAssertEqual(store.runErrors["a"], "model unreachable")
+        // A new request from another device starts a run that was never queued.
+        store.apply(.userMessage(conv: "a", run: "run_9", content: "From my phone"))
+        store.apply(.run(RunInfo(id: "run_9", conv: "a", state: "running")))
+        XCTAssertNil(store.runErrors["a"])
+    }
+
+    func testReloadDropsQueuedFollowUpCancelledOnAnotherDevice() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        await store.send("Follow up", in: "a")
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .queued])
+
+        // The follow-up is cancelled on another device while this one misses the event.
+        // History no longer lists run_2 anywhere, and run_1 has finished.
+        agent.stubbedHistory["a"] = ConversationHistory(
+            id: "a",
+            messages: [
+                ChatMessage(id: "a#1", role: .user, text: "First", run: "run_1", status: .sent),
+                ChatMessage(id: "a#2", role: .assistant, text: "Reply 1", run: "run_1", status: .sent),
+            ],
+            queued: [],
+            activeRun: nil
+        )
+        await store.refresh()
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Reply 1"])
+        XCTAssertFalse(store.messages["a"]?.contains { $0.status == .queued } ?? true)
+
+        // Later replies land at the end, not above a stuck Queued bubble.
+        store.apply(.run(RunInfo(id: "run_3", conv: "a", state: "running")))
+        store.apply(.notify(conv: "a", run: "run_3", message: "On it."))
+        store.apply(.message(conv: "a", run: "run_3", delta: nil, content: "Reply 3"))
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Reply 1", "On it.", "Reply 3"])
+
+        // And a new message sent now isn't treated as waiting behind a run.
+        await store.send("Next", in: "a")
+        XCTAssertEqual(store.messages["a"]?.last?.sentWhileBusy, false)
+    }
+
+    func testReloadKeepsQueuedFollowUpThatHistoryStillLists() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        await store.send("Follow up", in: "a")
+        agent.stubbedHistory["a"] = ConversationHistory(
+            id: "a",
+            messages: [ChatMessage(id: "a#1", role: .user, text: "First", run: "run_1", status: .sent)],
+            queued: [ChatMessage(id: "a#queued-run_2", role: .user, text: "Follow up", run: "run_2", status: .queued)],
+            activeRun: "run_1"
+        )
+        await store.refresh()
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Follow up"])
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .queued])
+    }
+
+    func testCancellingQueuedFollowUpThatAlreadyStartedDoesNotStopIt() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        await store.send("Follow up", in: "a")
+        // The menu was opened while run_2 was queued, but it starts before Cancel is tapped.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "done")))
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "running")))
+        await store.cancelQueued(run: "run_2", in: "a")
+        XCTAssertFalse(agent.calls.contains("cancel run_2"))
+        XCTAssertEqual(store.activeRuns["a"], "run_2")
+    }
+
     func testCancellingQueuedRunDoesNotDisturbActiveRun() async {
         let agent = FakeAgent()
         agent.sendReceipts = [
