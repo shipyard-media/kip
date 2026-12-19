@@ -9,14 +9,22 @@ enum SidebarItem: Hashable {
     case newMessage
 }
 
+enum SettingsTab: Hashable { case general, codingAgents, usage, reminders, connections, devices }
+
 /// Where you are in the app, shared by the window, its menu commands and Settings.
 @Observable
 @MainActor
 final class Navigator {
     var selection: SidebarItem?
+    var columnVisibility: NavigationSplitViewVisibility = .automatic
     var compactColumn: NavigationSplitViewColumn = .sidebar
     /// iPhone and iPad show Settings as a sheet; the Mac has its own Settings window.
+    var settingsTab: SettingsTab = .general
+    var showingProfileMenu = false
+    var showingModelsAndConnections = false
     var showingSettings = false
+    /// iPhone and iPad: the Settings tab to open once the profile popover has finished closing.
+    var settingsAfterProfileMenu: SettingsTab?
     /// Demo screenshots only: Settings opens on Reminders.
     var showingDemoReminders = false
     /// A pairing link from Scan Code, or opened from outside the app (the Camera app, a
@@ -68,15 +76,19 @@ final class Navigator {
     /// unpaired (the first window) or pairing (Settings, ready to pair).
     static func initial(environment: [String: String] = ProcessInfo.processInfo.environment) -> Navigator {
         let nav = Navigator()
-        guard environment["KIP_DEMO"] == "1" else { return nav }
-        switch environment["KIP_DEMO_SCREEN"] {
-        case "conversation":
+        switch DemoScreen(environment: environment) {
+        case .list:
+            nav.columnVisibility = .all
+        case .profile:
+            nav.columnVisibility = .all
+            nav.showingProfileMenu = true
+        case .conversation:
             nav.show(.conversation("conv_demo_weather"))
-        case "approvals":
+        case .approvals:
             nav.show(.approvals)
-        case "settings", "pairing":
+        case .settings, .pairing:
             nav.showingSettings = true
-        case "reminders":
+        case .reminders:
             // Settings › Reminders, opened straight away for screenshots.
             nav.showingSettings = true
             nav.showingDemoReminders = true

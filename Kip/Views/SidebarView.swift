@@ -111,7 +111,7 @@ struct SidebarView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            ConnectionFooter()
+            ProfileFooter()
         }
         .toolbar {
             #if os(iOS)
@@ -157,51 +157,6 @@ struct SidebarView: View {
         return store.conversations.filter { conversation in
             if conversation.title?.localizedStandardContains(trimmed) == true { return true }
             return store.messages[conversation.id]?.contains { $0.text.localizedStandardContains(trimmed) } ?? false
-        }
-    }
-}
-
-/// Mail-style status line under the list: whether the agent can be reached.
-private struct ConnectionFooter: View {
-    @Environment(ChatStore.self) private var store
-
-    var body: some View {
-        if let text {
-            HStack(spacing: 6) {
-                if store.connection == .connecting {
-                    ProgressView().controlSize(.mini)
-                } else if case .offline = store.connection {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.yellow)
-                        .accessibilityHidden(true)
-                }
-                Text(text)
-                    .lineLimit(2)
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .padding(.horizontal)
-            .accessibilityElement(children: .combine)
-        }
-    }
-
-    private var text: String? {
-        switch store.connection {
-        case .notSetUp:
-            return nil
-        case .connecting:
-            return String(localized: "Connecting…")
-        case .connected:
-            #if os(macOS)
-            // Kip on the Mac runs here, so there's nothing to report while all is well.
-            return nil
-            #else
-            return String(localized: "Connected to your Mac")
-            #endif
-        case .offline(let why):
-            return why
         }
     }
 }

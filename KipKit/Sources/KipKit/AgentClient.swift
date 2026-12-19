@@ -96,6 +96,8 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
 
 /// The calls Kip makes. `ChatStore` talks to this, so previews and tests can stand in a fake.
 public protocol AgentService: Sendable {
+    func profile() async throws -> UserProfile?
+    func setProfile(displayName: String?) async throws -> UserProfile
     func health() async throws -> AgentHealth
     func conversations() async throws -> [ConversationSummary]
     func createConversation() async throws -> String
@@ -229,6 +231,8 @@ public extension AgentService {
     func approve(_ id: String, always: Bool) async throws { try await approve(id) }
     func allowedSites() async throws -> [String] { [] }
     // A test double or a Mac too old to keep a limit Kip can change.
+    func profile() async throws -> UserProfile? { nil }
+    func setProfile(displayName: String?) async throws -> UserProfile { throw AgentError.needsUpdate }
     func usage() async throws -> UsageSummary { throw AgentError.needsUpdate }
     func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary { throw AgentError.needsUpdate }
     func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary { throw AgentError.needsUpdate }
@@ -612,6 +616,19 @@ public struct AgentClient: AgentService {
         } catch AgentError.server(404, _) {
             // Already off the list.
         }
+    }
+
+    public func profile() async throws -> UserProfile? {
+        do {
+            let profile: UserProfile = try await get("v1/profile")
+            return profile
+        } catch AgentError.server(404, _) {
+            return nil
+        }
+    }
+
+    public func setProfile(displayName: String?) async throws -> UserProfile {
+        return try await send("PUT", "v1/profile", body: ["display_name": displayName])
     }
 
     // MARK: Usage

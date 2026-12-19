@@ -51,8 +51,8 @@ if [ -d "$ios_app" ]; then
   [ -n "$iphone" ] || iphone=$(device "iPhone")
   ipad=$(device "iPad Pro")
   [ -n "$ipad" ] || ipad=$(device "iPad")
-  [ -n "$iphone" ] && shoot_ios iphone "$iphone" list conversation approvals settings pairing unpaired
-  [ -n "$ipad" ] && shoot_ios ipad "$ipad" list conversation approvals
+  [ -n "$iphone" ] && shoot_ios iphone "$iphone" list profile conversation approvals settings pairing unpaired
+  [ -n "$ipad" ] && shoot_ios ipad "$ipad" list profile conversation approvals settings unpaired
   # A foldable iPhone, if this Xcode has one: made from its device type when no simulator exists.
   duo=$(device "iPhone Duo")
   if [ -z "$duo" ]; then
@@ -75,24 +75,26 @@ if [ -d "$mac_app" ]; then
   # The shell can't record other apps' windows on a hosted runner (screencapture shows only the
   # desktop), so the app draws its own window and prints it as base64 (Kip/App/WindowSnapshot.swift).
   for appearance in light dark; do
-    log=$(mktemp)
-    KIP_DEMO=1 KIP_DEMO_SCREEN=conversation KIP_DEMO_APPEARANCE="$appearance" KIP_SNAPSHOT=1 \
-      "$mac_app/Contents/MacOS/Kip" >"$log" 2>&1 &
-    pid=$!
-    for _ in $(seq 1 30); do
-      kill -0 "$pid" 2>/dev/null || break
-      sleep 1
+    for screen in list profile settings unpaired conversation; do
+      log=$(mktemp)
+      KIP_DEMO=1 KIP_DEMO_SCREEN="$screen" KIP_DEMO_APPEARANCE="$appearance" KIP_SNAPSHOT=1 \
+        "$mac_app/Contents/MacOS/Kip" >"$log" 2>&1 &
+      pid=$!
+      for _ in $(seq 1 30); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+      done
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      shot="$out/mac-$screen-$appearance.png"
+      awk '/^KIP_SNAPSHOT_END$/ {p=0} p {print} /^KIP_SNAPSHOT_BEGIN$/ {p=1}' "$log" | base64 -D >"$shot" || true
+      if [ ! -s "$shot" ]; then
+        rm -f "$shot"
+        echo "no Mac screenshot ($screen, $appearance); the app printed:" >&2
+        grep -v '^[A-Za-z0-9+/=]*$' "$log" | tail -40 >&2 || true
+      fi
+      rm -f "$log"
     done
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-    shot="$out/mac-conversation-$appearance.png"
-    awk '/^KIP_SNAPSHOT_END$/ {p=0} p {print} /^KIP_SNAPSHOT_BEGIN$/ {p=1}' "$log" | base64 -D >"$shot" || true
-    if [ ! -s "$shot" ]; then
-      rm -f "$shot"
-      echo "no Mac screenshot ($appearance); the app printed:" >&2
-      grep -v '^[A-Za-z0-9+/=]*$' "$log" | tail -40 >&2 || true
-    fi
-    rm -f "$log"
   done
 fi
 
