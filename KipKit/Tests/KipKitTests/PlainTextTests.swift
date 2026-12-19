@@ -20,3 +20,14 @@ final class PlainTextTests: XCTestCase {
         XCTAssertEqual(PlainText.preview(""), "")
     }
 }
+
+final class ConversationTitleTests: XCTestCase {
+    func testLongFirstMessagesBecomeShortTitles() {
+        XCTAssertEqual(PlainText.title("Build a small web page that uses https://github.com/IanCadle/Ultra-Water and has a tug boat floating in the sea"),
+                       "Build a small web page that uses\u{2026}")
+        XCTAssertEqual(PlainText.title("Look at https://github.com/IanCadle/Ultra-Water"), "Look at Ultra-Water")
+        XCTAssertEqual(PlainText.title("Read https://example.com/ please"), "Read example.com please")
+        XCTAssertEqual(PlainText.title("Weekend plans"), "Weekend plans")
+        XCTAssertEqual(PlainText.title("  Two\n lines  "), "Two lines")
+    }
+}

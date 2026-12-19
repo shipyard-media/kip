@@ -37,20 +37,26 @@ public struct AgentHealth: Decodable, Hashable, Sendable {
 public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
     public var id: String
     public var title: String?
+    /// The title is a name you gave it, not the agent's suggestion or the first message.
+    public var renamed: Bool
     public var runs: Int
     public var lastRun: String?
     public var updated: Date?
     public var activeRun: String?
+    /// The model this conversation keeps. nil: it follows the app-wide default.
+    public var alias: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, runs, updated
+        case id, title, renamed, runs, updated, alias
         case lastRun = "last_run"
         case activeRun = "active_run"
     }
 
-    public init(id: String, title: String?, runs: Int = 0, lastRun: String? = nil, updated: Date? = nil, activeRun: String? = nil) {
+    public init(id: String, title: String?, renamed: Bool = false, runs: Int = 0, lastRun: String? = nil, updated: Date? = nil, activeRun: String? = nil, alias: String? = nil) {
+        self.alias = alias
         self.id = id
         self.title = title
+        self.renamed = renamed
         self.runs = runs
         self.lastRun = lastRun
         self.updated = updated
@@ -61,10 +67,12 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         title = try c.decodeIfPresent(String.self, forKey: .title)
+        renamed = try c.decodeIfPresent(Bool.self, forKey: .renamed) ?? false
         runs = try c.decodeIfPresent(Int.self, forKey: .runs) ?? 0
         lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)
         updated = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .updated))
         activeRun = try c.decodeIfPresent(String.self, forKey: .activeRun)
+        alias = try c.decodeIfPresent(String.self, forKey: .alias)
     }
 }
 
@@ -85,50 +93,155 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
         case streaming
     }
 
+    /// Most rows are plain messages. The rest keep what waited for you in the conversation
+    /// once it's answered: the agent's question, your answer, or what you decided.
+    public enum Kind: Hashable, Sendable {
+        case message
+        /// The agent asked you this (the text). Shown as its message once you've answered.
+        case question
+        /// Your answer to a question (the text).
+        case answer
+        /// One line on what became of something that waited for you: "Allowed", "Not answered".
+        case record(Record)
+    }
+
     public var id: String
     public var role: Role
     public var text: String
     public var run: String?
     public var date: Date?
     public var status: Status
+    /// Photos, videos and files sent with it.
+    public var attachments: [Attachment]
+    public var kind: Kind
+    /// The question or approval a question, answer or record is about.
+    public var about: String?
 
-    public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent) {
+    public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent,
+                attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil) {
         self.id = id
         self.role = role
         self.text = text
         self.run = run
         self.date = date
         self.status = status
+        self.attachments = attachments
+        self.kind = kind
+        self.about = about
+    }
+
+    /// A bubble, as opposed to a one-line record.
+    public var isBubble: Bool {
+        if case .record = kind { return false }
+        return true
+    }
+}
+
+/// What became of something that waited for you, kept in the conversation as one line.
+public struct Record: Hashable, Sendable {
+    public enum Outcome: Hashable, Sendable {
+        /// You allowed it.
+        case allowed
+        /// You didn't allow it.
+        case denied
+        /// You chose not to answer the question.
+        case declined
+        /// Nobody answered in time, or the agent stopped first, so it didn't go ahead.
+        case unanswered
+    }
+
+    public var outcome: Outcome
+    /// What it was, in plain words ("Reading a file"). Nil for a question: its text is above.
+    public var title: String?
+    /// What it was about, when there's one thing: "README.md".
+    public var target: String?
+
+    public init(outcome: Outcome, title: String? = nil, target: String? = nil) {
+        self.outcome = outcome
+        self.title = title
+        self.target = target
     }
 }
 
 /// `GET /v1/conversations/{id}/messages`.
 public struct ConversationHistory: Decodable, Sendable {
+    /// The steps for the latest request, from an agent that sends them.
+    public var plan: AgentPlan? = nil
     public var id: String
     public var messages: [ChatMessage]
     public var activeRun: String?
+    /// What the agent showed you, oldest first. Empty from an agent too old to show anything.
+    public var previews: [AgentPreview]
+    /// What the agent did for each reply, oldest first. Empty from an agent that doesn't say.
+    public var work: [WorkStep] = []
 
+    /// A row of the history. Notes the agent sent mid-run, questions you answered and
+    /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
+    /// approvals a `state`; approvals add the `tool` and `label` they were asked with.
     struct Line: Decodable {
         var seq: Int
         var ts: String?
         var run: String?
         var role: ChatMessage.Role
-        var content: String
+        var content: String?
+        var attachments: [Attachment]?
+        var kind: String?
+        var id: String?
+        var state: String?
+        var tool: String?
+        var label: String?
+
+        /// The row as Kip shows it, or nil for a kind this Kip doesn't know.
+        func message(in conv: String) -> ChatMessage? {
+            let kind: ChatMessage.Kind
+            switch self.kind {
+            case nil, "message", "note":
+                kind = .message
+            case "question":
+                kind = .question
+            case "answer":
+                switch state {
+                case nil, "answered": kind = .answer
+                case "declined": kind = .record(Record(outcome: .declined))
+                default: kind = .record(Record(outcome: .unanswered))
+                }
+            case "approval":
+                let outcome: Record.Outcome
+                switch state {
+                case "approved": outcome = .allowed
+                case "denied": outcome = .denied
+                default: outcome = .unanswered
+                }
+                // A sandbox's approvals (ap_) carry the tool that was running when it asked;
+                // their label alone says what it was.
+                let sandbox = id?.hasPrefix("ap_") ?? false
+                let plain = ToolLabel.approval(tool: sandbox ? nil : tool, label: ToolLabel.isPlaceholder(label) ? nil : label)
+                kind = .record(Record(outcome: outcome, title: plain.title, target: plain.target))
+            default:
+                return nil
+            }
+            return ChatMessage(id: "\(conv)#\(seq)", role: role, text: content ?? "", run: run, date: Timestamp.date(ts),
+                               attachments: attachments ?? [], kind: kind, about: id)
+        }
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, messages
+        case id, messages, previews, work
         case activeRun = "active_run"
+        case plan
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         let conv = id
-        messages = try c.decode([Line].self, forKey: .messages).map {
-            ChatMessage(id: "\(conv)#\($0.seq)", role: $0.role, text: $0.content, run: $0.run, date: Timestamp.date($0.ts))
-        }
+        messages = try c.decode([Line].self, forKey: .messages).compactMap { $0.message(in: conv) }
         activeRun = try c.decodeIfPresent(String.self, forKey: .activeRun)
+        plan = try? c.decodeIfPresent(AgentPlan.self, forKey: .plan)
+        // One card the app can't read shouldn't hide the conversation.
+        previews = (try? c.decodeIfPresent([Lenient<AgentPreview>].self, forKey: .previews))?.compactMap(\.value) ?? []
+        let lines = (try? c.decodeIfPresent([Lenient<WorkStep.Line>].self, forKey: .work))?.compactMap(\.value) ?? []
+        work = lines.enumerated().map { $0.element.step(at: $0.offset) }
     }
 }
 
@@ -139,23 +252,33 @@ public struct RunInfo: Decodable, Hashable, Sendable {
     public var state: String
     public var alias: String?
     public var error: String?
+    /// The run stopped because today's usage limit was reached.
+    public var limit: UsageLimitHit?
 
-    public init(id: String, conv: String, state: String, alias: String? = nil, error: String? = nil) {
+    public init(id: String, conv: String, state: String, alias: String? = nil, error: String? = nil,
+                limit: UsageLimitHit? = nil) {
         self.id = id
         self.conv = conv
         self.state = state
         self.alias = alias
         self.error = error
+        self.limit = limit
     }
 
     public var isRunning: Bool { state == "running" }
 }
 
 /// Something waiting for you: a tool call planloop asks about, a question the agent put to
-/// you, or a sandbox request from exeat (forwarded by planloop).
+/// you, a sandbox request from exeat (forwarded by planloop), or a website the agent wants to
+/// open that you haven't allowed yet.
 public struct Approval: Identifiable, Hashable, Sendable {
     public enum Kind: String, Hashable, Sendable {
         case tool, question, sandbox
+        /// A website nobody has allowed or refused yet. You can allow it once, always, or not.
+        case site
+        /// Software the agent wants to install in its workspace. You can allow it once, always
+        /// for that kind of software, or not.
+        case install
     }
 
     public var id: String
@@ -174,8 +297,15 @@ public struct Approval: Identifiable, Hashable, Sendable {
     public var created: Date?
     public var state: String
     public var timeoutSecs: Int?
+    /// For a `.site` ask, the website as people know it: "linkedin.com", not
+    /// "www.linkedin.com:443".
+    public var site: String?
+    /// When the agent wants to open a pull request on GitHub: what it would open.
+    public var pullRequest: PullRequestProposal?
+    /// For an `.install` ask: what kind of software, which packages and why.
+    public var install: InstallAsk?
 
-    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil) {
+    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -187,14 +317,114 @@ public struct Approval: Identifiable, Hashable, Sendable {
         self.created = created
         self.state = state
         self.timeoutSecs = timeoutSecs
+        self.site = site
+        self.pullRequest = pullRequest
+        self.install = install
     }
 
     public var isPending: Bool { state == "pending" }
+
+    /// Nobody answered in time, so it was not allowed.
+    public var isExpired: Bool { state == "expired" }
 
     /// When planloop gives up waiting (it refuses then).
     public var expires: Date? {
         guard let created, let timeoutSecs else { return nil }
         return created.addingTimeInterval(TimeInterval(timeoutSecs))
+    }
+}
+
+/// Software the agent asked to install in its workspace, as exeat describes it:
+/// `{kind: "npm", what: "Node packages", packages: ["vite"], project?: ".", why: "…"}`.
+public struct InstallAsk: Decodable, Hashable, Sendable {
+    /// `npm`, `pip`, `cargo`, `go`, `apt`, `rust` or `golang`.
+    public var kind: String
+    /// The kind in plain words: "Node packages", "Rust".
+    public var what: String
+    public var packages: [String]
+    /// The project folder whose own packages are installed, when that's what it is.
+    public var project: String?
+    /// Why, in the agent's words.
+    public var why: String?
+
+    public init(kind: String, what: String, packages: [String] = [], project: String? = nil, why: String? = nil) {
+        self.kind = kind
+        self.what = what
+        self.packages = packages
+        self.project = project
+        self.why = why
+    }
+
+    enum CodingKeys: String, CodingKey { case kind, what, packages, project, why }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        what = (try? c.decodeIfPresent(String.self, forKey: .what)) ?? ""
+        packages = (try? c.decodeIfPresent([String].self, forKey: .packages)) ?? []
+        project = try? c.decodeIfPresent(String.self, forKey: .project)
+        why = try? c.decodeIfPresent(String.self, forKey: .why)
+    }
+
+    /// A toolchain (Rust, Go) rather than packages.
+    var isToolchain: Bool { kind == "rust" || kind == "golang" }
+
+    /// "Node packages", or "system packages" mid-sentence.
+    var whatInSentence: String {
+        let what = self.what.isEmpty ? String(localized: "software") : self.what
+        return what.hasPrefix("System ") ? what.prefix(1).lowercased() + what.dropFirst() : what
+    }
+
+    /// The card's question: "Allow Kip to install vite and three?", "Allow Kip to install
+    /// Rust?", "Allow Kip to install this project's Node packages?".
+    public var question: String {
+        if isToolchain {
+            if let version = packages.first, !version.isEmpty {
+                return String(localized: "Allow Kip to install \(whatInSentence) \(version)?")
+            }
+            return String(localized: "Allow Kip to install \(whatInSentence)?")
+        }
+        if packages.isEmpty {
+            return String(localized: "Allow Kip to install this project\u{2019}s \(whatInSentence)?")
+        }
+        let shown = Array(packages.prefix(4))
+        var names = ListFormatter.localizedString(byJoining: shown)
+        if packages.count > shown.count {
+            names = String(localized: "\(shown.joined(separator: ", ")) and \(packages.count - shown.count) more")
+        }
+        return String(localized: "Allow Kip to install \(names)?")
+    }
+
+    /// What Always Allow covers.
+    public var alwaysNote: String {
+        String(localized: "Always Allow lets Kip install \(whatInSentence) without asking again.")
+    }
+
+    /// Why, as a sentence: "To build the tugboat page."
+    public var reason: String? {
+        guard let why = why?.trimmingCharacters(in: .whitespacesAndNewlines), !why.isEmpty else { return nil }
+        var text = why.prefix(1).uppercased() + why.dropFirst()
+        if let last = text.last, !".!?".contains(last) { text += "." }
+        return text
+    }
+}
+
+/// A kind of software you always allow Kip to install: `{kind: "npm", what: "Node packages"}`.
+public struct AllowedSoftware: Decodable, Hashable, Sendable, Identifiable {
+    public var kind: String
+    public var what: String
+    public var id: String { kind }
+
+    public init(kind: String, what: String) {
+        self.kind = kind
+        self.what = what
+    }
+
+    /// A kind name fit to put in a path: lower-case letters, digits and `-`.
+    static func isPlainKind(_ kind: String) -> Bool {
+        !kind.isEmpty && kind.count <= 32 && kind.unicodeScalars.allSatisfy {
+            ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-"
+        }
     }
 }
 
@@ -235,7 +465,8 @@ struct PlanloopApproval: Decodable {
     }
 }
 
-/// exeat's record, as planloop forwards it: `{id, label, detail, state, created, host?, ...}`.
+/// exeat's record, as planloop forwards it: `{id, label, detail, state, created, host?,
+/// site?, ...}`. `site` is set when the agent wants a website its rules don't list.
 struct ExeatApproval: Decodable {
     var id: String
     var label: String?
@@ -244,6 +475,9 @@ struct ExeatApproval: Decodable {
     var created: String?
     var host: String?
     var expires: String?
+    var site: String?
+    var pull_request: PullRequestProposal?
+    var install: InstallAsk?
 
     var approval: Approval {
         let created = Timestamp.date(created)
@@ -251,7 +485,37 @@ struct ExeatApproval: Decodable {
         if let created, let end = Timestamp.date(expires) {
             timeout = max(0, Int(end.timeIntervalSince(created)))
         }
-        let plain = ToolLabel.approval(tool: nil, label: label ?? host.map { "connect \($0)" })
+        if let install, !install.kind.isEmpty {
+            // The card says what and why in plain words; the exact command is under Details.
+            return Approval(
+                id: id,
+                kind: .install,
+                title: install.question,
+                target: install.reason,
+                detail: detail,
+                created: created,
+                state: state ?? "pending",
+                timeoutSecs: timeout,
+                install: install
+            )
+        }
+        if let site = Self.plainSite(site) {
+            // The card asks the question itself; the connection's own detail (a CONNECT line,
+            // a port) means nothing to people, so it isn't shown.
+            return Approval(
+                id: id,
+                kind: .site,
+                title: String(localized: "Allow Kip to open \(site)?"),
+                created: created,
+                state: state ?? "pending",
+                timeoutSecs: timeout,
+                site: site
+            )
+        }
+        var plain = ToolLabel.approval(tool: nil, label: label ?? host.map { "connect \($0)" })
+        if let pull_request {
+            plain = (String(localized: "Opening a pull request"), pull_request.repo.isEmpty ? nil : pull_request.repo)
+        }
         return Approval(
             id: id,
             kind: .sandbox,
@@ -260,8 +524,21 @@ struct ExeatApproval: Decodable {
             detail: detail,
             created: created,
             state: state ?? "pending",
-            timeoutSecs: timeout
+            timeoutSecs: timeout,
+            pullRequest: pull_request
         )
+    }
+
+    /// A site name fit to show: lower case, letters, digits, `-` and dots, with a dot in it.
+    /// Anything else is treated as an ordinary sandbox ask.
+    static func plainSite(_ site: String?) -> String? {
+        guard let site = site?.trimmingCharacters(in: .whitespaces).lowercased(),
+              !site.isEmpty, site.count <= 253, site.contains("."),
+              !site.hasPrefix("."), !site.hasSuffix("."), !site.contains("..") else { return nil }
+        let ok = site.unicodeScalars.allSatisfy {
+            ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" || $0 == "."
+        }
+        return ok ? site : nil
     }
 }
 
@@ -283,13 +560,16 @@ struct EventApproval: Decodable {
     var detail: String?
     var host: String?
     var expires: String?
+    var site: String?
+    var pull_request: PullRequestProposal?
+    var install: InstallAsk?
 
     var isExeat: Bool { id.hasPrefix("ap_") }
 
     func approval(conv eventConv: String?, run eventRun: String?) -> Approval {
         var a: Approval
         if isExeat {
-            a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires).approval
+            a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires, site: site, pull_request: pull_request, install: install).approval
         } else {
             a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs).approval
         }

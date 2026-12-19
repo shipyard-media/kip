@@ -3,9 +3,13 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
+#if os(macOS)
+import AppKit
+#endif
 
 /// Pairing with your Mac: a QR code from Kip on your Mac (or a link pasted here) pairs this
-/// device, and on the Mac itself, the devices paired with it.
+/// device, and on the Mac itself, the devices paired with it and the coding agents it can use.
+/// Then the accounts the agent can use, like GitHub.
 struct SettingsView: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
@@ -18,95 +22,252 @@ struct SettingsView: View {
     @State private var problem: String?
     /// On the Mac itself, the devices paired with it.
     @State private var devices: [PairedDevice]?
+    /// Scan Code's camera is open (iPhone and iPad).
+    @State private var scanning = false
+    /// The websites you always allow.
+    @State private var sites: [String]?
+    @State private var software: [AllowedSoftware]?
+    /// GitHub and other accounts the agent can use, when your Mac knows about them.
+    @State private var github: GitHubConnection?
+    /// The coding agents your Mac can use. Any device may look and choose the default; only
+    /// the Mac adds them and signs in.
+    @State private var agents: CodingAgentList?
 
     var body: some View {
+        content
+            .privateNetworkSignIn()
+            #if os(iOS)
+            .codeScanner(isPresented: $scanning) { link in
+                pending = link
+                problem = nil
+            }
+            #endif
+            .navigationTitle("Settings")
+            #if os(iOS)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            #endif
+            .task(id: store.isConnected) {
+                devices = await PairedDevicesSection.load(from: store)
+                sites = await AllowedSitesSection.load(from: store)
+                software = await AllowedSoftwareSection.load(from: store)
+                github = await ConnectionsSection.load(from: store)
+                if store.isConnected {
+                    agents = try? await store.codingAgents()
+                } else {
+                    agents = nil
+                }
+                // What your Mac can do now (a daily limit, models), in case it was updated
+                // while this device stayed open.
+                await store.refreshHealth()
+            }
+            .onAppear(perform: takePairing)
+            .onChange(of: navigator.pairing) { takePairing() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if os(macOS)
+        if store.isSetUp, store.address != nil {
+            // Tabs, the way a Mac's Settings window looks, so no pane grows taller than the
+            // screen; each pane scrolls on its own.
+            TabView {
+                Form {
+                    yourMac
+                    DefaultModelSection()
+                    PrivateNetworkSection()
+                    DictationSection()
+                    disconnect
+                }
+                .formStyle(.grouped)
+                .tabItem { Label("General", systemImage: "gearshape") }
+                Form {
+                    DefaultAgentSection(list: $agents)
+                    CodingAgentsSection(list: $agents)
+                }
+                .formStyle(.grouped)
+                    .tabItem { Label("Coding Agents", systemImage: "hammer") }
+                if store.canManageUsage {
+                    Form { UsageSection() }
+                        .formStyle(.grouped)
+                        .tabItem { Label("Usage", systemImage: "gauge.with.dots.needle.33percent") }
+                }
+                Form {
+                    ConnectionsSection(github: $github)
+                    AllowedSitesSection(sites: $sites)
+                    AllowedSoftwareSection(software: $software)
+                }
+                .formStyle(.grouped)
+                .tabItem { Label("Connections", systemImage: "link") }
+                Form { PairedDevicesSection(devices: $devices) }
+                    .formStyle(.grouped)
+                    .tabItem { Label("Devices", systemImage: "iphone") }
+            }
+            .frame(width: 520, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
+        } else {
+            Form {
+                pairing
+                PrivateNetworkSection()
+                DictationSection()
+            }
+            .formStyle(.grouped)
+            .frame(width: 460)
+            // As tall as the settings need, but never taller than the screen: the rest scrolls.
+            .frame(maxHeight: min(640, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        #else
+        // The same five pages as the Mac's tabs, as rows that open a page each, the way
+        // Settings on iPhone is laid out. This device changes them on your Mac; what only the
+        // Mac can do is shown and labeled, not left out.
         Form {
-            if store.isSetUp, let current = store.address {
+            if store.isSetUp, store.address != nil {
+                yourMac
                 Section {
-                    LabeledContent("Address", value: current.displayHost)
-                    LabeledContent("Status") {
-                        StatusText(connection: store.connection)
+                    SettingsLink(title: "General", symbol: "gearshape.fill", color: .gray) {
+                        Form {
+                            DefaultModelSection()
+                            PrivateNetworkSection()
+                            DictationSection()
+                        }
+                        .navigationTitle("General")
                     }
-                } header: {
-                    Text("Your Mac")
-                }
-
-                PairedDevicesSection(devices: $devices)
-
-                Section {
-                    Button("Disconnect", role: .destructive) {
-                        store.disconnect()
-                        navigator.selection = nil
+                    SettingsLink(title: "Coding Agents", symbol: "hammer.fill", color: .orange) {
+                        Form {
+                            DefaultAgentSection(list: $agents)
+                            CodingAgentsStatusSection(list: agents)
+                        }
+                        .navigationTitle("Coding Agents")
+                        .refreshable { agents = try? await store.codingAgents() }
                     }
-                } footer: {
-                    Text("Kip on this device forgets your Mac. You can pair again anytime.")
-                }
-            } else if let pending {
-                Section {
-                    LabeledContent("Mac", value: pending.displayHost)
-                    Button {
-                        pair(pending)
-                    } label: {
-                        HStack {
-                            Text("Pair")
-                            if connecting {
-                                Spacer()
-                                ProgressView().controlSize(.small)
+                    SettingsLink(title: "Usage", symbol: "gauge.with.dots.needle.33percent", color: .blue) {
+                        Form {
+                            if store.canManageUsage {
+                                UsageSection()
+                            } else {
+                                Section {
+                                    Text("Update Kip on your Mac to see today\u{2019}s use and set a daily limit.")
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
+                        .navigationTitle("Usage")
                     }
-                    .disabled(connecting)
-                    Button("Cancel", role: .cancel) {
-                        self.pending = nil
-                        problem = nil
+                    SettingsLink(title: "Connections", symbol: "link", color: .green) {
+                        Form {
+                            ConnectionsSection(github: $github)
+                            AllowedSitesSection(sites: $sites)
+                            AllowedSoftwareSection(software: $software)
+                        }
+                        .navigationTitle("Connections")
                     }
-                    .disabled(connecting)
-                } header: {
-                    Text("Pair with Your Mac?")
-                } footer: {
-                    if let problem {
-                        Text(problem).foregroundStyle(.red)
-                    } else {
-                        Text("Pair only with your own Mac. It will do what you ask from this device.")
+                    SettingsLink(title: "Devices", symbol: "iphone", color: .indigo) {
+                        Form {
+                            ThisDeviceSection()
+                            PairedDevicesSection(devices: $devices)
+                        }
+                        .navigationTitle("Devices")
                     }
                 }
+                disconnect
             } else {
-                Section {
-                    PasteButton(payloadType: String.self) { strings in
-                        guard let text = strings.first else { return }
-                        Task { @MainActor in fill(from: text) }
-                    }
-                } header: {
-                    Text("Pair with Your Mac")
-                } footer: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        #if os(macOS)
-                        Text("Paste the pairing link for this Mac.")
-                        #else
-                        Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Point this device's camera at the code and tap the link, or copy the link on your Mac and paste it here.")
-                        #endif
-                        if let problem {
-                            Text(problem).foregroundStyle(.red)
+                pairing
+                PrivateNetworkSection()
+                DictationSection()
+            }
+            AboutSection()
+        }
+        .formStyle(.grouped)
+        #endif
+    }
+
+    @ViewBuilder
+    private var yourMac: some View {
+        if let current = store.address {
+            Section {
+                LabeledContent("Address", value: current.displayHost)
+                LabeledContent("Status") {
+                    StatusText(connection: store.connection)
+                }
+            } header: {
+                Text("Your Mac")
+            }
+        }
+    }
+
+    private var disconnect: some View {
+        Section {
+            Button("Disconnect", role: .destructive) {
+                store.disconnect()
+                navigator.selection = nil
+            }
+        } footer: {
+            Text("Kip on this device forgets your Mac. You can pair again anytime.")
+        }
+    }
+
+    @ViewBuilder
+    private var pairing: some View {
+        if let pending {
+            Section {
+                LabeledContent("Mac", value: pending.displayHost)
+                Button {
+                    pair(pending)
+                } label: {
+                    HStack {
+                        Text("Pair")
+                        if connecting {
+                            Spacer()
+                            ProgressView().controlSize(.small)
                         }
                     }
                 }
+                .disabled(connecting)
+                Button("Cancel", role: .cancel) {
+                    self.pending = nil
+                    problem = nil
+                }
+                .disabled(connecting)
+            } header: {
+                Text("Pair with Your Mac?")
+            } footer: {
+                if let problem {
+                    Text(problem).foregroundStyle(.red)
+                } else {
+                    Text("Pair only with your own Mac. It will do what you ask from this device.")
+                }
+            }
+        } else {
+            Section {
+                #if os(iOS)
+                Button {
+                    scanning = true
+                } label: {
+                    Label("Scan Code", systemImage: "qrcode.viewfinder")
+                }
+                #endif
+                PasteButton(payloadType: String.self) { strings in
+                    guard let text = strings.first else { return }
+                    Task { @MainActor in fill(from: text) }
+                }
+            } header: {
+                Text("Pair with Your Mac")
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    #if os(macOS)
+                    Text("Paste the pairing link for this Mac.")
+                    #else
+                    Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Then tap Scan Code and point this device at the code, or copy the link on your Mac and paste it here.")
+                    #endif
+                    if let problem {
+                        Text(problem).foregroundStyle(.red)
+                    }
+                }
             }
         }
-        .formStyle(.grouped)
-        .navigationTitle("Settings")
-        #if os(macOS)
-        .frame(width: 460)
-        .fixedSize(horizontal: false, vertical: true)
-        #else
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }
-            }
-        }
-        #endif
-        .task(id: store.isConnected) { devices = await PairedDevicesSection.load(from: store) }
-        .onAppear(perform: takePairing)
-        .onChange(of: navigator.pairing) { takePairing() }
     }
 
     private func takePairing() {

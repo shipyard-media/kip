@@ -82,9 +82,10 @@ final class PairingLinkTests: XCTestCase {
         XCTAssertEqual(failure(401, #"{"error":"x","code":"unpaired"}"#), .unauthorized)
         XCTAssertEqual(failure(401, ""), .unauthorized)
         XCTAssertEqual(failure(403, #"{"error":"x","code":"not_admin"}"#), .notAllowed)
+        XCTAssertEqual(failure(403, #"{"error":"x","code":"mac_only"}"#), .notAllowed)
         XCTAssertEqual(failure(404, #"{"error":"no such conversation"}"#), .server(404, "no such conversation"))
         XCTAssertNil(failure(204, ""))
-        for e in [AgentError.unauthorized, .notAllowed, .badCode, .notConnected, .badResponse, .unreachable("")] {
+        for e in [AgentError.unauthorized, .notAllowed, .badCode, .notConnected, .badResponse, .unreachable(""), .signInUnavailable] {
             let words = e.errorDescription ?? ""
             for part in ["planloop", "exeat", "musterbook", "token"] {
                 XCTAssertFalse(words.lowercased().contains(part), "\(e): \(words)")

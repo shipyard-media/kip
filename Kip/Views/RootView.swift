@@ -6,7 +6,10 @@ struct RootView: View {
     @Environment(Navigator.self) private var navigator
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
+    /// The first-launch list of coding agents, once your Mac has said this is the Mac itself.
+    @State private var agentPicker: CodingAgentList?
     #endif
+    @State private var newName = ""
 
     var body: some View {
         @Bindable var navigator = navigator
@@ -23,6 +26,20 @@ struct RootView: View {
             navigator.pairing = link
             showSettings()
         }
+        #if os(macOS)
+        .task(id: store.isConnected) {
+            guard store.isConnected, CodingAgentPicker.shouldShow, agentPicker == nil else { return }
+            // Only the Mac that runs your agent may list them for adding; anywhere else this
+            // fails and nothing shows.
+            if let list = try? await store.codingAgents(), !list.agents.isEmpty {
+                agentPicker = list
+            }
+        }
+        .sheet(item: $agentPicker) { list in
+            CodingAgentPicker(list: list)
+                .environment(store)
+        }
+        #endif
         #if os(iOS)
         .sheet(isPresented: $navigator.showingSettings) {
             NavigationStack {
@@ -35,6 +52,53 @@ struct RootView: View {
         } message: {
             Text(store.alert ?? "")
         }
+        .alert("Rename Conversation", isPresented: renameShown, presenting: navigator.renaming) { conversation in
+            TextField("Name", text: $newName)
+            Button("Rename") {
+                let name = newName
+                Task { await store.rename(conversation.id, to: name) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Leave it blank to let Kip name it.")
+        }
+        .onChange(of: navigator.renaming) { _, conversation in
+            newName = conversation?.title ?? ""
+        }
+        .confirmationDialog("Delete this conversation?", isPresented: deleteShown,
+                            titleVisibility: .visible, presenting: navigator.deleting) { conversation in
+            Button("Delete", role: .destructive) {
+                navigator.forget(conversation.id)
+                Task { await store.delete(conversation.id) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { conversation in
+            if store.isWorking(in: conversation.id) {
+                Text("Kip will stop what it's doing, then delete it from all your devices. You can't undo this.")
+            } else {
+                Text("It will be deleted from all your devices. You can't undo this.")
+            }
+        }
+        .onChange(of: store.conversations.map(\.id)) { before, now in
+            // Deleted on another device: stop showing it.
+            for id in before where !now.contains(id) {
+                navigator.forget(id)
+            }
+        }
+    }
+
+    private var renameShown: Binding<Bool> {
+        Binding(
+            get: { navigator.renaming != nil },
+            set: { if !$0 { navigator.renaming = nil } }
+        )
+    }
+
+    private var deleteShown: Binding<Bool> {
+        Binding(
+            get: { navigator.deleting != nil },
+            set: { if !$0 { navigator.deleting = nil } }
+        )
     }
 
     @ViewBuilder
@@ -51,7 +115,9 @@ struct RootView: View {
             case .newMessage:
                 ConversationView(conv: nil)
             case nil:
-                ContentUnavailableView("No Conversation Selected", systemImage: "bubble.left.and.bubble.right")
+                WelcomeView { suggestion in
+                    navigator.newMessage(startingWith: suggestion)
+                }
             }
         }
     }
@@ -75,6 +141,10 @@ struct RootView: View {
 /// What Kip shows before it's paired with your Mac: in the detail column, and on iPhone, where
 /// the list comes first, in place of the empty list.
 struct PairPrompt: View {
+    #if os(iOS)
+    @Environment(Navigator.self) private var navigator
+    @State private var scanning = false
+    #endif
     let openSettings: () -> Void
 
     var body: some View {
@@ -84,11 +154,28 @@ struct PairPrompt: View {
             #if os(macOS)
             Text("Open the pairing link for this Mac, or paste it in Settings.")
             #else
-            Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Then point this device's camera at the code.")
+            Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Then tap Scan Code and point this device at the code.")
             #endif
         } actions: {
+            #if os(iOS)
+            Button {
+                scanning = true
+            } label: {
+                Label("Scan Code", systemImage: "qrcode.viewfinder")
+            }
+            .buttonStyle(.borderedProminent)
+            Button("Open Settings", action: openSettings)
+            #else
             Button("Open Settings", action: openSettings)
                 .buttonStyle(.borderedProminent)
+            #endif
         }
+        #if os(iOS)
+        // What the camera finds waits in Settings for you to tap Pair, as a link does.
+        .codeScanner(isPresented: $scanning) { link in
+            navigator.pairing = link
+            openSettings()
+        }
+        #endif
     }
 }

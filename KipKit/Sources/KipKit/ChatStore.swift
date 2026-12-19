@@ -24,17 +24,61 @@ public final class ChatStore {
     public private(set) var activeRuns: [String: String] = [:]
     /// What the agent is doing right now in a conversation ("Using shell.exec").
     public private(set) var activity: [String: String] = [:]
+    /// What the agent did in each conversation, reply by reply, oldest first.
+    public private(set) var work: [String: [WorkStep]] = [:]
+    /// The steps the agent is working through in each conversation, for its latest request.
+    public private(set) var plans: [String: AgentPlan] = [:]
+    /// The coding agent working on your project in a conversation, by the name people know it
+    /// by ("Grok Build"), while that tool runs.
+    public private(set) var activityAgent: [String: String] = [:]
     /// The last run's error, shown under the conversation until you send again.
     public private(set) var runErrors: [String: String] = [:]
+    /// The last run stopped at today's usage limit, shown under the conversation with a way to
+    /// raise it, until you send again.
+    public private(set) var limitHits: [String: UsageLimitHit] = [:]
+    /// Today's model use and the daily limit, once Settings or a limit card has read it.
+    public private(set) var usage: UsageSummary?
     /// Pending approvals and questions, oldest first.
     public private(set) var approvals: [Approval] = []
+    /// What the agent showed you in each conversation, oldest first.
+    public private(set) var previews: [String: [AgentPreview]] = [:]
+    /// Where a browser on your other devices reaches this Mac (its address on Kip's private
+    /// network), for share links. The app sets it on the Mac; nil elsewhere.
+    @ObservationIgnored public var shareBase: (@MainActor () -> URL?)?
+    @ObservationIgnored private var pictures: [String: Data] = [:]
+    /// Approvals and questions that ran out of time before you answered. Each stays in its
+    /// conversation, with Try Again, until you try again or send something else there.
+    public private(set) var timedOut: [Approval] = []
     /// A failed action to show once (approving after it expired, for instance).
     public var alert: String?
+    /// Small pictures of photos and videos in conversations, by attachment id.
+    public private(set) var thumbnails: [String: Data] = [:]
+    /// The models your Mac can answer with, and the app-wide default. Empty with a Mac whose
+    /// agent can't change models from here.
+    public private(set) var modelList = ModelList(models: [], defaultAlias: nil)
+    /// Switch cards the agent offered, by conversation, until you tap Switch or Not Now.
+    public private(set) var modelOffers: [String: [ModelOffer]] = [:]
+    /// The model picked for a new message before it's sent. nil: the default.
+    public var newMessageModel: String?
 
+    /// Kip's own way to reach your Mac from anywhere, when the app has one. Set it before
+    /// `start()`.
+    public var network: (any PrivateNetwork)? {
+        didSet {
+            if let address, service is AgentClient {
+                service = AgentClient(address: address, network: network)
+            }
+        }
+    }
     private var service: (any AgentService)?
     private var streamTask: Task<Void, Never>?
     private let saved: AddressStore?
     private var opened: Set<String> = []
+    /// Photos and files in messages that haven't reached your Mac yet, kept for Try Again.
+    private var outgoing: [String: OutgoingAttachment] = [:]
+    /// Copies of photos and files opened from a conversation, for Quick Look.
+    private var files: [String: URL] = [:]
+    private var loadingPreviews: Set<String> = []
 
     /// A store with no agent and nothing saved: for previews and tests.
     public init(service: (any AgentService)? = nil, address: AgentAddress? = nil) {
@@ -74,6 +118,9 @@ public final class ChatStore {
 
     public var pendingApprovals: [Approval] { approvals.filter(\.isPending) }
 
+    /// Whether your Mac takes photos and files. An older agent doesn't, so Kip doesn't offer them.
+    public var canAttach: Bool { agent?.capabilities.contains("attachments") ?? false }
+
     // MARK: Connecting
 
     /// Starts listening to the agent and loads the conversation list.
@@ -97,7 +144,7 @@ public final class ChatStore {
 
     /// Checks the agent answers with this address and token, then saves them and connects.
     public func connect(to address: AgentAddress) async throws {
-        let client = AgentClient(address: address)
+        let client = AgentClient(address: address, network: network)
         let health = try await client.health()
         stop()
         saved?.save(address)
@@ -106,15 +153,20 @@ public final class ChatStore {
         agent = health
         conversations = []
         messages = [:]
+        previews = [:]
+        thumbnails = [:]
+        outgoing = [:]
+        files = [:]
         opened = []
         approvals = []
+        timedOut = []
         start()
     }
 
     /// Pairs this device using a one-time code from your Mac's QR code, then connects. The
     /// code becomes this device's own token, which your Mac can remove on its own later.
     public func pair(with invite: PairingInvite, deviceName: String) async throws {
-        let address = try await AgentClient.pair(invite, name: deviceName)
+        let address = try await AgentClient.pair(invite, name: deviceName, network: network)
         try await connect(to: address)
     }
 
@@ -137,6 +189,127 @@ public final class ChatStore {
         try await service.removeDevice(id)
     }
 
+    /// The websites you always allow, for Settings.
+    public func allowedSites() async throws -> [String] {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.allowedSites()
+    }
+
+    public func removeAllowedSite(_ site: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.removeAllowedSite(site)
+    }
+
+    /// The kinds of software you always allow Kip to install, for Settings.
+    public func allowedSoftware() async throws -> [AllowedSoftware] {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.allowedSoftware()
+    }
+
+    public func removeAllowedSoftware(_ kind: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.removeAllowedSoftware(kind)
+    }
+
+    // MARK: Connections
+
+    /// GitHub as your Mac sees it. Throws when your Mac doesn't know about connections yet,
+    /// which is how Settings knows to leave the section out.
+    public func gitHub() async throws -> GitHubConnection {
+        try await connected().gitHub()
+    }
+
+    public func startGitHubSignIn() async throws -> GitHubConnection {
+        try await connected().startGitHubSignIn()
+    }
+
+    public func cancelGitHubSignIn() async throws -> GitHubConnection {
+        try await connected().cancelGitHubSignIn()
+    }
+
+    public func disconnectGitHub() async throws -> GitHubConnection {
+        try await connected().disconnectGitHub()
+    }
+
+    public func refreshGitHubRepositories() async throws -> GitHubConnection {
+        try await connected().refreshGitHubRepositories()
+    }
+
+    public func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus {
+        try await connected().pullRequest(ref)
+    }
+
+    public func merge(_ ref: PullRequestRef, sha: String) async throws {
+        try await connected().merge(ref, sha: sha)
+    }
+
+    private func connected() throws -> any AgentService {
+        guard let service else { throw AgentError.notConnected }
+        return service
+    }
+
+    // MARK: Coding agents (adding and removing: your Mac only)
+
+    public func codingAgents() async throws -> CodingAgentList {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.codingAgents()
+    }
+
+    public func addCodingAgent(_ id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.addCodingAgent(id)
+    }
+
+    public func addUncheckedCodingAgent(recipe: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.addUncheckedCodingAgent(recipe: recipe)
+    }
+
+    public func updateCodingAgent(_ id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.updateCodingAgent(id)
+    }
+
+    public func removeCodingAgent(_ id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.removeCodingAgent(id)
+    }
+
+    /// Makes an added agent the one that does coding work when you don't name one.
+    public func setDefaultAgent(_ id: String?) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.setDefaultAgent(id)
+    }
+
+    // MARK: Signing coding agents in (Kip on the Mac that runs them, only)
+
+    /// Keys are typed only on the Mac that runs the agents. Elsewhere this refuses before
+    /// anything is sent, and the Mac's agent refuses too.
+    private func macService() throws -> AgentService {
+        #if os(macOS)
+        guard let service else { throw AgentError.notConnected }
+        return service
+        #else
+        throw AgentError.notAllowed
+        #endif
+    }
+
+    public func signInStatus(_ id: String) async throws -> SignInStatus {
+        try await macService().signInStatus(id)
+    }
+
+    public func signIn(_ id: String, method: String, value: String) async throws -> SignInChange {
+        try await macService().signIn(id, method: method, value: value)
+    }
+
+    public func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus {
+        try await macService().startAccountSignIn(id, method: method)
+    }
+
+    public func signOut(_ id: String, method: String) async throws -> SignInChange {
+        try await macService().signOut(id, method: method)
+    }
+
     /// Forgets the token and stops listening.
     public func disconnect() {
         stop()
@@ -147,21 +320,32 @@ public final class ChatStore {
         connection = .notSetUp
         conversations = []
         messages = [:]
+        previews = [:]
+        pictures = [:]
         approvals = []
+        timedOut = []
         activeRuns = [:]
         activity = [:]
         opened = []
+        thumbnails = [:]
+        outgoing = [:]
+        files = [:]
     }
 
     /// Reloads the conversation list, the approvals and every open conversation.
     public func refresh() async {
         guard let service else { return }
         do {
-            if agent == nil { agent = try await service.health() }
+            // Every time, not just the first: your Mac may have been updated while this device
+            // stayed open, and what it can do (a daily limit, models) comes from here.
+            agent = try await service.health()
             async let list = service.conversations()
             async let waiting = service.approvals()
             let (convs, pending) = try await (list, waiting)
-            conversations = convs.sorted { ($0.updated ?? .distantPast) > ($1.updated ?? .distantPast) }
+            await loadModels()
+            // The agent keeps your own order, like channels: new conversations on top, and a
+            // reply never moves one.
+            conversations = convs
             // exeat's records don't say which conversation is waiting; keep what the event said.
             let known = Dictionary(approvals.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             approvals = pending.filter(\.isPending).map { a in
@@ -179,10 +363,145 @@ public final class ChatStore {
         }
     }
 
+    // MARK: Models
+
+    /// Whether this Mac lets Kip pick models: the menu under a conversation's title and Model
+    /// in Settings show only then.
+    public var canChooseModels: Bool {
+        agent?.capabilities.contains("model_choice") == true && !modelList.models.isEmpty
+    }
+
+    /// The model a conversation keeps, while your Mac still has it. nil: it follows the default.
+    /// With no conversation yet, the model picked for the new message.
+    public func ownModel(of conv: String?) -> AgentModel? {
+        guard let conv else { return modelList.model(newMessageModel) }
+        return modelList.model(conversations.first { $0.id == conv }?.alias)
+    }
+
+    /// The model that answers the next message in a conversation (or a new message).
+    public func model(for conv: String?) -> AgentModel? {
+        ownModel(of: conv) ?? modelList.defaultModel
+    }
+
+    public var defaultModel: AgentModel? { modelList.defaultModel }
+
+    /// Moves a conversation to another model from its next message on; nil follows the default
+    /// again. With no conversation yet, it applies to the new message once it's sent.
+    public func setModel(_ alias: String?, for conv: String?) async {
+        guard let conv else {
+            newMessageModel = alias
+            return
+        }
+        guard let service, let i = conversations.firstIndex(where: { $0.id == conv }) else { return }
+        let before = conversations[i].alias
+        conversations[i].alias = alias
+        modelOffers[conv] = nil
+        do {
+            try await service.setModel(alias, for: conv)
+        } catch {
+            if let j = conversations.firstIndex(where: { $0.id == conv }) { conversations[j].alias = before }
+            alert = message(for: error)
+        }
+    }
+
+    /// The model new conversations start with, on every paired device.
+    public func setDefaultModel(_ alias: String) async {
+        guard let service else { return }
+        let before = modelList.defaultAlias
+        modelList.defaultAlias = alias
+        do {
+            try await service.setDefaultModel(alias)
+        } catch {
+            modelList.defaultAlias = before
+            alert = message(for: error)
+        }
+    }
+
+    // MARK: Daily usage limit
+
+    /// Your Mac keeps a daily limit Kip can show and change.
+    /// Asks your Mac again what it can do, for Settings.
+    public func refreshHealth() async {
+        guard let service, let health = try? await service.health() else { return }
+        agent = health
+    }
+
+    public var canManageUsage: Bool {
+        agent?.capabilities.contains("usage_limit") == true
+    }
+
+    /// Reads today's use again. Quiet when it can't: Settings shows what it last knew.
+    public func refreshUsage() async {
+        guard let service, canManageUsage else { return }
+        if let fresh = try? await service.usage() { usage = fresh }
+    }
+
+    /// Sets the limit for every day; nil goes back to the standard limit.
+    public func setDailyLimit(_ tokens: Int?) async {
+        guard let service else { return }
+        do {
+            usage = try await service.setDailyLimit(tokens)
+        } catch {
+            alert = message(for: error)
+        }
+    }
+
+    /// Raise for Today. True when it was raised, so a card can carry on with your request.
+    @discardableResult
+    public func raiseDailyLimit(by tokens: Int) async -> Bool {
+        guard let service else { return false }
+        do {
+            usage = try await service.raiseDailyLimit(by: tokens)
+            return true
+        } catch {
+            alert = message(for: error)
+            return false
+        }
+    }
+
+    /// Raises today's limit, then sends the request the limit stopped again, in place: the
+    /// same bubble moves to the end and goes out once more, the way Try Again on a failed
+    /// message does, so it doesn't show twice.
+    public func raiseAndContinue(by tokens: Int, run: String?, in conv: String) async {
+        guard await raiseDailyLimit(by: tokens) else { return }
+        limitHits[conv] = nil
+        guard let run, let request = request(for: run, in: conv),
+              let i = messages[conv]?.firstIndex(where: { $0.id == request.id }) else { return }
+        var again = messages[conv]!.remove(at: i)
+        again.status = .sending
+        again.date = Date()
+        again.run = nil
+        messages[conv, default: []].append(again)
+        runErrors[conv] = nil
+        await deliver(again.id, in: conv)
+    }
+
+    /// Switch on the agent's card.
+    public func accept(_ offer: ModelOffer) async {
+        await setModel(offer.alias, for: offer.conv)
+    }
+
+    /// Not Now on the agent's card.
+    public func dismiss(_ offer: ModelOffer) {
+        modelOffers[offer.conv]?.removeAll { $0.id == offer.id }
+    }
+
+    public func modelOffers(in conv: String) -> [ModelOffer] {
+        modelOffers[conv] ?? []
+    }
+
+    private func loadModels() async {
+        guard let service, agent?.capabilities.contains("model_choice") == true else { return }
+        if let list = try? await service.models() { modelList = list }
+    }
+
     // MARK: Conversations
 
     public func title(of conv: String) -> String {
-        conversations.first { $0.id == conv }?.title ?? String(localized: "New Message")
+        guard let title = conversations.first(where: { $0.id == conv })?.title, !title.isEmpty else {
+            return String(localized: "New Conversation")
+        }
+        return PlainText.title(title)
     }
 
     /// Loads a conversation's messages the first time you open it.
@@ -198,27 +517,49 @@ public final class ChatStore {
             let history = try await service.history(conv)
             let local = (messages[conv] ?? []).filter { $0.status != .sent }
             let saved = history.messages
-            // Keep what's still on its way (a reply streaming in, a message being sent).
+            // Keep what's still on its way (a reply streaming in, a message being sent). A message
+            // of yours that your Mac already saved, while this device was still waiting to hear
+            // its run, is the same message: matched by its words and time, it shows once.
             messages[conv] = saved + local.filter { m in
-                !saved.contains { $0.run == m.run && $0.role == m.role && $0.text == m.text }
+                !saved.contains { s in
+                    guard s.role == m.role, s.text == m.text else { return false }
+                    if s.run == m.run { return true }
+                    guard m.run == nil, m.role == .user, let sent = s.date, let mine = m.date else { return false }
+                    return abs(sent.timeIntervalSince(mine)) < 120
+                }
             }
             if let run = history.activeRun { activeRuns[conv] = run }
+            if let plan = history.plan { plans[conv] = plan }
+            let shown = history.previews
+            previews[conv] = shown + (previews[conv] ?? []).filter { p in !shown.contains { $0.id == p.id } }
+            let done = history.work.filter { !Self.isQuiet($0.tool) }
+            if !done.isEmpty || work[conv] == nil {
+                // Keep steps of a run that's still going which the history doesn't have yet.
+                work[conv] = done + (work[conv] ?? []).filter { step in !done.contains { $0.id == step.id } }
+            }
         } catch {
             note(error)
         }
     }
 
-    /// Sends a message, starting a conversation first when `conv` is nil. Returns the
-    /// conversation it went to.
+    /// Sends a message, with any photos and files, starting a conversation first when `conv`
+    /// is nil. Returns the conversation it went to.
     @discardableResult
-    public func send(_ text: String, in conv: String?) async -> String? {
+    public func send(_ text: String, attachments: [OutgoingAttachment] = [], in conv: String?) async -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let service else { return conv }
+        guard !text.isEmpty || !attachments.isEmpty, let service else { return conv }
+        let title = text.isEmpty ? attachments.first?.name ?? "" : text
         var target = conv
         if target == nil {
             do {
                 let id = try await service.createConversation()
-                conversations.insert(ConversationSummary(id: id, title: String(text.prefix(60)), updated: Date()), at: 0)
+                // A model picked before the first message goes with it.
+                var alias: String?
+                if let picked = newMessageModel, (try? await service.setModel(picked, for: id)) != nil {
+                    alias = picked
+                }
+                newMessageModel = nil
+                conversations.insert(ConversationSummary(id: id, title: String(title.prefix(60)), updated: Date(), alias: alias), at: 0)
                 opened.insert(id)
                 messages[id] = []
                 target = id
@@ -228,27 +569,134 @@ public final class ChatStore {
             }
         }
         guard let target else { return nil }
-        let local = ChatMessage(id: "local-\(UUID().uuidString)", role: .user, text: text, date: Date(), status: .sending)
+        for a in attachments {
+            outgoing[a.id] = a
+            if let thumbnail = a.thumbnail { thumbnails[a.id] = thumbnail }
+        }
+        let local = ChatMessage(id: "local-\(UUID().uuidString)", role: .user, text: text, date: Date(),
+                                status: .sending, attachments: attachments.map(\.attachment))
         messages[target, default: []].append(local)
         runErrors[target] = nil
-        bump(target, title: text)
+        limitHits[target] = nil
+        timedOut.removeAll { $0.conv == target }
+        bump(target, title: title)
+        await deliver(local.id, in: target)
+        return target
+    }
+
+    /// Uploads what's still only on this device, then posts the message. A failure leaves
+    /// the message to try again, keeping what already reached your Mac.
+    private func deliver(_ id: String, in conv: String) async {
+        guard let service, let local = messages[conv]?.first(where: { $0.id == id }) else { return }
         do {
-            let run = try await service.send(text, to: target)
-            update(local.id, in: target) {
+            var ids: [String] = []
+            for attachment in local.attachments {
+                guard attachment.isLocal else {
+                    ids.append(attachment.id)
+                    continue
+                }
+                guard let pending = outgoing[attachment.id] else { throw AttachmentProblem.unreadable(attachment.name) }
+                let uploaded = try await service.upload(pending, to: conv)
+                ids.append(uploaded.id)
+                if let preview = thumbnails[attachment.id] { thumbnails[uploaded.id] = preview }
+                outgoing[attachment.id] = nil
+                update(id, in: conv) { message in
+                    if let i = message.attachments.firstIndex(where: { $0.id == attachment.id }) {
+                        message.attachments[i] = uploaded
+                    }
+                }
+            }
+            let run: String
+            if ids.isEmpty {
+                run = try await service.send(local.text, to: conv)
+            } else {
+                run = try await service.send(local.text, attachments: ids, to: conv)
+            }
+            update(id, in: conv) {
                 $0.status = .sent
                 $0.run = run
             }
-            if activeRuns[target] == nil { activeRuns[target] = run }
+            if activeRuns[conv] == nil { activeRuns[conv] = run }
         } catch {
-            update(local.id, in: target) { $0.status = .failed(self.message(for: error)) }
+            update(id, in: conv) { $0.status = .failed(self.message(for: error)) }
         }
-        return target
+    }
+
+    /// Asks again for what started `run`, as a new message with the same words, for when a
+    /// reply missed the mark. Photos and files aren't sent twice.
+    public func tryAgain(run: String, in conv: String) async {
+        guard let request = request(for: run, in: conv) else { return }
+        await send(request.text, in: conv)
+    }
+
+    /// The message of yours that started a run, if it had words.
+    public func request(for run: String, in conv: String) -> ChatMessage? {
+        messages[conv]?.first { $0.run == run && $0.role == .user && $0.kind == .message && !$0.text.isEmpty }
     }
 
     /// Sends a message that failed again.
     public func retry(_ message: ChatMessage, in conv: String) async {
-        messages[conv]?.removeAll { $0.id == message.id }
-        await send(message.text, in: conv)
+        guard let i = messages[conv]?.firstIndex(where: { $0.id == message.id }) else { return }
+        var again = messages[conv]!.remove(at: i)
+        again.status = .sending
+        again.date = Date()
+        messages[conv, default: []].append(again)
+        runErrors[conv] = nil
+        limitHits[conv] = nil
+        await deliver(again.id, in: conv)
+    }
+
+    // MARK: Photos and files
+
+    /// A small preview of a photo, or a video's first frame, fetched from your Mac the first
+    /// time. A big video waits until you open it.
+    public func loadPreview(of attachment: Attachment, in conv: String) async {
+        guard attachment.isImage || attachment.isVideo, thumbnails[attachment.id] == nil, !attachment.isLocal,
+              !loadingPreviews.contains(attachment.id), let service else { return }
+        loadingPreviews.insert(attachment.id)
+        defer { loadingPreviews.remove(attachment.id) }
+        if attachment.isVideo {
+            guard attachment.size <= AttachmentLimits.videoPreviewBytes else { return }
+            await loadPoster(of: attachment, in: conv)
+            return
+        }
+        guard let data = try? await service.attachmentData(attachment.id, in: conv) else { return }
+        #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        thumbnails[attachment.id] = AttachmentPreparer.thumbnail(of: data) ?? data
+        #else
+        thumbnails[attachment.id] = data
+        #endif
+    }
+
+    /// A video's first frame, from a copy on this device. Also called once a big video has
+    /// been opened, so its bubble shows a frame from then on.
+    public func loadPoster(of attachment: Attachment, in conv: String) async {
+        #if canImport(AVFoundation) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        guard attachment.isVideo, thumbnails[attachment.id] == nil,
+              let url = try? await file(for: attachment, in: conv) else { return }
+        if let poster = await VideoPreparer.poster(of: url) { thumbnails[attachment.id] = poster }
+        #endif
+    }
+
+    /// A copy of a photo or file on this device, named as it was sent, for Quick Look and
+    /// Share. Throws when your Mac can't be reached.
+    public func file(for attachment: Attachment, in conv: String) async throws -> URL {
+        if let url = files[attachment.id], FileManager.default.fileExists(atPath: url.path) { return url }
+        let data: Data
+        if let pending = outgoing[attachment.id] {
+            data = pending.data
+        } else {
+            guard let service else { throw AgentError.notConnected }
+            data = try await service.attachmentData(attachment.id, in: conv)
+        }
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Attachments", isDirectory: true)
+            .appendingPathComponent(attachment.id, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(AttachmentNames.clean(attachment.name, fallback: attachment.displayName))
+        try data.write(to: url, options: .atomic)
+        files[attachment.id] = url
+        return url
     }
 
     /// Asks the agent to stop the run in this conversation.
@@ -265,10 +713,129 @@ public final class ChatStore {
         activeRuns[conv] != nil
     }
 
+    /// The steps to show above a conversation right now, if any: while the agent works on a
+    /// request it broke into steps, and afterwards while some are left undone.
+    public func visiblePlan(in conv: String) -> AgentPlan? {
+        guard let plan = plans[conv], plan.isShown(whileWorking: isWorking(in: conv)) else { return nil }
+        return plan
+    }
+
+    /// What the agent did for one reply, oldest first.
+    public func work(in conv: String, run: String) -> [WorkStep] {
+        (work[conv] ?? []).filter { $0.run == run }
+    }
+
+    /// What the agent is doing right now, if it's in the middle of a step.
+    public func currentStep(in conv: String) -> WorkStep? {
+        guard let run = activeRuns[conv] else { return nil }
+        return work[conv]?.last { $0.run == run && !$0.finished }
+    }
+
     /// True while the agent is working but hasn't started writing its reply.
     public func isThinking(in conv: String) -> Bool {
         guard let run = activeRuns[conv] else { return false }
         return !(messages[conv] ?? []).contains { $0.run == run && $0.role == .assistant && $0.status == .streaming }
+    }
+
+    // MARK: Renaming, deleting and arranging
+
+    /// Names a conversation on every device. A blank name goes back to the agent's name for it.
+    public func rename(_ conv: String, to name: String) async {
+        guard let service, let i = conversations.firstIndex(where: { $0.id == conv }) else { return }
+        let name = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let before = conversations[i]
+        let unchanged = name.isEmpty ? !before.renamed : (before.renamed && before.title == name)
+        if unchanged { return }
+        if !name.isEmpty {
+            conversations[i].title = name
+            conversations[i].renamed = true
+        }
+        do {
+            let now = try await service.renameConversation(conv, to: name.isEmpty ? nil : name)
+            if let j = conversations.firstIndex(where: { $0.id == conv }) {
+                conversations[j].title = now.title
+                conversations[j].renamed = now.renamed
+            }
+        } catch {
+            if let j = conversations.firstIndex(where: { $0.id == conv }) {
+                conversations[j].title = before.title
+                conversations[j].renamed = before.renamed
+            }
+            alert = message(for: error)
+        }
+    }
+
+    /// Deletes a conversation from your Mac and every device, stopping anything running in it
+    /// first. It leaves the list at once and comes back if your Mac says no.
+    public func delete(_ conv: String) async {
+        guard let service, let i = conversations.firstIndex(where: { $0.id == conv }) else { return }
+        let row = conversations[i]
+        forget(conv)
+        do {
+            try await service.deleteConversation(conv)
+        } catch AgentError.server(404, _) {
+            // Already gone: deleted on another device.
+        } catch {
+            if !conversations.contains(where: { $0.id == conv }) {
+                conversations.insert(row, at: min(i, conversations.count))
+            }
+            alert = message(for: error)
+        }
+    }
+
+    /// Moves conversations in the list (SwiftUI's `onMove`) and saves the order for every device.
+    public func move(fromOffsets source: IndexSet, toOffset destination: Int) async {
+        guard let service else { return }
+        let before = conversations
+        conversations = Self.moving(conversations, fromOffsets: source, toOffset: destination)
+        guard conversations.map(\.id) != before.map(\.id) else { return }
+        do {
+            let saved = try await service.reorderConversations(conversations.map(\.id))
+            arrange(saved.map(\.id))
+        } catch {
+            conversations = before
+            alert = message(for: error)
+        }
+    }
+
+    /// SwiftUI's `move(fromOffsets:toOffset:)`, which KipKit can't import: the rows at `source`
+    /// go, in order, before the row that was at `destination` (the end when it's the count).
+    static func moving<T>(_ list: [T], fromOffsets source: IndexSet, toOffset destination: Int) -> [T] {
+        let moved = source.filter { $0 < list.count }.map { list[$0] }
+        var rest: [T] = []
+        var insertAt = 0
+        for (i, item) in list.enumerated() where !source.contains(i) {
+            if i < destination { insertAt += 1 }
+            rest.append(item)
+        }
+        rest.insert(contentsOf: moved, at: min(insertAt, rest.count))
+        return rest
+    }
+
+    /// Puts the list in this order; conversations it doesn't name stay on top.
+    private func arrange(_ order: [String]) {
+        let placed = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        let unplaced = conversations.filter { placed[$0.id] == nil }
+        let ordered = conversations.filter { placed[$0.id] != nil }.sorted { placed[$0.id]! < placed[$1.id]! }
+        conversations = unplaced + ordered
+    }
+
+    /// Drops everything kept about a conversation that no longer exists.
+    private func forget(_ conv: String) {
+        conversations.removeAll { $0.id == conv }
+        messages[conv] = nil
+        opened.remove(conv)
+        activeRuns[conv] = nil
+        activity[conv] = nil
+        runErrors[conv] = nil
+        limitHits[conv] = nil
+        approvals.removeAll { $0.conv == conv }
+        activityAgent[conv] = nil
+        timedOut.removeAll { $0.conv == conv }
+        plans[conv] = nil
+        previews[conv] = nil
+        modelOffers[conv] = nil
+        work[conv] = nil
     }
 
     // MARK: Approvals
@@ -277,26 +844,58 @@ public final class ChatStore {
         pendingApprovals.filter { $0.conv == conv }
     }
 
-    public func approve(_ approval: Approval) async {
-        await decide(approval) { try await $0.approve(approval.id) }
+    /// What ran out of time in a conversation before you answered.
+    public func timedOut(in conv: String) -> [Approval] {
+        timedOut.filter { $0.conv == conv }
     }
 
+    /// Whether Try Again can go now. The step that timed out may still be finishing in the
+    /// same run, and the agent takes no new message until that run ends.
+    public func canTryAgain(_ approval: Approval) -> Bool {
+        guard let conv = approval.conv else { return false }
+        return !isWorking(in: conv)
+    }
+
+    /// Asks the agent to try a step that timed out again, which asks for your OK again.
+    /// Does nothing while the run is still going; the card stays until it can go.
+    public func tryAgain(_ approval: Approval) async {
+        guard let conv = approval.conv, canTryAgain(approval) else { return }
+        timedOut.removeAll { $0.id == approval.id }
+        await send(String(localized: "Try that again."), in: conv)
+    }
+
+    public func approve(_ approval: Approval) async {
+        await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
+    }
+
+    /// "Always Allow" on a website ask: the agent can open that site from now on without
+    /// asking, until it's removed in Settings. On an install ask: that kind of software.
+    public func alwaysAllow(_ approval: Approval) async {
+        await decide(approval, keeping: .allowed) { try await $0.approve(approval.id, always: true) }
+    }
+
+    /// Don't Allow, or Decline to Answer for a question.
     public func deny(_ approval: Approval) async {
-        await decide(approval) { try await $0.deny(approval.id) }
+        let outcome: Record.Outcome = approval.kind == .question ? .declined : .denied
+        await decide(approval, keeping: outcome) { try await $0.deny(approval.id) }
     }
 
     public func answer(_ approval: Approval, with text: String) async {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        await decide(approval) { try await $0.answer(approval.id, with: text) }
+        await decide(approval, keeping: nil, answer: text) { try await $0.answer(approval.id, with: text) }
     }
 
-    private func decide(_ approval: Approval, _ call: (any AgentService) async throws -> Void) async {
+    /// Takes the card down, sends your decision, and keeps it in the conversation right away
+    /// (the agent's history has it too, and replaces this copy the next time it loads).
+    private func decide(_ approval: Approval, keeping outcome: Record.Outcome?, answer: String? = nil,
+                        _ call: (any AgentService) async throws -> Void) async {
         guard let service else { return }
         let before = approvals
         approvals.removeAll { $0.id == approval.id }
         do {
             try await call(service)
+            keep(approval, outcome: outcome, answer: answer)
         } catch {
             approvals = before
             alert = message(for: error)
@@ -304,6 +903,82 @@ public final class ChatStore {
                 approvals.removeAll { $0.id == approval.id }
             }
         }
+    }
+
+    // MARK: What the agent made
+
+    /// The cards for one run, in the order the agent showed them.
+    public func previews(in conv: String, run: String?) -> [AgentPreview] {
+        (previews[conv] ?? []).filter { $0.run == run }
+    }
+
+    /// Cards whose run has no reply in the conversation (yet), so they still get a place.
+    public func previewsWithoutReply(in conv: String) -> [AgentPreview] {
+        let runs = Set((messages[conv] ?? []).filter { $0.role == .assistant }.compactMap(\.run))
+        return (previews[conv] ?? []).filter { $0.run == nil || !runs.contains($0.run!) }
+    }
+
+    public func projectFile(_ path: String, range: String? = nil) async throws -> ProjectFile {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.projectFile(path, range: range)
+    }
+
+    /// What a preview card shows, kept once loaded: the picture your Mac took of a page it
+    /// checked, or for a picture the agent made, like a page screenshot, the picture itself.
+    public func picture(for preview: AgentPreview) async -> Data? {
+        guard preview.hasPicture || preview.kind == .image, let service else { return nil }
+        if let data = pictures[preview.id] { return data }
+        var found: Data?
+        if preview.hasPicture {
+            found = try? await service.previewPicture(preview.id)
+        }
+        if found == nil, preview.kind == .image,
+           let file = try? await service.projectFile(preview.path, range: nil),
+           file.problem == nil, !file.data.isEmpty {
+            found = Self.cardPicture(of: file.data)
+        }
+        guard let data = found else { return nil }
+        pictures[preview.id] = data
+        return data
+    }
+
+    /// A picture file made small enough for a card: sharp on a 280-point card at 3x without
+    /// holding a full-size photo in memory for every card in the conversation.
+    static func cardPicture(of data: Data) -> Data {
+        #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        return AttachmentPreparer.thumbnail(of: data, edge: AttachmentLimits.cardPictureEdge) ?? data
+        #else
+        return data
+        #endif
+    }
+
+    /// Whether this device can make share links: the Mac that runs the agent, once it has an
+    /// address other devices can reach.
+    public var canShareLinks: Bool { shareBase?() != nil }
+
+    /// A 24-hour link to the page's folder for a browser on your other devices.
+    public func shareLink(for preview: AgentPreview) async throws -> (link: SharedLink, url: URL) {
+        guard let service else { throw AgentError.notConnected }
+        guard let base = shareBase?() else { throw AgentError.privateNetworkOff }
+        let link = try await service.share(preview.path)
+        guard let url = link.url(on: base) else { throw AgentError.badResponse }
+        return (link, url)
+    }
+
+    public func stopSharing(_ link: SharedLink) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.stopSharing(link.id)
+    }
+
+    /// For Kip on the Mac's page checker: the next page to open, or nil when none came.
+    public func nextPageCheck() async throws -> PageCheckRequest? {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.nextPageCheck()
+    }
+
+    public func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.reportPageCheck(id, result: result, picture: picture)
     }
 
     // MARK: Events
@@ -328,33 +1003,100 @@ public final class ChatStore {
             if run.isRunning {
                 activeRuns[run.conv] = run.id
                 runErrors[run.conv] = nil
+                limitHits[run.conv] = nil
                 bump(run.conv, title: nil)
             } else {
                 if activeRuns[run.conv] == run.id { activeRuns[run.conv] = nil }
                 activity[run.conv] = nil
+                activityAgent[run.conv] = nil
+                if var steps = work[run.conv] {
+                    for i in steps.indices where steps[i].run == run.id { steps[i].finished = true }
+                    work[run.conv] = steps
+                }
                 finish(run: run.id, in: run.conv)
                 if run.state == "error" {
-                    runErrors[run.conv] = run.error ?? String(localized: "Something went wrong.")
+                    if let hit = run.limit {
+                        limitHits[run.conv] = hit
+                        Task { await refreshUsage() }
+                    } else {
+                        runErrors[run.conv] = AgentWords.error(run.error ?? "")
+                    }
                 }
                 bump(run.conv, title: nil)
             }
         case .message(let conv, let run, let delta, let content):
             receive(conv: conv, run: run, delta: delta, content: content)
-        case .tool(let conv, _, let tool, let state, _, _):
+        case .tool(let conv, let run, let tc, let tool, let target, let state, let ok, _, let agent):
             guard let conv else { return }
-            activity[conv] = state == "finished" ? nil : tool
+            if state == "finished" {
+                activity[conv] = nil
+                activityAgent[conv] = nil
+            } else {
+                if activity[conv] != tool { activityAgent[conv] = nil }
+                activity[conv] = tool
+                if let agent { activityAgent[conv] = agent }
+            }
+            note(step: tool, tc: tc, run: run, target: target, finished: state == "finished", ok: ok, agent: agent, in: conv)
         case .approval(let approval):
+            let known = approvals.first { $0.id == approval.id }
             approvals.removeAll { $0.id == approval.id }
             if approval.isPending {
                 approvals.append(approval)
+            } else {
+                if approval.isExpired, var ended = known,
+                   !timedOut.contains(where: { $0.id == approval.id }) {
+                    // The end event may carry only the id and state; keep what the card said.
+                    ended.state = approval.state
+                    if ended.conv == nil { ended.conv = approval.conv }
+                    if ended.conv != nil { timedOut.append(ended) }
+                }
+                if let conv = approval.conv ?? known?.conv, opened.contains(conv) {
+                    // Answered here or on another device, or ran out of time: the agent's history
+                    // now says so, and the conversation shows it where the card was.
+                    Task { await load(conv) }
+                }
             }
+        case .file(let conv, let run, let tc, let text, let attachments):
+            receiveFile(conv: conv, run: run, tc: tc, text: text, attachments: attachments)
         case .notify(let conv, let run, let text):
             guard let conv else { return }
             messages[conv, default: []].append(
                 ChatMessage(id: "note-\(UUID().uuidString)", role: .assistant, text: text, run: run, date: Date())
             )
+        case .preview(let conv, let preview):
+            var list = previews[conv] ?? []
+            if let i = list.firstIndex(where: { $0.id == preview.id }) {
+                list[i] = preview
+            } else {
+                list.append(preview)
+            }
+            previews[conv] = list
         case .lagged:
             Task { await refresh() }
+        case .plan(let conv, _, let plan):
+            plans[conv] = plan
+        case .conversationRenamed(let conv, let title, let renamed):
+            if let i = conversations.firstIndex(where: { $0.id == conv }) {
+                conversations[i].title = title
+                conversations[i].renamed = renamed
+            }
+        case .conversationDeleted(let conv):
+            forget(conv)
+        case .conversationsReordered(let order):
+            arrange(order)
+        case .modelOffer(let offer):
+            guard modelList.model(offer.alias) != nil || modelList.models.isEmpty else { return }
+            var list = modelOffers[offer.conv] ?? []
+            list.removeAll { $0.id == offer.id || $0.alias == offer.alias }
+            list.append(offer)
+            modelOffers[offer.conv] = list
+        case .conversationModel(let conv, let alias):
+            if let i = conversations.firstIndex(where: { $0.id == conv }) { conversations[i].alias = alias }
+            modelOffers[conv]?.removeAll { $0.alias == alias }
+        case .defaultModel(let alias):
+            modelList.defaultAlias = alias
+        case .usage(let summary):
+            usage = summary
         }
     }
 
@@ -378,6 +1120,21 @@ public final class ChatStore {
         messages[conv] = list
     }
 
+    /// Something the agent sent you. It goes before the reply it's still writing, which is
+    /// where your Mac's history puts it too.
+    private func receiveFile(conv: String, run: String?, tc: String?, text: String, attachments: [Attachment]) {
+        var list = messages[conv] ?? []
+        let id = "file-\(tc ?? UUID().uuidString)"
+        guard !list.contains(where: { $0.id == id }) else { return }
+        let message = ChatMessage(id: id, role: .assistant, text: text, run: run, date: Date(), attachments: attachments)
+        if let run, let i = list.lastIndex(where: { $0.run == run && $0.role == .assistant && $0.status == .streaming }) {
+            list.insert(message, at: i)
+        } else {
+            list.append(message)
+        }
+        messages[conv] = list
+    }
+
     private func finish(run: String, in conv: String) {
         guard var list = messages[conv] else { return }
         for i in list.indices where list[i].run == run && list[i].status == .streaming {
@@ -386,20 +1143,88 @@ public final class ChatStore {
         messages[conv] = list
     }
 
+    /// What you decided, as the conversation keeps it: the question and your answer as
+    /// messages, or one line ("Allowed", "Declined to answer"). Skips what's already there.
+    private func keep(_ approval: Approval, outcome: Record.Outcome?, answer: String?) {
+        guard let conv = approval.conv else { return }
+        var rows: [ChatMessage] = []
+        let now = Date()
+        if approval.kind == .question {
+            rows.append(ChatMessage(id: "asked-\(approval.id)", role: .assistant, text: approval.title, run: approval.run,
+                                    date: approval.created ?? now, kind: .question, about: approval.id))
+        }
+        if let answer {
+            rows.append(ChatMessage(id: "answer-\(approval.id)", role: .user, text: answer, run: approval.run,
+                                    date: now, kind: .answer, about: approval.id))
+        } else if let outcome {
+            let record: Record
+            switch approval.kind {
+            case .question:
+                record = Record(outcome: outcome)
+            case .site:
+                // The card's own question ("Allow Kip to open …?") reads oddly after the fact;
+                // keep it the way the agent's history words it.
+                record = Record(outcome: outcome, title: String(localized: "Opening a website"),
+                                target: approval.site)
+            case .install:
+                // Worded the way the agent's history words it: "Installing Node packages".
+                let plain = ToolLabel.installing(approval.install)
+                record = Record(outcome: outcome, title: plain.title, target: plain.target)
+            default:
+                record = Record(outcome: outcome, title: approval.title, target: approval.target)
+            }
+            rows.append(ChatMessage(id: "record-\(approval.id)", role: .user, text: "", run: approval.run,
+                                    date: now, kind: .record(record), about: approval.id))
+        }
+        var list = messages[conv] ?? []
+        for row in rows where !list.contains(where: { $0.about == row.about && $0.role == row.role }) {
+            list.append(row)
+        }
+        messages[conv] = list
+    }
+
     // MARK: Helpers
+
+    /// The checklist and talking to you show up in their own ways, not as steps.
+    static func isQuiet(_ tool: String) -> Bool {
+        tool.hasPrefix("plan.") || WorkKind(tool: tool) == .ask
+    }
+
+    /// Adds a step as it starts, and marks it done when it finishes.
+    private func note(step tool: String, tc: String?, run: String?, target: String?, finished: Bool, ok: Bool?, agent: String? = nil, in conv: String) {
+        guard !Self.isQuiet(tool) else { return }
+        var steps = work[conv] ?? []
+        let index: Int?
+        if let tc {
+            index = steps.lastIndex { $0.id == tc }
+        } else {
+            index = steps.lastIndex { $0.run == run && $0.tool == tool && !$0.finished }
+        }
+        if let index {
+            if let target, steps[index].target == nil { steps[index].target = target }
+            if let agent { steps[index].agent = agent }
+            if finished {
+                steps[index].finished = true
+                steps[index].ok = ok
+            }
+        } else {
+            steps.append(WorkStep(id: tc ?? "step-\(UUID().uuidString)", run: run, tool: tool, target: target,
+                                  ok: finished ? ok : nil, finished: finished, agent: agent))
+        }
+        work[conv] = steps
+    }
 
     private func update(_ id: String, in conv: String, _ change: (inout ChatMessage) -> Void) {
         guard let i = messages[conv]?.firstIndex(where: { $0.id == id }) else { return }
         change(&messages[conv]![i])
     }
 
-    /// Moves a conversation to the top of the list.
+    /// Notes new activity in a conversation. It keeps its place in the list, which is yours to
+    /// arrange; one the list doesn't have yet goes on top.
     private func bump(_ conv: String, title: String?) {
         if let i = conversations.firstIndex(where: { $0.id == conv }) {
-            var c = conversations.remove(at: i)
-            c.updated = Date()
-            if c.title == nil, let title { c.title = String(title.prefix(60)) }
-            conversations.insert(c, at: 0)
+            conversations[i].updated = Date()
+            if conversations[i].title == nil, let title { conversations[i].title = String(title.prefix(60)) }
         } else {
             conversations.insert(ConversationSummary(id: conv, title: title.map { String($0.prefix(60)) }, updated: Date()), at: 0)
         }

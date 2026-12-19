@@ -1,7 +1,8 @@
 import KipKit
 import SwiftUI
 
-/// Something the agent wants your OK for, or a question it asked you.
+/// Something the agent wants your OK for, a website it wants to open, software it wants to
+/// install, or a question it asked you.
 struct ApprovalCard: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
@@ -11,15 +12,23 @@ struct ApprovalCard: View {
 
     @State private var answer = ""
     @State private var working = false
+    @State private var showingDetails = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Label(kindTitle, systemImage: kindSymbol)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                Label {
+                    Text(kindTitle)
+                } icon: {
+                    Image(systemName: kindSymbol)
+                        .foregroundStyle(Color("Sunset"))
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
                 Spacer()
-                if let created = approval.created {
+                if let expires = approval.expires, expires > .now {
+                    TimeLeft(until: expires)
+                } else if let created = approval.created {
                     Text(created, format: .relative(presentation: .named))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -39,16 +48,41 @@ struct ApprovalCard: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            if let detail = approval.detail, !detail.isEmpty {
-                Text(detail)
-                    .font(.callout.monospaced())
-                    .lineLimit(8)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    #if os(macOS)
-                    .textSelection(.enabled)
-                    #endif
+            if approval.kind == .site {
+                Text("Some sites only show their pages to people who are signed in, so Kip may still see little there.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if approval.kind == .install, let install = approval.install {
+                Text("It goes in Kip\u{2019}s own workspace, not on your Mac. \(install.alwaysNote)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let pull = approval.pullRequest {
+                PullRequestPreview(proposal: pull)
+            } else if let detail = approval.detail, !detail.isEmpty {
+                // The exact request, for anyone who wants to check it, folded away by default.
+                Button {
+                    withAnimation(.snappy) { showingDetails.toggle() }
+                } label: {
+                    Label(showingDetails ? "Hide Details" : "Details", systemImage: "chevron.right")
+                        .labelStyle(DisclosureLabelStyle(expanded: showingDetails))
+                }
+                .buttonStyle(.borderless)
+                .font(.footnote)
+                if showingDetails {
+                    Text(detail)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(8)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        #if os(macOS)
+                        .textSelection(.enabled)
+                        #endif
+                }
             }
 
             if approval.kind == .question {
@@ -61,10 +95,17 @@ struct ApprovalCard: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || working)
                 }
-                Button("Decline to Answer", role: .destructive) { decide(approve: false) }
+                Button("Decline to answer", role: .destructive) { decide(approve: false) }
                     .buttonStyle(.borderless)
                     .font(.callout)
                     .disabled(working)
+            } else if approval.kind == .site || approval.kind == .install {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { siteButtons }
+                    VStack(spacing: 8) { siteButtons }
+                }
+                .controlSize(.large)
+                .disabled(working)
             } else {
                 HStack(spacing: 10) {
                     Button(role: .destructive) { decide(approve: false) } label: {
@@ -99,11 +140,32 @@ struct ApprovalCard: View {
         }
     }
 
+    /// Allow Once, Always Allow and Don't Allow, side by side when they fit and stacked when
+    /// they don't. For a website, Allow Once lasts until the agent finishes what it's doing now;
+    /// for software, it covers this one install. Always Allow lasts until you remove the site,
+    /// or the kind of software, in Settings.
+    @ViewBuilder private var siteButtons: some View {
+        Button { decide(approve: true) } label: {
+            Text("Allow Once").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        Button { decide(approve: true, always: true) } label: {
+            Text("Always Allow").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        Button(role: .destructive) { decide(approve: false) } label: {
+            Text("Don't Allow").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+    }
+
     private var kindTitle: LocalizedStringKey {
         switch approval.kind {
-        case .tool: return "Wants your OK"
-        case .question: return "Asks you"
-        case .sandbox: return "Wants access"
+        case .tool: return "Kip would like your OK"
+        case .question: return "Kip has a question"
+        case .sandbox: return "Kip would like access"
+        case .site: return "Kip would like to open a website"
+        case .install: return "Kip would like to install software"
         }
     }
 
@@ -112,13 +174,17 @@ struct ApprovalCard: View {
         case .tool: return "hand.raised"
         case .question: return "questionmark.bubble"
         case .sandbox: return "lock.open"
+        case .site: return "globe"
+        case .install: return "shippingbox"
         }
     }
 
-    private func decide(approve: Bool) {
+    private func decide(approve: Bool, always: Bool = false) {
         working = true
         Task {
-            if approve {
+            if approve && always {
+                await store.alwaysAllow(approval)
+            } else if approve {
                 await store.approve(approval)
             } else {
                 await store.deny(approval)
@@ -134,6 +200,84 @@ struct ApprovalCard: View {
         Task {
             await store.answer(approval, with: text)
             working = false
+        }
+    }
+}
+
+/// How long you have to answer, counting down: "9:41 left". The agent waits this long, and
+/// nothing it asked about happens in the meantime.
+struct TimeLeft: View {
+    let until: Date
+
+    var body: some View {
+        Text("\(Text(timerInterval: Date.now...max(until, .now), countsDown: true)) left")
+            .font(.footnote.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(Text("Time left to answer"))
+            .accessibilityValue(Text(until, format: .relative(presentation: .numeric)))
+    }
+}
+
+/// An approval or question nobody answered in time. Nothing was allowed; Try Again asks the
+/// agent to take the step again, which asks for your OK again.
+struct TimedOutCard: View {
+    @Environment(ChatStore.self) private var store
+    let approval: Approval
+
+    @State private var working = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Timed Out", systemImage: "clock.badge.xmark")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: approval.title)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let target = approval.target, !target.isEmpty {
+                    Text(verbatim: target)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
+                Text(approval.kind == .question
+                     ? "Nobody answered in time, so your agent went on without an answer."
+                     : "Nobody answered in time, so it wasn\u{2019}t allowed.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
+            }
+            .accessibilityElement(children: .combine)
+
+            Button {
+                working = true
+                Task {
+                    await store.tryAgain(approval)
+                    working = false
+                }
+            } label: {
+                Text("Try Again").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(working || !store.canTryAgain(approval))
+
+            if !store.canTryAgain(approval) {
+                Text("Finishing the last step\u{2026}")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(14)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.separator.opacity(0.6))
         }
     }
 }
@@ -156,10 +300,24 @@ struct ApprovalsView: View {
         .overlay {
             if store.pendingApprovals.isEmpty {
                 ContentUnavailableView("No Approvals", systemImage: "checkmark.shield",
-                                       description: Text("When your agent needs your OK, it shows up here."))
+                                       description: Text("When Kip needs your OK, it shows up here."))
             }
         }
         .navigationTitle("Approvals")
         .refreshable { await store.refresh() }
+    }
+}
+
+/// A disclosure triangle that turns as it opens, then the title.
+private struct DisclosureLabelStyle: LabelStyle {
+    let expanded: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon
+                .font(.caption2.weight(.semibold))
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+            configuration.title
+        }
     }
 }

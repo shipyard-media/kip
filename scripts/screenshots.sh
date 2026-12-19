@@ -52,7 +52,21 @@ if [ -d "$ios_app" ]; then
   ipad=$(device "iPad Pro")
   [ -n "$ipad" ] || ipad=$(device "iPad")
   [ -n "$iphone" ] && shoot_ios iphone "$iphone" list conversation approvals settings pairing unpaired
-  [ -n "$ipad" ] && shoot_ios ipad "$ipad" conversation approvals
+  [ -n "$ipad" ] && shoot_ios ipad "$ipad" list conversation approvals
+  # A foldable iPhone, if this Xcode has one: made from its device type when no simulator exists.
+  duo=$(device "iPhone Duo")
+  if [ -z "$duo" ]; then
+    dtype=$(xcrun simctl list devicetypes -j | jq -r '[.devicetypes[] | select(.name | test("Duo|Fold"))] | last | .identifier // empty')
+    runtime=$(xcrun simctl list runtimes -j | jq -r '[.runtimes[] | select(.platform == "iOS" and .isAvailable)] | last | .identifier // empty')
+    if [ -n "$dtype" ] && [ -n "$runtime" ]; then
+      duo=$(xcrun simctl create "Kip foldable" "$dtype" "$runtime" || true)
+    fi
+  fi
+  if [ -n "$duo" ]; then
+    shoot_ios duo "$duo" list conversation
+  else
+    echo "no foldable iPhone simulator in this Xcode"
+  fi
 else
   echo "no iOS Simulator build at $ios_app" >&2
 fi

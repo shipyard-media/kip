@@ -5,17 +5,41 @@ import SwiftUI
 struct KipApp: App {
     @State private var store = ChatStore.live()
     @State private var navigator = Navigator.initial()
+    /// Kip's own private network (Tailscale), so phones reach the Mac from anywhere.
+    @State private var network = PrivateNetworkController()
+    /// The microphone in the message field.
+    @State private var dictation = DictationController()
+    #if os(macOS)
+    /// Opens pages the agent made, out of sight, so it knows they work before showing them.
+    @State private var pageChecker = PageChecker()
+    #endif
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(store)
                 .environment(navigator)
+                .environment(network)
+                .environment(dictation)
                 .task {
                     #if os(macOS)
                     WindowSnapshot.runIfAsked()
                     #endif
+                    // Before start(), so the first requests can go over it.
+                    network.attach(to: store)
+                    dictation.attach(to: store, network: network)
                     store.start()
+                    #if os(macOS)
+                    pageChecker.start(with: store)
+                    #endif
+                }
+                #if os(macOS)
+                .onChange(of: store.address?.url) { network.updateDoor() }
+                #endif
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { network.wake() }
+                    if phase == .background { Task { await dictation.stop() } }
                 }
         }
         #if os(macOS)
@@ -25,15 +49,39 @@ struct KipApp: App {
                 Button("New Message") { navigator.newMessage() }
                     .keyboardShortcut("n")
                     .disabled(!store.isSetUp)
+                Divider()
+                Button("Rename Conversation…") {
+                    if let id = navigator.selectedConversation { navigator.rename(id, in: store) }
+                }
+                .disabled(navigator.selectedConversation == nil)
+                Button("Delete Conversation…") {
+                    if let id = navigator.selectedConversation { navigator.delete(id, in: store) }
+                }
+                .keyboardShortcut(.delete, modifiers: .command)
+                .disabled(navigator.selectedConversation == nil)
+            }
+            CommandGroup(replacing: .appInfo) {
+                Button("About Kip") { AboutPanel.show() }
             }
         }
         #endif
 
         #if os(macOS)
+        // What the agent made, each in its own window.
+        WindowGroup("Preview", for: AgentPreview.self) { $preview in
+            if let preview {
+                PreviewViewer(preview: preview)
+                    .environment(store)
+            }
+        }
+        .defaultSize(width: 1100, height: 760)
+
         Settings {
             SettingsView()
                 .environment(store)
                 .environment(navigator)
+                .environment(network)
+                .environment(dictation)
         }
         #endif
     }

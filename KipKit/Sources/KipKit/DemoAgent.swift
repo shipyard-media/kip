@@ -21,13 +21,49 @@ public struct DemoAgent: AgentService {
     private static let dentist = "conv_demo_dentist"
 
     public func health() async throws -> AgentHealth {
-        AgentHealth(name: "planloop", version: "0.1.0", apiVersion: 1, capabilities: ["history"])
+        AgentHealth(name: "planloop", version: "0.1.0", apiVersion: 1, capabilities: ["history", "attachments", "model_choice", "usage_limit"])
     }
+
+    public func usage() async throws -> UsageSummary {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        let midnightUTC = utc.nextDate(after: Date(), matching: DateComponents(hour: 0, minute: 0), matchingPolicy: .nextTime)
+        return UsageSummary(used: 1_240_000, limit: 2_000_000, dailyLimit: 2_000_000, standardLimit: 400_000,
+                            resetsAt: midnightUTC, costUSD: 0.19, usdPerMillionTokens: 0.16,
+                            models: [UsageModel(model: "claude-haiku-4-5", name: "Claude Haiku 4.5", tokens: 1_240_000, costUSD: 0.19)])
+    }
+
+    public func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary {
+        var u = try await usage()
+        u.dailyLimit = tokens ?? u.standardLimit
+        u.limit = u.dailyLimit
+        return u
+    }
+
+    public func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary {
+        var u = try await usage()
+        u.raisedToday = tokens
+        u.limit = (u.dailyLimit ?? 0) + tokens
+        return u
+    }
+
+    public func models() async throws -> ModelList {
+        ModelList(models: [
+            AgentModel(alias: "haiku", name: "Claude Haiku 4.5", provider: "Anthropic"),
+            AgentModel(alias: "opus", name: "Claude Opus 4.5", provider: "Anthropic"),
+            AgentModel(alias: "grok", name: "Grok 4", provider: "xAI"),
+            AgentModel(alias: "local", name: "qwen3:14b", provider: "On this Mac", available: false),
+        ], defaultAlias: "haiku")
+    }
+
+    public func setDefaultModel(_ alias: String?) async throws {}
+
+    public func setModel(_ alias: String?, for conv: String) async throws {}
 
     public func conversations() async throws -> [ConversationSummary] {
         [
             ConversationSummary(id: Self.weather, title: "Will it rain on Saturday?", runs: 2, updated: Self.ago(4)),
-            ConversationSummary(id: Self.brew, title: "Update everything on the Studio", runs: 1, updated: Self.ago(38)),
+            ConversationSummary(id: Self.brew, title: "Update everything on the Studio", runs: 1, updated: Self.ago(38), alias: "opus"),
             ConversationSummary(id: Self.dentist, title: "Find a time for the dentist next week", runs: 1, updated: Self.ago(60 * 5)),
             ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26)),
         ]
@@ -63,14 +99,66 @@ public struct DemoAgent: AgentService {
                 (.assistant, "Here's a start: tent, sleeping bags, headlamps, a water filter, the camp stove, and layers for the cold nights.", 60 * 26),
             ]
         }
-        let messages = lines.enumerated().map { i, line in
+        var messages = lines.enumerated().map { i, line in
             ChatMessage(id: "\(conv)#\(i)", role: line.0, text: line.1, run: "run_demo_\(i / 2)", date: Self.ago(line.2))
         }
-        return ConversationHistory(id: conv, messages: messages)
+        if conv == Self.trip {
+            // A question you answered and something you allowed stay in the conversation.
+            let run = "run_demo_9"
+            messages += [
+                ChatMessage(id: "\(conv)#q", role: .assistant, text: "How many nights are you staying?", run: run,
+                            date: Self.ago(60 * 26 - 1), kind: .question, about: "tc_demo_nights"),
+                ChatMessage(id: "\(conv)#a", role: .user, text: "Two nights", run: run,
+                            date: Self.ago(60 * 26 - 2), kind: .answer, about: "tc_demo_nights"),
+                ChatMessage(id: "\(conv)#r", role: .user, text: "", run: run, date: Self.ago(60 * 26 - 2),
+                            kind: .record(Record(outcome: .allowed, title: "Saving to memory", target: "Camping pack list")),
+                            about: "tc_demo_memory"),
+                ChatMessage(id: "\(conv)#d", role: .assistant, text: "Saved. For two nights, add a second fuel canister and a warmer layer for Saturday.", run: run,
+                            date: Self.ago(60 * 26 - 3)),
+            ]
+        }
+        var history = ConversationHistory(id: conv, messages: messages)
+        if conv == Self.weather {
+            // What Kip did for the first answer, for the line above it.
+            history.work = [
+                WorkStep(id: "tc_demo_w1", run: "run_demo_0", tool: "web.get", target: "weather.gov", ok: true, finished: true),
+                WorkStep(id: "tc_demo_w2", run: "run_demo_0", tool: "web.get", target: "forecast.weather.gov", ok: true, finished: true),
+                WorkStep(id: "tc_demo_w3", run: "run_demo_0", tool: "memory.search", target: "home town", ok: true, finished: true),
+            ]
+        }
+        return history
+    }
+
+    public func renameConversation(_ conv: String, to title: String?) async throws -> ConversationSummary {
+        let list = try await conversations()
+        var summary = list.first { $0.id == conv } ?? ConversationSummary(id: conv, title: nil)
+        let name = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !name.isEmpty {
+            summary.title = name
+            summary.renamed = true
+        }
+        return summary
+    }
+
+    public func deleteConversation(_ conv: String) async throws {}
+
+    public func reorderConversations(_ ids: [String]) async throws -> [ConversationSummary] {
+        try await conversations().sorted {
+            (ids.firstIndex(of: $0.id) ?? -1) < (ids.firstIndex(of: $1.id) ?? -1)
+        }
     }
 
     public func send(_ text: String, to conv: String) async throws -> String {
         "run_demo_\(UUID().uuidString.prefix(8).lowercased())"
+    }
+
+    public func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
+        Attachment(id: "att_demo_\(UUID().uuidString.prefix(8).lowercased())", name: attachment.name,
+                   type: attachment.type, size: attachment.data.count, kind: attachment.kind)
+    }
+
+    public func send(_ text: String, attachments: [String], to conv: String) async throws -> String {
+        try await send(text, to: conv)
     }
 
     public func cancel(run: String) async throws {}
@@ -83,13 +171,18 @@ public struct DemoAgent: AgentService {
             Approval(id: "tc_demo_dentist", kind: .question, title: "Which calendar should the dentist go on?",
                      conv: Self.dentist, run: "run_demo_0", created: Self.ago(60 * 5)),
             Approval(id: "ap_demo_sandbox", kind: .sandbox, title: "Connecting to a website", target: "api.github.com",
-                     detail: "GET requests only, for the next hour", created: Self.ago(12)),
+                     detail: "GET requests only, for the next hour", created: Self.ago(2), timeoutSecs: 10 * 60),
+            Approval(id: "ap_demo_site", kind: .site, title: "Allow Kip to open linkedin.com?",
+                     created: Self.ago(3), site: "linkedin.com"),
         ]
     }
 
     public func approve(_ id: String) async throws {}
     public func deny(_ id: String) async throws {}
     public func answer(_ id: String, with text: String) async throws {}
+    public func approve(_ id: String, always: Bool) async throws {}
+    public func allowedSites() async throws -> [String] { ["github.com", "wikipedia.org"] }
+    public func removeAllowedSite(_ site: String) async throws {}
 
     #if os(macOS)
     /// On the Mac, the demo is the Mac that runs the agent, so Settings shows its devices.
@@ -115,15 +208,27 @@ public struct DemoAgent: AgentService {
     public func events() -> AsyncStream<AgentStreamUpdate> {
         AsyncStream { continuation in
             continuation.yield(.connected)
+            // The Studio update is waiting for your OK partway through its steps.
+            continuation.yield(.event(.plan(conv: Self.brew, run: "run_demo_0", plan: Self.brewSteps)))
         }
     }
 }
 
+extension DemoAgent {
+    static let brewSteps = AgentPlan(title: "Update everything on the Studio", steps: [
+        .init(id: "s2", text: "Check which apps and tools are out of date", state: .done),
+        .init(id: "s3", text: "List what an update would change", state: .done),
+        .init(id: "s4", text: "Update the 14 packages", state: .active),
+        .init(id: "s5", text: "Check everything still opens", state: .pending),
+    ], run: "run_demo_0")
+}
+
 extension ConversationHistory {
     /// For the demo agent and tests.
-    public init(id: String, messages: [ChatMessage], activeRun: String? = nil) {
+    public init(id: String, messages: [ChatMessage], activeRun: String? = nil, previews: [AgentPreview] = []) {
         self.id = id
         self.messages = messages
         self.activeRun = activeRun
+        self.previews = previews
     }
 }

@@ -4,8 +4,10 @@ import Foundation
 /// (`exeat.read` becomes "Reading a file"). Kip never shows a tool's own name: people
 /// shouldn't need to know what the agent is built from.
 public enum ToolLabel {
-    /// A short phrase for a caption under the conversation: "Reading a file".
-    public static func describe(_ tool: String) -> String {
+    /// A short phrase for a caption under the conversation: "Reading a file". `agent` is the
+    /// coding agent a project job went to ("Grok Build"), named because people pick and pay for
+    /// those themselves: "Grok Build is working on your project".
+    public static func describe(_ tool: String, agent: String? = nil) -> String {
         let name = tool.lowercased()
         // The part after the last dot or "__" (MCP tools come as `server__tool`).
         let verb = name.components(separatedBy: CharacterSet(charactersIn: ".")).last?
@@ -18,6 +20,12 @@ public enum ToolLabel {
             default:
                 return String(localized: "Checking its memory")
             }
+        }
+        if name == "user.show" {
+            return String(localized: "Showing you what it made")
+        }
+        if name == "preview.check" {
+            return String(localized: "Trying it out on your Mac")
         }
         if name.hasPrefix("user.") {
             return verb == "notify"
@@ -42,7 +50,12 @@ public enum ToolLabel {
             return String(localized: "Searching files")
         case "exec", "shell", "bash", "command", "sh":
             return String(localized: "Running a command")
+        case "install":
+            return String(localized: "Installing software")
         case "run":
+            if let agent, !agent.isEmpty {
+                return String(localized: "\(agent) is working on your project")
+            }
             return String(localized: "Working on your project")
         default:
             return String(localized: "Using a tool")
@@ -52,7 +65,8 @@ public enum ToolLabel {
     /// What an approval card says, in plain words: a phrase for what the agent wants to do and,
     /// when there is one, what it's about. The agent labels its asks `tool: target`
     /// ("exeat.read: README.md"), which becomes "Reading a file" and "README.md". The sandbox's
-    /// own labels ("connect api.github.com", "git push") become plain words the same way.
+    /// own labels ("connect api.github.com", "open linkedin.com", "git push") become plain words
+    /// the same way.
     public static func approval(tool: String?, label: String?) -> (title: String, target: String?) {
         let label = label?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let tool, !tool.isEmpty {
@@ -81,6 +95,14 @@ public enum ToolLabel {
             let host = String(label.dropFirst("connect ".count)).trimmingCharacters(in: .whitespaces)
             return (String(localized: "Connecting to a website"), host.isEmpty ? nil : host)
         }
+        if lower.hasPrefix("open "), let site = ExeatApproval.plainSite(String(label.dropFirst("open ".count))) {
+            // A website the rules don't list: "open linkedin.com".
+            return (String(localized: "Opening a website"), site)
+        }
+        if lower.hasPrefix("install ") {
+            // Software for the agent's workspace: "install Node packages vite, three".
+            return installing(label: String(label.dropFirst("install ".count)))
+        }
         if lower == "git push" || lower.hasPrefix("git push ") {
             return (String(localized: "Sending changes to a code repository"), nil)
         }
@@ -93,6 +115,44 @@ public enum ToolLabel {
             return (describe(label), nil)
         }
         return (label, nil)
+    }
+
+    /// The kinds of software exeat names, longest first, so "Rust crates" wins over "Rust".
+    private static let softwareKinds = [
+        "Node packages", "Python packages", "Rust crates", "Go packages", "System packages", "Rust", "Go",
+    ]
+
+    /// An install as one line: "Installing Node packages" and "vite, three", or "Installing
+    /// Rust". From what the card knew, or from the label the agent's history keeps.
+    public static func installing(_ ask: InstallAsk?) -> (title: String, target: String?) {
+        guard let ask else { return (String(localized: "Installing software"), nil) }
+        let what = ask.whatInSentence
+        if ask.packages.isEmpty {
+            if ask.project != nil, !ask.isToolchain {
+                return (String(localized: "Installing the project\u{2019}s \(what)"), nil)
+            }
+            return (String(localized: "Installing \(what)"), nil)
+        }
+        return (String(localized: "Installing \(what)"), ask.packages.joined(separator: ", "))
+    }
+
+    static func installing(label rest: String) -> (title: String, target: String?) {
+        let rest = rest.trimmingCharacters(in: .whitespaces)
+        if rest.lowercased().hasPrefix("the project") {
+            return (String(localized: "Installing \(rest)"), nil)
+        }
+        for kind in softwareKinds where rest == kind || rest.hasPrefix(kind + " ") {
+            let tail = String(rest.dropFirst(kind.count)).trimmingCharacters(in: .whitespaces)
+            let what = kind.hasPrefix("System ") ? kind.prefix(1).lowercased() + kind.dropFirst() : kind
+            return (String(localized: "Installing \(what)"), tail.isEmpty ? nil : tail)
+        }
+        return (String(localized: "Installing software"), rest.isEmpty ? nil : rest)
+    }
+
+    /// The label the agent's history falls back to when a sandbox request came without one.
+    /// It names a building block and says nothing in plain words, so Kip leaves it out.
+    static func isPlaceholder(_ label: String?) -> Bool {
+        label?.trimmingCharacters(in: .whitespaces).lowercased() == "exeat approval"
     }
 
     /// `exeat.read`, `musterbook__memory_search`: one word with a dot or `__` in it.
