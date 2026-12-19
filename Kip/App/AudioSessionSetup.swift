@@ -13,7 +13,7 @@ enum AudioSessionSetup {
         let policy = AudioSessionPolicy.silentPlayback
         let category = AVAudioSession.Category(rawValue: policy.category.rawValue)
         if session.category == category, session.categoryOptions.contains(.mixWithOthers) { return }
-        try? session.setCategory(category, options: options(policy.options))
+        try? session.setCategory(category, mode: .default, options: options(policy.options))
     }
 
     /// After dictation lets go of the session, hands it back set to mix with other apps' audio.
@@ -22,7 +22,7 @@ enum AudioSessionSetup {
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
         let policy = AudioSessionPolicy.silentPlayback
         try? session.setCategory(AVAudioSession.Category(rawValue: policy.category.rawValue),
-                                 options: options(policy.options))
+                                 mode: .default, options: options(policy.options))
     }
 
     private static func options(_ options: AudioSessionPolicy.Options) -> AVAudioSession.CategoryOptions {

@@ -92,8 +92,15 @@ final class Microphone: @unchecked Sendable {
     func start() throws {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
-        try session.setActive(true, options: .notifyOthersOnDeactivation)
+        do {
+            try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
+            try session.setActive(true, options: .notifyOthersOnDeactivation)
+        } catch {
+            // Setting the category can succeed and activating still fail; hand the session
+            // back either way so it isn't left on .record, which would block mixing again.
+            AudioSessionSetup.restoreAfterDictation()
+            throw error
+        }
         #endif
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
