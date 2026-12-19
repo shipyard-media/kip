@@ -1185,17 +1185,6 @@ public final class ChatStore {
                 closeSegment(run: run, in: conv)
             }
             note(step: tool, tc: tc, run: run, target: target, finished: state == "finished", ok: ok, agent: agent, in: conv)
-        case .tool(let conv, let run, let tc, let tool, let target, let state, let ok, _, let agent):
-            guard let conv else { return }
-            if state == "finished" {
-                activity[conv] = nil
-                activityAgent[conv] = nil
-            } else {
-                if activity[conv] != tool { activityAgent[conv] = nil }
-                activity[conv] = tool
-                if let agent { activityAgent[conv] = agent }
-            }
-            note(step: tool, tc: tc, run: run, target: target, finished: state == "finished", ok: ok, agent: agent, in: conv)
         case .approval(let approval):
             let known = approvals.first { $0.id == approval.id }
             approvals.removeAll { $0.id == approval.id }
@@ -1282,7 +1271,7 @@ public final class ChatStore {
 
     private func receive(conv: String, run: String, delta: String?, content: String?, segment: Int?) {
         var list = messages[conv] ?? []
-        let streaming = list.lastIndex { $0.run == run && $0.role == .assistant && $0.status == .streaming }
+        var streaming = list.lastIndex { $0.run == run && $0.role == .assistant && $0.status == .streaming }
 
         // If segment changed, close the current streaming message and start fresh.
         if let streamingIndex = streaming,
@@ -1290,8 +1279,9 @@ public final class ChatStore {
            let newSegment = segment,
            existingSegment != newSegment {
             closeSegment(run: run, in: conv)
-            // Re-fetch streaming index after closeSegment may have changed the list.
+            // Re-fetch list and streaming index after closeSegment may have changed the list.
             list = messages[conv] ?? []
+            streaming = list.lastIndex { $0.run == run && $0.role == .assistant && $0.status == .streaming }
         }
 
         if let content {
