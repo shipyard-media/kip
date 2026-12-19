@@ -17,6 +17,9 @@ public enum AgentWords {
         if l.contains("already has a running run") {
             return String(localized: "Kip is still working on your last message. Wait for it to finish, or stop it.")
         }
+        if l.contains("subscription agent") || l.contains("exeat login") || l.contains("not signed in") {
+            return String(localized: "Sign in on your Mac to use this model.")
+        }
         if l.contains("unknown model alias") {
             return String(localized: "That model isn't set up on your Mac anymore. Pick another model in Kip on your Mac.")
         }
@@ -48,7 +51,8 @@ public enum AgentWords {
     /// Does the text name a part Kip is built from, or internal plumbing?
     static func leaks(_ lowercased: String) -> Bool {
         let words = ["planloop", "exeat", "musterbook", "hashmark", "sandbox", "proxy", "policy",
-                     "config.yaml", "alias", "egress", "mcp server", "socket", "unproven", "cannot reach", "connection refused", "model error"]
+                     "config.yaml", "alias", "egress", "mcp server", "socket", "unproven",
+                     "cannot reach", "connection refused", "model error", "subscription agent"]
         if words.contains(where: lowercased.contains) { return true }
         // Internal ids: tc_…, sbx_…, ap_…, run_…, conv_….
         if lowercased.range(of: #"\b(tc|sbx|ap|run|conv)_[0-9a-z]{6,}"#, options: .regularExpression) != nil {

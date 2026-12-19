@@ -388,6 +388,9 @@ public final class ChatStore {
     /// Moves a conversation to another model from its next message on; nil follows the default
     /// again. With no conversation yet, it applies to the new message once it's sent.
     public func setModel(_ alias: String?, for conv: String?) async {
+        if let alias, let chosen = modelList.model(alias), !chosen.available {
+            return
+        }
         guard let conv else {
             newMessageModel = alias
             return
@@ -406,6 +409,9 @@ public final class ChatStore {
 
     /// The model new conversations start with, on every paired device.
     public func setDefaultModel(_ alias: String) async {
+        if let chosen = modelList.model(alias), !chosen.available {
+            return
+        }
         guard let service else { return }
         let before = modelList.defaultAlias
         modelList.defaultAlias = alias
