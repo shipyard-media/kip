@@ -2,6 +2,12 @@ import XCTest
 @testable import KipKit
 
 final class AgentEventTests: XCTestCase {
+    func testProfileEvent() {
+        let event = #"{"type":"profile","profile":{"user":{"id":"owner","display_name":"Sam"},"switchable":true,"extra":0}}"#
+        XCTAssertEqual(AgentEvent.decode(event), .profile(UserProfile(userID: "owner", displayName: "Sam", switchable: true)))
+        XCTAssertNil(AgentEvent.decode(#"{"type":"profile","profile":{"unknown":1}}"#))
+    }
+
     func testRunEvent() {
         let json = #"{"type":"run","run":{"id":"run_1","conv":"conv_1","state":"running","alias":"fast","plan":"p","trace":"t","started":"2026-12-17T09:41:00.000-08:00"}}"#
         XCTAssertEqual(AgentEvent.decode(json), .run(RunInfo(id: "run_1", conv: "conv_1", state: "running", alias: "fast")))

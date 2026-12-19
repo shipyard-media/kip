@@ -40,6 +40,9 @@ public final class ChatStore {
     /// The last run stopped at today's usage limit, shown under the conversation with a way to
     /// raise it, until you send again.
     public private(set) var limitHits: [String: UsageLimitHit] = [:]
+    public private(set) var profile: UserProfile?
+    /// A profile event can arrive while a GET is waiting for its response.
+    private var profileRevision = 0
     /// Today's model use and the daily limit, once Settings or a limit card has read it.
     public private(set) var usage: UsageSummary?
     /// Pending approvals and questions, oldest first.
@@ -172,6 +175,7 @@ public final class ChatStore {
         saved?.save(address)
         self.address = address
         service = client
+        profile = nil
         agent = health
         conversations = []
         messages = [:]
@@ -342,6 +346,7 @@ public final class ChatStore {
         stop()
         saved?.clear()
         service = nil
+        profile = nil
         address = nil
         agent = nil
         connection = .notSetUp
@@ -390,6 +395,7 @@ public final class ChatStore {
             }
             for conv in opened { await load(conv) }
             // After the conversations are shown: a slow answer here doesn't hold up the chat.
+            await refreshProfile()
             await refreshSchedule()
         } catch {
             note(error)
@@ -454,6 +460,33 @@ public final class ChatStore {
             modelList.defaultAlias = before
             alert = message(for: error)
         }
+    }
+
+    public func refreshProfile() async {
+        guard let service else { return }
+        let generation = pairing
+        let revision = profileRevision
+        do {
+            let fresh = try await service.profile()
+            guard generation == pairing else { return }
+            if revision == profileRevision {
+                profile = fresh
+            } else if let deviceName = fresh?.deviceName {
+                profile?.deviceName = deviceName
+            }
+        } catch {
+            // Keep the last known profile if the Mac is temporarily unreachable.
+        }
+    }
+
+    public func setDisplayName(_ name: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        let generation = pairing
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let updated = try await service.setProfile(displayName: trimmed.isEmpty ? nil : trimmed)
+        guard generation == pairing else { return }
+        profileRevision += 1
+        profile = updated
     }
 
     // MARK: Daily usage limit
@@ -1338,6 +1371,10 @@ public final class ChatStore {
             modelOffers[conv]?.removeAll { $0.alias == alias }
         case .defaultModel(let alias):
             modelList.defaultAlias = alias
+        case .profile(var updated):
+            updated.deviceName = profile?.deviceName
+            profileRevision += 1
+            profile = updated
         case .usage(let summary):
             usage = summary
         case .schedule(let change, let item, let run):

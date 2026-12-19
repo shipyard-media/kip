@@ -37,6 +37,7 @@ public enum AgentEvent: Sendable, Equatable {
     case conversationModel(conv: String, alias: String?)
     /// The app-wide default model changed, on this device or another.
     case defaultModel(String)
+    case profile(UserProfile)
     /// Today's use or the daily limit changed, from any device.
     case usage(UsageSummary)
     /// A reminder or scheduled task was set, went off, finished or was cancelled (`change`:
@@ -73,6 +74,7 @@ public enum AgentEvent: Sendable, Equatable {
         var alias: String?
         var name: String?
         var `default`: String?
+        var profile: Lenient<UserProfile>?
         var usage: Lenient<UsageSummary>?
         // Lenient, so another event's fields of the same name never stop it decoding.
         var item: Lenient<ScheduledItem>?
@@ -171,6 +173,10 @@ public enum AgentEvent: Sendable, Equatable {
         case "models.default":
             guard let d = raw.default else { return nil }
             return .defaultModel(d)
+        case "profile":
+            guard let profile = raw.profile?.value,
+                  !profile.userID.isEmpty || profile.displayName != nil || profile.switchable else { return nil }
+            return .profile(profile)
         case "usage":
             guard let u = raw.usage?.value else { return nil }
             return .usage(u)

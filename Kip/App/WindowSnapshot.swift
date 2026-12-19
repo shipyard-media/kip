@@ -21,17 +21,17 @@ enum WindowSnapshot {
         Task { @MainActor in
             // Let the window lay out and the demo agent fill in.
             try? await Task.sleep(for: .seconds(4))
-            write(capture())
+            write(capture(includingPopover: environment["KIP_DEMO_SCREEN"] == "profile"))
             NSApp.terminate(nil)
         }
     }
 
-    private static func capture() -> Data? {
-        let windows = NSApp.windows.filter { !($0 is NSPanel) && $0.contentView != nil }
+    private static func capture(includingPopover: Bool) -> Data? {
+        let windows = NSApp.orderedWindows.filter { !($0 is NSPanel) && $0.contentView != nil }
         guard let window = windows.first(where: \.isVisible) ?? windows.first,
               let content = window.contentView
         else { return nil }
-        if let image = windowServerImage(of: window) {
+        if let image = windowServerImage(of: window, includingPopover: includingPopover) {
             return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
         }
         // Drawing the views ourselves misses what the window server composites: translucent
@@ -47,16 +47,21 @@ enum WindowSnapshot {
     /// windows this way without the screen recording permission. The function is deprecated in
     /// favor of ScreenCaptureKit, which does need that permission, so it's looked up at run time
     /// rather than linked (no deprecation warning, and nil if a future macOS drops it).
-    private static func windowServerImage(of window: NSWindow) -> CGImage? {
-        typealias CreateImage = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else {
+    private static func windowServerImage(of window: NSWindow, includingPopover: Bool) -> CGImage? {
+        typealias CreateImage = @convention(c) (CGRect, CFArray, UInt32) -> Unmanaged<CGImage>?
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImageFromArray") else {
             return nil
         }
         let create = unsafeBitCast(symbol, to: CreateImage.self)
-        let includingWindow: UInt32 = 1 << 3   // kCGWindowListOptionIncludingWindow
+        // AppKit presents a popover in its own window. Composite the app's visible windows
+        // in front-to-back order so the profile screenshot includes it.
+        let children = (window.childWindows ?? []).filter(\.isVisible)
+        let layers = includingPopover ? children + [window] : [window]
+        // Core Graphics expects raw window IDs in this CFArray (no object callbacks).
+        let ids = CFArrayCreateMutable(nil, 0, nil)!
+        for layer in layers { CFArrayAppendValue(ids, UnsafeRawPointer(bitPattern: layer.windowNumber)) }
         let options: UInt32 = (1 << 0) | (1 << 3)   // boundsIgnoreFraming | bestResolution
-        guard let image = create(.null, includingWindow, UInt32(window.windowNumber), options)?
-            .takeRetainedValue(), image.width > 1, image.height > 1
+        guard let image = create(.null, ids, options)?.takeRetainedValue(), image.width > 1, image.height > 1
         else { return nil }
         return image
     }

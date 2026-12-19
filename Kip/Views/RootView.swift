@@ -13,7 +13,7 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var navigator = navigator
-        NavigationSplitView(preferredCompactColumn: $navigator.compactColumn) {
+        NavigationSplitView(columnVisibility: $navigator.columnVisibility, preferredCompactColumn: $navigator.compactColumn) {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 400)
         } detail: {
@@ -27,6 +27,7 @@ struct RootView: View {
             showSettings()
         }
         #if os(macOS)
+        .onAppear { if navigator.showingSettings { openSettings() } }
         .task(id: store.isConnected) {
             guard store.isConnected, CodingAgentPicker.shouldShow, agentPicker == nil else { return }
             // Only the Mac that runs your agent may list them for adding; anywhere else this
@@ -46,10 +47,15 @@ struct RootView: View {
                 if navigator.showingDemoReminders {
                     Form { RemindersSection() }
                         .navigationTitle("Reminders")
+                } else if navigator.showingModelsAndConnections {
+                    ModelsAndConnectionsPage()
                 } else {
                     SettingsView()
                 }
             }
+        }
+        .onChange(of: navigator.showingSettings) { _, showing in
+            if !showing { navigator.showingModelsAndConnections = false }
         }
         #endif
         .alert("Kip", isPresented: alertShown) {

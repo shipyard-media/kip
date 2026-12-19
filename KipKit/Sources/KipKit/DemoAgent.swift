@@ -9,14 +9,31 @@ public struct DemoAgent: AgentService {
     /// "Pair with Your Mac", and `unpaired` shows the window a new device opens on.
     public static let unpairedScreens: Set<String> = ["pairing", "unpaired"]
 
+    private actor ProfileState {
+        var value = UserProfile(userID: "usr_owner", displayName: "Sam Rivera", deviceName: "Studio Mac")
+
+        func rename(_ name: String?) -> UserProfile {
+            value.displayName = name
+            return value
+        }
+    }
+
+    private let profileState = ProfileState()
+
     /// `KIP_DEMO_SCREEN=queued`: the weather conversation while Kip is still working, with a
     /// follow-up you sent meanwhile waiting as Queued.
     static var showsQueuedFollowUp: Bool {
         let environment = ProcessInfo.processInfo.environment
-        return environment["KIP_DEMO"] == "1" && environment["KIP_DEMO_SCREEN"] == "queued"
+        return DemoScreen(environment: environment) == .queued
     }
 
     public init() {}
+
+    public func profile() async throws -> UserProfile? { await profileState.value }
+
+    public func setProfile(displayName: String?) async throws -> UserProfile {
+        await profileState.rename(displayName)
+    }
 
     private static func ago(_ minutes: Double) -> Date {
         Date().addingTimeInterval(-minutes * 60)

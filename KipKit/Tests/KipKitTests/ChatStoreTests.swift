@@ -3,6 +3,26 @@ import XCTest
 
 @MainActor
 final class ChatStoreTests: XCTestCase {
+    func testProfile404ClearsPreviousProfile() async throws {
+        let client = ScheduleHTTPStub.client() // Unknown GET routes return 404.
+        let response = try await client.profile()
+        XCTAssertNil(response)
+        let store = ChatStore(service: client)
+        store.apply(.profile(UserProfile(displayName: "Old name")))
+        await store.refreshProfile()
+        XCTAssertNil(store.profile)
+        XCTAssertNil(store.alert)
+    }
+
+    func testProfileEventKeepsThisDevice() async throws {
+        let store = ChatStore(service: DemoAgent())
+        await store.refreshProfile()
+        let device = try XCTUnwrap(store.profile?.deviceName)
+        store.handle(.event(.profile(UserProfile(userID: "usr_owner", displayName: "Updated"))))
+        XCTAssertEqual(store.profile?.displayName, "Updated")
+        XCTAssertEqual(store.profile?.deviceName, device)
+    }
+
     func testDeltasBuildOneReplyThatTheFinalContentSettles() {
         let store = ChatStore()
         store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
@@ -184,6 +204,19 @@ final class ChatStoreTests: XCTestCase {
         store.apply(.run(RunInfo(id: "r", conv: "c", state: "error", error: "model unreachable")))
         XCTAssertEqual(store.runErrors["c"], "model unreachable")
         XCTAssertEqual(store.messages["c"]?.first?.status, .sent)
+    }
+
+    func testHeaderTitlesInTheDemoStore() async throws {
+        let unpaired = ChatStore.live(environment: ["KIP_DEMO": "1", "KIP_DEMO_SCREEN": "unpaired"])
+        XCTAssertEqual(HeaderTitle.list(isSetUp: unpaired.isSetUp, agentName: nil), .none)
+
+        let store = ChatStore.live(environment: ["KIP_DEMO": "1"])
+        await store.refresh()
+        let id = try XCTUnwrap(store.conversations.first?.id)
+        XCTAssertEqual(HeaderTitle.list(isSetUp: store.isSetUp, agentName: nil), .conversations)
+
+        store.apply(.conversationRenamed(conv: id, title: "Updated forecast", renamed: true))
+        XCTAssertEqual(store.title(of: id), "Updated forecast")
     }
 
     func testDemoScreensCanStartWithNothingPaired() {
