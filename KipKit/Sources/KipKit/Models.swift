@@ -124,8 +124,11 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     /// Yours, but posted by a scheduled task (its id) rather than typed just now.
     public var scheduled: String?
 
+    public var segment: Int?
+
     public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent,
-                attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil, scheduled: String? = nil) {
+                attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil, scheduled: String? = nil,
+                segment: Int? = nil) {
         self.id = id
         self.role = role
         self.text = text
@@ -136,6 +139,7 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
         self.kind = kind
         self.about = about
         self.scheduled = scheduled
+        self.segment = segment
     }
 
     /// A bubble, as opposed to a one-line record.
@@ -251,8 +255,10 @@ public struct ConversationHistory: Decodable, Sendable {
             default:
                 return nil
             }
-            return ChatMessage(id: "\(conv)#\(seq)", role: role, text: content ?? "", run: run, date: Timestamp.date(ts),
-                               attachments: attachments ?? [], kind: kind, about: id, scheduled: scheduled)
+            let msg = ChatMessage(id: "\(conv)#\(seq)", role: role, text: content ?? "", run: run, date: Timestamp.date(ts),
+                                  attachments: attachments ?? [], kind: kind, about: id, scheduled: scheduled)
+            // History rows don't carry segment (planloop doesn't persist it).
+            return msg
         }
     }
 

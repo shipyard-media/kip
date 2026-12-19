@@ -27,6 +27,14 @@ final class AgentEventTests: XCTestCase {
             AgentEvent.decode(#"{"type":"message","conv":"c","run":"r","role":"assistant","content":"Hi there"}"#),
             .message(conv: "c", run: "r", delta: nil, content: "Hi there")
         )
+        XCTAssertEqual(
+            AgentEvent.decode(#"{"type":"message","conv":"c","run":"r","role":"assistant","content":"Hi there","segment":1}"#),
+            .message(conv: "c", run: "r", delta: nil, content: "Hi there", segment: 1)
+        )
+        XCTAssertEqual(
+            AgentEvent.decode(#"{"type":"message","conv":"c","run":"r","role":"assistant","content":"Hi there","segment":"bad"}"#),
+            .message(conv: "c", run: "r", delta: nil, content: "Hi there", segment: nil)
+        )
     }
 
     func testToolApprovalReadsItsArguments() {

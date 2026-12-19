@@ -291,7 +291,7 @@ struct ConversationView: View {
                         ReplyActions(message: message, conv: conv, run: run, alwaysShown: latest)
                     }
                 }
-                .padding(.bottom, grouped ? 2 : (message.role == .assistant ? 16 : 10))
+                .padding(.bottom, ReplySegments.bottomPadding(role: message.role, groupedWithNext: grouped))
                 if message.role == .assistant, message.status == .sent {
                     ForEach(Array(PullRequestRef.find(in: message.text).prefix(3))) { ref in
                         PullRequestCard(ref: ref)
