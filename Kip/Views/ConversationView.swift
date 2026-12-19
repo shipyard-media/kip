@@ -222,9 +222,7 @@ struct ConversationView: View {
             // If Kip is actively working on an earlier run that hasn't written anything yet,
             // keep its live work line ahead of queued follow-up messages.
             if let live, !worked.contains(live),
-               message.role == .user,
-               message.status == .queued || (message.status == .sending && message.run == nil),
-               message.run != live {
+               store.isWaitingFollowUp(message, behind: live, in: messages) {
                 worked.insert(live)
                 let records = messages.compactMap { m -> Record? in
                     guard m.run == live, case .record(let record) = m.kind else { return nil }

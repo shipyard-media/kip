@@ -70,7 +70,7 @@ final class Navigator {
         let nav = Navigator()
         guard environment["KIP_DEMO"] == "1" else { return nav }
         switch environment["KIP_DEMO_SCREEN"] {
-        case "conversation":
+        case "conversation", "queued":
             nav.show(.conversation("conv_demo_weather"))
         case "approvals":
             nav.show(.approvals)

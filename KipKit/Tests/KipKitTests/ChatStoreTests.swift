@@ -646,6 +646,134 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .sent, .sent])
     }
 
+    /// Waits until the held send has reached the agent.
+    private func waitForHeldSend(_ agent: FakeAgent) async {
+        for _ in 0..<200 where agent.heldCount == 0 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(agent.heldCount, 1)
+    }
+
+    func testEventsBeforeNormalSendResponseStayBelowYourMessage() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [SendReceipt(run: "run_1", queued: false)]
+        agent.holdSends = true
+        let store = await storeWithThree(agent)
+        await store.open("a")
+
+        // A normal send: nothing is running when you press Send.
+        let sending = Task { await store.send("What's the weather?", in: "a") }
+        await waitForHeldSend(agent)
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sending])
+
+        // planloopd starts the run and streams before it answers the POST.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        store.apply(.notify(conv: "a", run: "run_1", message: "Checking the forecast."))
+        store.apply(.message(conv: "a", run: "run_1", delta: "It will be ", content: nil))
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["What's the weather?", "Checking the forecast.", "It will be "])
+        XCTAssertEqual(store.messages["a"]?.map(\.role), [.user, .assistant, .assistant])
+
+        agent.holdSends = false
+        agent.releaseSends()
+        await sending.value
+        store.apply(.message(conv: "a", run: "run_1", delta: nil, content: "It will be sunny."))
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["What's the weather?", "Checking the forecast.", "It will be sunny."])
+        XCTAssertEqual(store.messages["a"]?.first?.status, .sent)
+    }
+
+    func testFollowUpStillSendingWhileBusyStaysBelowTheActiveRunsStream() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        agent.holdSends = true
+        let sending = Task { await store.send("Follow up", in: "a") }
+        await waitForHeldSend(agent)
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .sending])
+
+        // The active run keeps streaming while the follow-up is still on its way.
+        store.apply(.notify(conv: "a", run: "run_1", message: "Still working."))
+        store.apply(.message(conv: "a", run: "run_1", delta: "Working on it", content: nil))
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Still working.", "Working on it", "Follow up"])
+
+        agent.holdSends = false
+        agent.releaseSends()
+        await sending.value
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Still working.", "Working on it", "Follow up"])
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .sent, .streaming, .queued])
+    }
+
+    func testLateQueuedReceiptAfterRunAlreadyStartedShowsSent() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        agent.holdSends = true
+        let sending = Task { await store.send("Follow up", in: "a") }
+        await waitForHeldSend(agent)
+
+        // run_1 finishes and run_2 starts before the follow-up's response arrives.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "done")))
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "running")))
+        XCTAssertEqual(store.activeRuns["a"], "run_2")
+
+        agent.holdSends = false
+        agent.releaseSends()
+        await sending.value
+        let followUp = store.messages["a"]?.last
+        XCTAssertEqual(followUp?.text, "Follow up")
+        XCTAssertEqual(followUp?.run, "run_2")
+        XCTAssertEqual(followUp?.status, .sent, "a run already running is not waiting")
+        XCTAssertEqual(store.activeRuns["a"], "run_2")
+
+        // A stale queued event for the running run doesn't put it back to Queued.
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "queued")))
+        XCTAssertEqual(store.messages["a"]?.last?.status, .sent)
+    }
+
+    func testLateQueuedReceiptAfterRunAlreadyFinishedShowsSent() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        agent.holdSends = true
+        let sending = Task { await store.send("Follow up", in: "a") }
+        await waitForHeldSend(agent)
+
+        // run_2 starts and finishes before the follow-up's response arrives.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "done")))
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "running")))
+        store.apply(.message(conv: "a", run: "run_2", delta: nil, content: "Done."))
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "done")))
+        XCTAssertNil(store.activeRuns["a"])
+
+        agent.holdSends = false
+        agent.releaseSends()
+        await sending.value
+        let followUp = store.messages["a"]?.first { $0.role == .user && $0.text == "Follow up" }
+        XCTAssertEqual(followUp?.run, "run_2")
+        XCTAssertEqual(followUp?.status, .sent, "a run that already finished is not waiting")
+        XCTAssertFalse(store.messages["a"]?.contains { $0.status == .queued || $0.status == .sending } ?? true)
+    }
+
     func testCancellingQueuedRunDoesNotDisturbActiveRun() async {
         let agent = FakeAgent()
         agent.sendReceipts = [
@@ -732,9 +860,20 @@ private final class FakeAgent: AgentService, @unchecked Sendable {
     func createConversation() async throws -> String { "new" }
     var stubbedHistory: [String: ConversationHistory] = [:]
     var sendReceipts: [SendReceipt] = []
+    /// When set, `sendMessage` waits here until the test lets the response through, so the test
+    /// can deliver events that arrive before `POST /messages` returns.
+    var holdSends = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+    var heldCount: Int { held.count }
+    func releaseSends() {
+        let waiting = held
+        held = []
+        waiting.forEach { $0.resume() }
+    }
     func history(_ conv: String) async throws -> ConversationHistory { stubbedHistory[conv] ?? ConversationHistory(id: conv, messages: []) }
     func send(_ text: String, to conv: String) async throws -> String { "r" }
     func sendMessage(_ text: String, attachments: [String], to conv: String) async throws -> SendReceipt {
+        if holdSends { await withCheckedContinuation { held.append($0) } }
         if !sendReceipts.isEmpty { return sendReceipts.removeFirst() }
         return SendReceipt(run: try await send(text, to: conv), queued: false)
     }

@@ -22,6 +22,10 @@ public final class ChatStore {
     public private(set) var messages: [String: [ChatMessage]] = [:]
     /// The run each conversation is waiting on.
     public private(set) var activeRuns: [String: String] = [:]
+    /// Runs seen starting or ending over the event stream, so a send receipt that arrives late
+    /// doesn't mark a message queued after its run has already started or finished.
+    @ObservationIgnored private var startedRuns: Set<String> = []
+    @ObservationIgnored private var endedRuns: Set<String> = []
     /// What the agent is doing right now in a conversation ("Using shell.exec").
     public private(set) var activity: [String: String] = [:]
     /// What the agent did in each conversation, reply by reply, oldest first.
@@ -683,8 +687,9 @@ public final class ChatStore {
                 }
             }
             // Keep active streaming replies and live cards ahead of queued/sending follow-up messages.
-            let liveNonQueued = remainingLocal.filter { $0.status != .queued && !($0.role == .user && $0.status == .sending) }
-            let liveQueued = remainingLocal.filter { $0.status == .queued || ($0.role == .user && $0.status == .sending) }
+            let waiting: (ChatMessage) -> Bool = { $0.status == .queued || ($0.role == .user && $0.status == .sending && $0.sentWhileBusy) }
+            let liveNonQueued = remainingLocal.filter { !waiting($0) }
+            let liveQueued = remainingLocal.filter(waiting)
             messages[conv] = saved + liveNonQueued + queuedFromHistory + liveQueued
             if let run = history.activeRun { activeRuns[conv] = run }
             if let plan = history.plan { plans[conv] = plan }
@@ -731,8 +736,10 @@ public final class ChatStore {
             outgoing[a.id] = a
             if let thumbnail = a.thumbnail { thumbnails[a.id] = thumbnail }
         }
-        let local = ChatMessage(id: "local-\(UUID().uuidString)", role: .user, text: text, date: Date(),
+        var local = ChatMessage(id: "local-\(UUID().uuidString)", role: .user, text: text, date: Date(),
                                 status: .sending, attachments: attachments.map(\.attachment))
+        // Sent while Kip was still working: it waits behind the active run until your Mac says otherwise.
+        local.sentWhileBusy = activeRuns[target] != nil || (messages[target] ?? []).contains { $0.status == .queued }
         messages[target, default: []].append(local)
         runErrors[target] = nil
         limitHits[target] = nil
@@ -767,9 +774,15 @@ public final class ChatStore {
             let receipt = try await service.sendMessage(local.text, attachments: ids, to: conv)
             update(id, in: conv) {
                 $0.run = receipt.run
+                $0.sentWhileBusy = false
                 if receipt.queued {
-                    // Only mark queued if SSE hasn't already promoted this run to running/sent.
-                    if $0.status == .sending && activeRuns[conv] != receipt.run {
+                    // The event stream can get ahead of this response: if this run was already
+                    // seen starting or ending, or its message was already shown as sent, it
+                    // isn't waiting any more.
+                    if endedRuns.contains(receipt.run) || startedRuns.contains(receipt.run)
+                        || activeRuns[conv] == receipt.run || $0.status == .sent {
+                        if $0.status == .sending || $0.status == .queued { $0.status = .sent }
+                    } else if $0.status == .sending {
                         $0.status = .queued
                     }
                 } else {
@@ -802,6 +815,7 @@ public final class ChatStore {
         var again = messages[conv]!.remove(at: i)
         again.status = .sending
         again.date = Date()
+        again.sentWhileBusy = activeRuns[conv] != nil || (messages[conv] ?? []).contains { $0.status == .queued }
         messages[conv, default: []].append(again)
         runErrors[conv] = nil
         limitHits[conv] = nil
@@ -1178,6 +1192,8 @@ public final class ChatStore {
         switch event {
         case .run(let run):
             if run.isQueued {
+                // A queued event after the run started or ended is stale.
+                guard !startedRuns.contains(run.id), !endedRuns.contains(run.id) else { return }
                 // Do not overwrite activeRuns[run.conv]: keep the currently running run active.
                 if activeRuns[run.conv] != run.id, var list = messages[run.conv] {
                     var changed = false
@@ -1191,6 +1207,7 @@ public final class ChatStore {
                 }
                 bump(run.conv, title: nil)
             } else if run.isRunning {
+                startedRuns.insert(run.id)
                 activeRuns[run.conv] = run.id
                 runErrors[run.conv] = nil
                 limitHits[run.conv] = nil
@@ -1204,8 +1221,20 @@ public final class ChatStore {
                 }
                 bump(run.conv, title: nil)
             } else {
+                endedRuns.insert(run.id)
                 let wasActive = activeRuns[run.conv] == run.id
                 if wasActive { activeRuns[run.conv] = nil }
+                // A message of yours still shown as waiting for this run isn't waiting any more.
+                if var list = messages[run.conv] {
+                    var changed = false
+                    for i in list.indices where list[i].run == run.id && list[i].role == .user
+                        && (list[i].status == .queued || list[i].status == .sending) {
+                        if run.state == "cancelled", list[i].status == .queued { continue }
+                        list[i].status = .sent
+                        changed = true
+                    }
+                    if changed { messages[run.conv] = list }
+                }
                 if wasActive || activeRuns[run.conv] == nil {
                     activity[run.conv] = nil
                     activityAgent[run.conv] = nil
@@ -1349,15 +1378,24 @@ public final class ChatStore {
     private func insertionIndex(for run: String?, in list: [ChatMessage]) -> Int {
         guard let run else { return list.endIndex }
         var idx = list.endIndex
-        while idx > list.startIndex {
-            let m = list[idx - 1]
-            if m.role == .user && (m.status == .queued || (m.status == .sending && m.run == nil)) && m.run != run {
-                idx -= 1
-            } else {
-                break
-            }
+        while idx > list.startIndex, isWaitingFollowUp(list[idx - 1], behind: run, in: list) {
+            idx -= 1
         }
         return idx
+    }
+
+    /// True when `m`, at the end of `list`, is a follow-up of yours waiting behind `run`.
+    /// A message still being sent counts only if it was sent while Kip was busy: on a normal
+    /// send, your Mac can start the run and stream its reply before the send response returns,
+    /// and that reply belongs below your message, not above it.
+    public func isWaitingFollowUp(_ m: ChatMessage, behind run: String, in list: [ChatMessage]) -> Bool {
+        guard m.role == .user, m.kind == .message, m.run != run else { return false }
+        if m.status == .queued { return true }
+        guard m.status == .sending, m.run == nil, m.sentWhileBusy else { return false }
+        // If this follow-up's own run already started, its message of yours carries that run
+        // once your Mac confirms it. Until then, a run that none of your messages started yet
+        // may be this one's, so don't put its reply above it.
+        return list.contains { $0.role == .user && $0.kind == .message && $0.run == run }
     }
 
     private func receiveUserMessage(conv: String, run: String, content: String, attachments: [Attachment], scheduled: String?) {

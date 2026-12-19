@@ -134,6 +134,9 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     public var scheduled: String?
     /// The model step this reply text came from; live only, nil from history.
     public var segment: Int?
+    /// Yours, typed while Kip was already working on an earlier message, and not yet confirmed
+    /// by your Mac. Live only; history doesn't carry it.
+    public var sentWhileBusy = false
 
     public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent,
                 attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil, scheduled: String? = nil,
