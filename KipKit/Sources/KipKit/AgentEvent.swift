@@ -6,6 +6,8 @@ public enum AgentEvent: Sendable, Equatable {
     case run(RunInfo)
     /// Part of an assistant reply segment (`delta`), or the finished text that closes one segment (`content`).
     case message(conv: String, run: String, delta: String?, content: String?, segment: Int? = nil)
+    /// A user message written to the conversation trace when a run starts (including a queued run promoted to running).
+    case userMessage(conv: String, run: String, content: String, attachments: [Attachment] = [], scheduled: String? = nil)
     /// A tool started or finished. `tc` is the call's id, and `target` what it's about in a
     /// few words ("README.md"), from an agent that sends them. `agent` names the coding agent
     /// doing the work, the way people call it ("Grok Build"), when the tool hands a job to one.
@@ -78,6 +80,7 @@ public enum AgentEvent: Sendable, Equatable {
         var text: Lenient<String>?
         var late: Lenient<Bool>?
         var segment: Lenient<Int>?
+        var scheduled: Lenient<String>?
     }
 
     /// `run` is a run id string on most events and the whole run record on `run` events.
@@ -111,8 +114,16 @@ public enum AgentEvent: Sendable, Equatable {
             guard case .record(let r)? = raw.run else { return nil }
             return .run(r)
         case "message":
-            guard let conv = raw.conv, let run = raw.run?.id, raw.role ?? "assistant" == "assistant" else { return nil }
-            return .message(conv: conv, run: run, delta: raw.delta, content: raw.content, segment: raw.segment?.value)
+            guard let conv = raw.conv, let run = raw.run?.id else { return nil }
+            switch raw.role ?? "assistant" {
+            case "assistant":
+                return .message(conv: conv, run: run, delta: raw.delta, content: raw.content, segment: raw.segment?.value)
+            case "user":
+                return .userMessage(conv: conv, run: run, content: raw.content ?? "",
+                                    attachments: raw.attachments ?? [], scheduled: raw.scheduled?.value)
+            default:
+                return nil
+            }
         case "tool":
             guard let tool = raw.tool else { return nil }
             let agent = raw.agent_name?.trimmingCharacters(in: .whitespacesAndNewlines)

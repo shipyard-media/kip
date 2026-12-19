@@ -113,6 +113,9 @@ public protocol AgentService: Sendable {
     func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment
     /// Posts a message with photos and files already uploaded; returns the run it started.
     func send(_ text: String, attachments: [String], to conv: String) async throws -> String
+    /// Posts a message with optional attachments; returns the run id and whether it was queued
+    /// behind an active run.
+    func sendMessage(_ text: String, attachments: [String], to conv: String) async throws -> SendReceipt
     /// A photo or file from a conversation, as it was sent.
     func attachmentData(_ id: String, in conv: String) async throws -> Data
     func cancel(run: String) async throws
@@ -216,6 +219,16 @@ public extension AgentService {
     func send(_ text: String, attachments: [String], to conv: String) async throws -> String {
         guard attachments.isEmpty else { throw AgentError.attachmentsUnsupported }
         return try await send(text, to: conv)
+    }
+
+    func sendMessage(_ text: String, attachments: [String], to conv: String) async throws -> SendReceipt {
+        let run: String
+        if attachments.isEmpty {
+            run = try await send(text, to: conv)
+        } else {
+            run = try await send(text, attachments: attachments, to: conv)
+        }
+        return SendReceipt(run: run, queued: false)
     }
 
     func attachmentData(_ id: String, in conv: String) async throws -> Data {
@@ -438,14 +451,22 @@ public struct AgentClient: AgentService {
     /// `client: "kip"` tells the agent the message comes from Kip: it answers as Kip, names the
     /// model it's using, and never the parts it's built from.
     public func send(_ text: String, to conv: String) async throws -> String {
-        try await send(text, attachments: [], alias: nil, to: conv)
+        try await sendMessage(text, attachments: [], alias: nil, to: conv).run
     }
 
     public func send(_ text: String, attachments: [String], to conv: String) async throws -> String {
-        try await send(text, attachments: attachments, alias: nil, to: conv)
+        try await sendMessage(text, attachments: attachments, alias: nil, to: conv).run
     }
 
     public func send(_ text: String, attachments: [String] = [], alias: String?, to conv: String) async throws -> String {
+        try await sendMessage(text, attachments: attachments, alias: alias, to: conv).run
+    }
+
+    public func sendMessage(_ text: String, attachments: [String], to conv: String) async throws -> SendReceipt {
+        try await sendMessage(text, attachments: attachments, alias: nil, to: conv)
+    }
+
+    public func sendMessage(_ text: String, attachments: [String] = [], alias: String? = nil, to conv: String) async throws -> SendReceipt {
         struct Body: Encodable {
             var content: String
             var attachments: [String]?
@@ -453,7 +474,6 @@ public struct AgentClient: AgentService {
             let client = "kip"
             var time_zone = TimeZone.current.identifier
         }
-        struct Started: Decodable { var run: String }
         let safe = try Self.segment(conv)
         for id in attachments { _ = try Self.segment(id) }
         let body = Body(
@@ -461,7 +481,7 @@ public struct AgentClient: AgentService {
             attachments: attachments.isEmpty ? nil : attachments,
             alias: alias
         )
-        return try await (send("POST", "v1/conversations/\(safe)/messages", body: body) as Started).run
+        return try await send("POST", "v1/conversations/\(safe)/messages", body: body)
     }
 
     public func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {

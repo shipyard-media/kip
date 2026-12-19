@@ -652,11 +652,17 @@ public final class ChatStore {
             // they're already sent, but the history read may have started before them.
             let local = (messages[conv] ?? []).filter { $0.status != .sent || $0.isReminder || $0.isScheduleCard }
             let saved = history.messages
-            // Keep what's still on its way (a reply streaming in, a message being sent). A message
-            // of yours that your Mac already saved, while this device was still waiting to hear
-            // its run, is the same message: matched by its words and time, it shows once.
-            messages[conv] = saved + local.filter { m in
-                !saved.contains { s in
+            let savedUserRuns = Set(saved.filter { $0.role == .user }.compactMap(\.run))
+            let queuedFromHistory = history.queued.filter { q in
+                guard let run = q.run else { return true }
+                return !savedUserRuns.contains(run)
+            }
+            let allFromHistory = saved + queuedFromHistory
+            // Keep what's still on its way (a reply streaming in, a message being sent or queued).
+            // A message of yours that your Mac already saved or queued, while this device was still
+            // waiting to hear its run, is the same message: matched by run or words and time, it shows once.
+            let remainingLocal = local.filter { m in
+                !allFromHistory.contains { s in
                     if m.isReminder || m.isScheduleCard {
                         // A repeating reminder goes off again with the same id: only the same
                         // occurrence, at about the same time, is the same line.
@@ -665,12 +671,21 @@ public final class ChatStore {
                         guard let saved = s.date, let live = m.date else { return true }
                         return abs(saved.timeIntervalSince(live)) < 120
                     }
-                    guard s.role == m.role, s.text == m.text else { return false }
+                    guard s.role == m.role else { return false }
+                    if let mRun = m.run, let sRun = s.run, mRun == sRun {
+                        if m.role == .user && m.kind == .message && s.kind == .message { return true }
+                        if s.text == m.text { return true }
+                    }
+                    guard s.text == m.text else { return false }
                     if s.run == m.run { return true }
                     guard m.run == nil, m.role == .user, let sent = s.date, let mine = m.date else { return false }
                     return abs(sent.timeIntervalSince(mine)) < 120
                 }
             }
+            // Keep active streaming replies and live cards ahead of queued/sending follow-up messages.
+            let liveNonQueued = remainingLocal.filter { $0.status != .queued && !($0.role == .user && $0.status == .sending) }
+            let liveQueued = remainingLocal.filter { $0.status == .queued || ($0.role == .user && $0.status == .sending) }
+            messages[conv] = saved + liveNonQueued + queuedFromHistory + liveQueued
             if let run = history.activeRun { activeRuns[conv] = run }
             if let plan = history.plan { plans[conv] = plan }
             let shown = history.previews
@@ -749,17 +764,21 @@ public final class ChatStore {
                     }
                 }
             }
-            let run: String
-            if ids.isEmpty {
-                run = try await service.send(local.text, to: conv)
-            } else {
-                run = try await service.send(local.text, attachments: ids, to: conv)
-            }
+            let receipt = try await service.sendMessage(local.text, attachments: ids, to: conv)
             update(id, in: conv) {
-                $0.status = .sent
-                $0.run = run
+                $0.run = receipt.run
+                if receipt.queued {
+                    // Only mark queued if SSE hasn't already promoted this run to running/sent.
+                    if $0.status == .sending && activeRuns[conv] != receipt.run {
+                        $0.status = .queued
+                    }
+                } else {
+                    $0.status = .sent
+                }
             }
-            if activeRuns[conv] == nil { activeRuns[conv] = run }
+            if !receipt.queued, activeRuns[conv] == nil {
+                activeRuns[conv] = receipt.run
+            }
         } catch {
             update(id, in: conv) { $0.status = .failed(self.message(for: error)) }
         }
@@ -847,6 +866,21 @@ public final class ChatStore {
         guard let service, let run = activeRuns[conv] else { return }
         do {
             try await service.cancel(run: run)
+        } catch {
+            alert = message(for: error)
+        }
+    }
+
+    /// Cancels a queued message before it starts running, without disturbing the active run.
+    public func cancelQueued(run: String, in conv: String) async {
+        guard let service else { return }
+        do {
+            try await service.cancel(run: run)
+            if var list = messages[conv] {
+                let before = list.count
+                list.removeAll { $0.run == run && $0.status == .queued }
+                if list.count != before { messages[conv] = list }
+            }
         } catch {
             alert = message(for: error)
         }
@@ -1143,25 +1177,54 @@ public final class ChatStore {
     func apply(_ event: AgentEvent) {
         switch event {
         case .run(let run):
-            if run.isRunning {
+            if run.isQueued {
+                // Do not overwrite activeRuns[run.conv]: keep the currently running run active.
+                if activeRuns[run.conv] != run.id, var list = messages[run.conv] {
+                    var changed = false
+                    for i in list.indices where list[i].run == run.id && list[i].role == .user && list[i].kind == .message {
+                        if list[i].status != .queued {
+                            list[i].status = .queued
+                            changed = true
+                        }
+                    }
+                    if changed { messages[run.conv] = list }
+                }
+                bump(run.conv, title: nil)
+            } else if run.isRunning {
                 activeRuns[run.conv] = run.id
                 runErrors[run.conv] = nil
                 limitHits[run.conv] = nil
+                if var list = messages[run.conv] {
+                    var changed = false
+                    for i in list.indices where list[i].run == run.id && list[i].status == .queued {
+                        list[i].status = .sent
+                        changed = true
+                    }
+                    if changed { messages[run.conv] = list }
+                }
                 bump(run.conv, title: nil)
             } else {
-                if activeRuns[run.conv] == run.id { activeRuns[run.conv] = nil }
-                activity[run.conv] = nil
-                activityAgent[run.conv] = nil
+                let wasActive = activeRuns[run.conv] == run.id
+                if wasActive { activeRuns[run.conv] = nil }
+                if wasActive || activeRuns[run.conv] == nil {
+                    activity[run.conv] = nil
+                    activityAgent[run.conv] = nil
+                }
                 if var steps = work[run.conv] {
                     for i in steps.indices where steps[i].run == run.id { steps[i].finished = true }
                     work[run.conv] = steps
                 }
                 finish(run: run.id, in: run.conv)
-                if run.state == "error" {
+                if run.state == "cancelled", var list = messages[run.conv] {
+                    let before = list.count
+                    list.removeAll { $0.run == run.id && $0.status == .queued }
+                    if list.count != before { messages[run.conv] = list }
+                }
+                if run.state == "error" || run.state == "limit" {
                     if let hit = run.limit {
                         limitHits[run.conv] = hit
                         Task { await refreshUsage() }
-                    } else {
+                    } else if run.state == "error" {
                         runErrors[run.conv] = AgentWords.error(run.error ?? "")
                     }
                 }
@@ -1169,6 +1232,8 @@ public final class ChatStore {
             }
         case .message(let conv, let run, let delta, let content, let segment):
             receive(conv: conv, run: run, delta: delta, content: content, segment: segment)
+        case .userMessage(let conv, let run, let content, let attachments, let scheduled):
+            receiveUserMessage(conv: conv, run: run, content: content, attachments: attachments, scheduled: scheduled)
         case .tool(let conv, let run, let tc, let tool, let target, let state, let ok, _, let agent):
             guard let conv else { return }
             if state == "finished" {
@@ -1208,9 +1273,10 @@ public final class ChatStore {
             receiveFile(conv: conv, run: run, tc: tc, text: text, attachments: attachments)
         case .notify(let conv, let run, let text):
             guard let conv else { return }
-            messages[conv, default: []].append(
-                ChatMessage(id: "note-\(UUID().uuidString)", role: .assistant, text: text, run: run, date: Date(), kind: .note)
-            )
+            var list = messages[conv] ?? []
+            let note = ChatMessage(id: "note-\(UUID().uuidString)", role: .assistant, text: text, run: run, date: Date(), kind: .note)
+            list.insert(note, at: insertionIndex(for: run, in: list))
+            messages[conv] = list
         case .preview(let conv, let preview):
             var list = previews[conv] ?? []
             if let i = list.firstIndex(where: { $0.id == preview.id }) {
@@ -1250,10 +1316,11 @@ public final class ChatStore {
             if change == "added", opened.contains(item.conv),
                !(messages[item.conv] ?? []).contains(where: { $0.about == item.id && $0.isScheduleCard }) {
                 // The card goes where the agent set it; your Mac's history has it there too.
-                messages[item.conv, default: []].append(
-                    ChatMessage(id: "schedule-\(item.id)", role: .assistant, text: item.text, run: run, date: Date(),
-                                kind: .schedule(item), about: item.id)
-                )
+                var list = messages[item.conv] ?? []
+                let card = ChatMessage(id: "schedule-\(item.id)", role: .assistant, text: item.text, run: run, date: Date(),
+                                       kind: .schedule(item), about: item.id)
+                list.insert(card, at: insertionIndex(for: run, in: list))
+                messages[item.conv] = list
             }
             if item.kind == .task, change == "fired" || change == "done", opened.contains(item.conv) {
                 // The request it posted, and its reply as it comes.
@@ -1275,6 +1342,69 @@ public final class ChatStore {
             if !list.contains(where: { $0.id == candidate }) { return candidate }
         }
         return "\(run)-\(UUID().uuidString)"
+    }
+
+    /// Where a new message for `run` belongs: at the end of `list`, or just before any trailing
+    /// queued (or in-flight) user messages waiting behind `run`.
+    private func insertionIndex(for run: String?, in list: [ChatMessage]) -> Int {
+        guard let run else { return list.endIndex }
+        var idx = list.endIndex
+        while idx > list.startIndex {
+            let m = list[idx - 1]
+            if m.role == .user && (m.status == .queued || (m.status == .sending && m.run == nil)) && m.run != run {
+                idx -= 1
+            } else {
+                break
+            }
+        }
+        return idx
+    }
+
+    private func receiveUserMessage(conv: String, run: String, content: String, attachments: [Attachment], scheduled: String?) {
+        var list = messages[conv] ?? []
+        if let i = list.firstIndex(where: { $0.run == run && $0.role == .user && $0.kind == .message }) {
+            if list[i].status == .queued || list[i].status == .sending {
+                list[i].status = .sent
+            }
+            if list[i].text.isEmpty && !content.isEmpty {
+                list[i].text = content
+            }
+            if list[i].attachments.isEmpty && !attachments.isEmpty {
+                list[i].attachments = attachments
+            }
+            if list[i].scheduled == nil {
+                list[i].scheduled = scheduled
+            }
+            messages[conv] = list
+            return
+        }
+        // Match an in-flight local .sending user message whose HTTP response hasn't returned yet.
+        if let i = list.firstIndex(where: {
+            $0.run == nil && $0.role == .user && $0.kind == .message && $0.status == .sending && $0.text == content
+        }) {
+            list[i].run = run
+            list[i].status = .sent
+            if list[i].attachments.isEmpty && !attachments.isEmpty {
+                list[i].attachments = attachments
+            }
+            if list[i].scheduled == nil {
+                list[i].scheduled = scheduled
+            }
+            messages[conv] = list
+            return
+        }
+        let message = ChatMessage(
+            id: "user-\(run)",
+            role: .user,
+            text: content,
+            run: run,
+            date: Date(),
+            status: .sent,
+            attachments: attachments,
+            scheduled: scheduled
+        )
+        list.insert(message, at: insertionIndex(for: run, in: list))
+        messages[conv] = list
     }
 
     private func receive(conv: String, run: String, delta: String?, content: String?, segment: Int?) {
@@ -1311,12 +1441,14 @@ public final class ChatStore {
                     $0.run == run && $0.role == .assistant && $0.kind == .message && $0.text == content && $0.segment == nil
                 }) {
                     // Only append if no matching history/unsegmented row already holds this text.
-                    list.append(ChatMessage(id: messageID(run: run, segment: segment, in: list), role: .assistant, text: content, run: run, date: Date(), segment: segment))
+                    let message = ChatMessage(id: messageID(run: run, segment: segment, in: list), role: .assistant, text: content, run: run, date: Date(), segment: segment)
+                    list.insert(message, at: insertionIndex(for: run, in: list))
                 }
             } else {
                 // No segment: dedupe by text, like before.
                 if !list.contains(where: { $0.run == run && $0.role == .assistant && $0.kind == .message && $0.text == content }) {
-                    list.append(ChatMessage(id: messageID(run: run, segment: nil, in: list), role: .assistant, text: content, run: run, date: Date()))
+                    let message = ChatMessage(id: messageID(run: run, segment: nil, in: list), role: .assistant, text: content, run: run, date: Date())
+                    list.insert(message, at: insertionIndex(for: run, in: list))
                 }
             }
         } else if let delta {
@@ -1324,7 +1456,8 @@ public final class ChatStore {
                 list[i].text += delta
                 list[i].segment = segment ?? list[i].segment
             } else {
-                list.append(ChatMessage(id: messageID(run: run, segment: segment, in: list), role: .assistant, text: delta, run: run, date: Date(), status: .streaming, segment: segment))
+                let message = ChatMessage(id: messageID(run: run, segment: segment, in: list), role: .assistant, text: delta, run: run, date: Date(), status: .streaming, segment: segment)
+                list.insert(message, at: insertionIndex(for: run, in: list))
             }
         }
         messages[conv] = list
@@ -1340,7 +1473,7 @@ public final class ChatStore {
         if let run, let i = list.lastIndex(where: { $0.run == run && $0.role == .assistant && $0.status == .streaming }) {
             list.insert(message, at: i)
         } else {
-            list.append(message)
+            list.insert(message, at: insertionIndex(for: run, in: list))
         }
         messages[conv] = list
     }
@@ -1412,7 +1545,7 @@ public final class ChatStore {
         }
         var list = messages[conv] ?? []
         for row in rows where !list.contains(where: { $0.about == row.about && $0.role == row.role }) {
-            list.append(row)
+            list.insert(row, at: insertionIndex(for: approval.run, in: list))
         }
         messages[conv] = list
     }

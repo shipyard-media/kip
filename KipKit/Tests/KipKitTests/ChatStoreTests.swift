@@ -469,6 +469,245 @@ final class ChatStoreTests: XCTestCase {
         store.apply(.conversationDeleted("c"))
         XCTAssertEqual(store.conversations.map(\.id), ["a", "b"])
     }
+
+    // MARK: Sending while busy (queued follow-ups)
+
+    func testSendingWhileBusyMarksFollowUpQueuedAndPreservesActiveRun() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+
+        await store.send("First question", in: "a")
+        XCTAssertEqual(store.activeRuns["a"], "run_1")
+        XCTAssertEqual(store.messages["a"]?.last?.status, .sent)
+        XCTAssertEqual(store.messages["a"]?.last?.run, "run_1")
+
+        // Send a follow-up while run_1 is active.
+        await store.send("Follow-up question", in: "a")
+        XCTAssertEqual(store.activeRuns["a"], "run_1", "active run must stay on run_1 so Stop stops the active run")
+        let followUp = store.messages["a"]?.last
+        XCTAssertEqual(followUp?.text, "Follow-up question")
+        XCTAssertEqual(followUp?.run, "run_2")
+        XCTAssertEqual(followUp?.status, .queued)
+
+        // Queued SSE event for run_2 must not disturb activeRuns or status.
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "queued")))
+        XCTAssertEqual(store.activeRuns["a"], "run_1")
+        XCTAssertEqual(store.messages["a"]?.last?.status, .queued)
+
+        // Stop still targets the active run (run_1).
+        await store.stopRun(in: "a")
+        XCTAssertEqual(agent.calls, ["cancel run_1"])
+    }
+
+    func testStreamingForFirstRunStaysCleanWhileFollowUpIsQueued() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        // Start streaming segment 1 before the follow-up is sent.
+        store.apply(.message(conv: "a", run: "run_1", delta: "Working on ", content: nil, segment: 1))
+
+        // Queue follow-up while run_1 is mid-stream.
+        await store.send("Follow up", in: "a")
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Working on ", "Follow up"])
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .streaming, .queued])
+
+        // More deltas for run_1 update run_1's streaming bubble in place.
+        store.apply(.message(conv: "a", run: "run_1", delta: "it now.", content: nil, segment: 1))
+        store.apply(.message(conv: "a", run: "run_1", delta: nil, content: "Working on it now.", segment: 1))
+        // A second segment for run_1 (after a tool) also inserts ahead of the queued follow-up.
+        store.apply(.tool(conv: "a", run: "run_1", tool: "web.get", state: "started", ok: nil, summary: nil))
+        store.apply(.tool(conv: "a", run: "run_1", tool: "web.get", state: "finished", ok: true, summary: nil))
+        store.apply(.message(conv: "a", run: "run_1", delta: "All ", content: nil, segment: 2))
+        store.apply(.message(conv: "a", run: "run_1", delta: "done.", content: nil, segment: 2))
+        store.apply(.message(conv: "a", run: "run_1", delta: nil, content: "All done.", segment: 2))
+
+        let msgs = store.messages["a"] ?? []
+        XCTAssertEqual(msgs.map(\.text), ["First", "Working on it now.", "All done.", "Follow up"])
+        XCTAssertEqual(msgs.map(\.role), [.user, .assistant, .assistant, .user])
+        XCTAssertEqual(msgs.map(\.status), [.sent, .sent, .sent, .queued])
+    }
+
+    func testFirstRunStartingToStreamAfterFollowUpIsQueuedOrdersBeforeQueuedMessage() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        // Queue follow-up while run_1 hasn't produced any assistant text yet.
+        await store.send("Follow up", in: "a")
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Follow up"])
+
+        // Now run_1 begins streaming its reply.
+        store.apply(.message(conv: "a", run: "run_1", delta: "Answer 1", content: nil))
+        let msgs = store.messages["a"] ?? []
+        XCTAssertEqual(msgs.map(\.text), ["First", "Answer 1", "Follow up"])
+        XCTAssertEqual(msgs.map(\.status), [.sent, .streaming, .queued])
+    }
+
+    func testQueuedRunPromotesToSentWithoutDuplicateBubble() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+            SendReceipt(run: "run_3", queued: true, position: 2),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        store.apply(.message(conv: "a", run: "run_1", delta: nil, content: "Reply 1"))
+        await store.send("Second", in: "a")
+        await store.send("Third", in: "a")
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .sent, .queued, .queued])
+
+        // run_1 finishes, planloopd promotes run_2 to running and emits user message SSE event.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "done")))
+        XCTAssertNil(store.activeRuns["a"])
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "running")))
+        XCTAssertEqual(store.activeRuns["a"], "run_2")
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .sent, .sent, .queued])
+
+        // Trace user message SSE event for run_2 must deduplicate, not append a duplicate bubble.
+        store.apply(.userMessage(conv: "a", run: "run_2", content: "Second"))
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Reply 1", "Second", "Third"])
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .sent, .sent, .queued])
+
+        // run_2's reply inserts ahead of still-queued run_3.
+        store.apply(.message(conv: "a", run: "run_2", delta: "Reply 2", content: nil))
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Reply 1", "Second", "Reply 2", "Third"])
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .sent, .sent, .streaming, .queued])
+
+        // Also verify userMessage arriving before run(running) transitions .queued -> .sent without duplicating.
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "done")))
+        store.apply(.userMessage(conv: "a", run: "run_3", content: "Third"))
+        store.apply(.run(RunInfo(id: "run_3", conv: "a", state: "running")))
+        XCTAssertEqual(store.activeRuns["a"], "run_3")
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Reply 1", "Second", "Reply 2", "Third"])
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .sent, .sent, .sent, .sent])
+    }
+
+    func testOpeningAndReloadingHistoryShowsAndDeduplicatesQueuedMessages() async {
+        let agent = FakeAgent()
+        agent.stubbedHistory["a"] = ConversationHistory(
+            id: "a",
+            messages: [
+                ChatMessage(id: "a#1", role: .user, text: "First", run: "run_1", status: .sent),
+            ],
+            queued: [
+                ChatMessage(id: "a#queued-run_2", role: .user, text: "Queued follow up", run: "run_2", status: .queued),
+            ],
+            activeRun: "run_1"
+        )
+        let store = await storeWithThree(agent)
+        await store.open("a")
+
+        XCTAssertEqual(store.activeRuns["a"], "run_1")
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Queued follow up"])
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .queued])
+
+        // While run_1 is streaming locally, reloading history keeps streaming ahead of queued and doesn't duplicate run_2.
+        store.apply(.message(conv: "a", run: "run_1", delta: "Streaming reply", content: nil))
+        await store.refresh()
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Streaming reply", "Queued follow up"])
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .streaming, .queued])
+
+        // Once run_2 starts and appears in history.messages, reloading replaces the queued copy with sent.
+        agent.stubbedHistory["a"] = ConversationHistory(
+            id: "a",
+            messages: [
+                ChatMessage(id: "a#1", role: .user, text: "First", run: "run_1", status: .sent),
+                ChatMessage(id: "a#2", role: .assistant, text: "Streaming reply", run: "run_1", status: .sent),
+                ChatMessage(id: "a#3", role: .user, text: "Queued follow up", run: "run_2", status: .sent),
+            ],
+            queued: [],
+            activeRun: "run_2"
+        )
+        await store.refresh()
+        XCTAssertEqual(store.activeRuns["a"], "run_2")
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Streaming reply", "Queued follow up"])
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .sent, .sent])
+    }
+
+    func testCancellingQueuedRunDoesNotDisturbActiveRun() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false),
+            SendReceipt(run: "run_2", queued: true, position: 1),
+            SendReceipt(run: "run_3", queued: true, position: 2),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        store.apply(.tool(conv: "a", run: "run_1", tool: "exeat.run", state: "running", ok: nil, summary: nil, agent: "Claude Code"))
+        await store.send("Queued 1", in: "a")
+        await store.send("Queued 2", in: "a")
+
+        // SSE cancelled event for queued run_2 removes it without touching active run_1 or its activity.
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "cancelled")))
+        XCTAssertEqual(store.activeRuns["a"], "run_1")
+        XCTAssertEqual(store.activity["a"], "exeat.run")
+        XCTAssertEqual(store.activityAgent["a"], "Claude Code")
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Queued 2"])
+        XCTAssertEqual(store.messages["a"]?.map(\.status), [.sent, .queued])
+
+        // Calling store.cancelQueued(run:in:) cancels run_3 without disturbing active run_1.
+        await store.cancelQueued(run: "run_3", in: "a")
+        XCTAssertEqual(agent.calls, ["cancel run_3"])
+        XCTAssertEqual(store.activeRuns["a"], "run_1")
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First"])
+    }
+
+    func testAgentClientSendMessageDecodesQueuedAndImmediateResponses() async throws {
+        final class AcceptedProtocol: URLProtocol {
+            nonisolated(unsafe) static var body = "{}"
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                let response = HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil,
+                                               headerFields: ["Content-Type": "application/json"])!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(Self.body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            override func stopLoading() {}
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AcceptedProtocol.self]
+        let client = AgentClient(address: AgentAddress(url: URL(string: "http://127.0.0.1:9999")!, token: "tok"),
+                                 session: URLSession(configuration: config))
+
+        AcceptedProtocol.body = #"{"run":"run_2","conv":"c_1","alias":"fast","trace":"t","queued":true,"position":1}"#
+        let queued = try await client.sendMessage("follow up", attachments: [], to: "c_1")
+        XCTAssertEqual(queued, SendReceipt(run: "run_2", queued: true, position: 1))
+
+        AcceptedProtocol.body = #"{"run":"run_1","conv":"c_1","queued":false}"#
+        let immediate = try await client.sendMessage("hello", attachments: [], to: "c_1")
+        XCTAssertEqual(immediate, SendReceipt(run: "run_1", queued: false, position: nil))
+
+        AcceptedProtocol.body = #"{"run":"run_0"}"#
+        let legacy = try await client.sendMessage("legacy", attachments: [], to: "c_1")
+        XCTAssertEqual(legacy, SendReceipt(run: "run_0", queued: false, position: nil))
+    }
 }
 
 /// An agent that records what Kip asked of it.
@@ -492,9 +731,14 @@ private final class FakeAgent: AgentService, @unchecked Sendable {
     func conversations() async throws -> [ConversationSummary] { rows }
     func createConversation() async throws -> String { "new" }
     var stubbedHistory: [String: ConversationHistory] = [:]
+    var sendReceipts: [SendReceipt] = []
     func history(_ conv: String) async throws -> ConversationHistory { stubbedHistory[conv] ?? ConversationHistory(id: conv, messages: []) }
     func send(_ text: String, to conv: String) async throws -> String { "r" }
-    func cancel(run: String) async throws {}
+    func sendMessage(_ text: String, attachments: [String], to conv: String) async throws -> SendReceipt {
+        if !sendReceipts.isEmpty { return sendReceipts.removeFirst() }
+        return SendReceipt(run: try await send(text, to: conv), queued: false)
+    }
+    func cancel(run: String) async throws { calls.append("cancel \(run)") }
     func approvals() async throws -> [Approval] { [] }
     func approve(_ id: String) async throws {}
     func deny(_ id: String) async throws {}

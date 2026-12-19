@@ -219,6 +219,19 @@ struct ConversationView: View {
         var lastDate: Date?
         var worked = Set<String>()
         for (i, message) in messages.enumerated() {
+            // If Kip is actively working on an earlier run that hasn't written anything yet,
+            // keep its live work line ahead of queued follow-up messages.
+            if let live, !worked.contains(live),
+               message.role == .user,
+               message.status == .queued || (message.status == .sending && message.run == nil),
+               message.run != live {
+                worked.insert(live)
+                let records = messages.compactMap { m -> Record? in
+                    guard m.run == live, case .record(let record) = m.kind else { return nil }
+                    return record
+                }
+                rows.append(.work(run: live, records: records))
+            }
             if let date = message.date, lastDate.map({ date.timeIntervalSince($0) > 15 * 60 }) ?? true {
                 rows.append(.time(date))
             }
@@ -284,10 +297,18 @@ struct ConversationView: View {
                     .padding(.bottom, 10)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    MessageBubble(message: message, conv: conv) {
-                        guard let conv else { return }
-                        Task { await store.retry(message, in: conv) }
-                    }
+                    MessageBubble(
+                        message: message,
+                        conv: conv,
+                        onRetry: {
+                            guard let conv else { return }
+                            Task { await store.retry(message, in: conv) }
+                        },
+                        onCancelQueued: (message.status == .queued && conv != nil && message.run != nil) ? {
+                            guard let conv, let run = message.run else { return }
+                            Task { await store.cancelQueued(run: run, in: conv) }
+                        } : nil
+                    )
                     if actions, let conv, let run = message.run {
                         ReplyActions(message: message, conv: conv, run: run, alwaysShown: latest)
                     }
@@ -350,7 +371,8 @@ struct ConversationView: View {
         let messages = store.messages[conv] ?? []
         return [
             messages.count,
-            messages.last?.text.count ?? 0,
+            messages.last(where: { $0.status == .streaming })?.text.count ?? messages.last?.text.count ?? 0,
+            messages.filter { $0.status == .queued }.count,
             store.previews[conv]?.count ?? 0,
             store.isThinking(in: conv) ? 1 : 0,
             store.work[conv]?.count ?? 0,
@@ -612,7 +634,7 @@ struct RunErrorCard: View {
 
     /// The request the error is about: your newest message that started something.
     private var lastRequestRun: String? {
-        guard let message = store.messages[conv]?.last(where: { $0.role == .user && $0.kind == .message && $0.run != nil }),
+        guard let message = store.messages[conv]?.last(where: { $0.role == .user && $0.kind == .message && $0.run != nil && $0.status != .queued }),
               let run = message.run, store.request(for: run, in: conv) != nil else { return nil }
         return run
     }

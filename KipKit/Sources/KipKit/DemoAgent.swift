@@ -357,9 +357,10 @@ extension DemoAgent {
 
 extension ConversationHistory {
     /// For the demo agent and tests.
-    public init(id: String, messages: [ChatMessage], activeRun: String? = nil, previews: [AgentPreview] = []) {
+    public init(id: String, messages: [ChatMessage], queued: [ChatMessage] = [], activeRun: String? = nil, previews: [AgentPreview] = []) {
         self.id = id
         self.messages = messages
+        self.queued = queued
         self.activeRun = activeRun
         self.previews = previews
     }

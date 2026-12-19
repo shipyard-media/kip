@@ -43,6 +43,8 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
     public var lastRun: String?
     public var updated: Date?
     public var activeRun: String?
+    /// How many user messages are waiting behind the active run.
+    public var queuedCount: Int
     /// The model this conversation keeps. nil: it follows the app-wide default.
     public var alias: String?
 
@@ -50,9 +52,10 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
         case id, title, renamed, runs, updated, alias
         case lastRun = "last_run"
         case activeRun = "active_run"
+        case queuedCount = "queued_count"
     }
 
-    public init(id: String, title: String?, renamed: Bool = false, runs: Int = 0, lastRun: String? = nil, updated: Date? = nil, activeRun: String? = nil, alias: String? = nil) {
+    public init(id: String, title: String?, renamed: Bool = false, runs: Int = 0, lastRun: String? = nil, updated: Date? = nil, activeRun: String? = nil, queuedCount: Int = 0, alias: String? = nil) {
         self.alias = alias
         self.id = id
         self.title = title
@@ -61,6 +64,7 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
         self.lastRun = lastRun
         self.updated = updated
         self.activeRun = activeRun
+        self.queuedCount = queuedCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -72,6 +76,7 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
         lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)
         updated = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .updated))
         activeRun = try c.decodeIfPresent(String.self, forKey: .activeRun)
+        queuedCount = try c.decodeIfPresent(Int.self, forKey: .queuedCount) ?? 0
         alias = try c.decodeIfPresent(String.self, forKey: .alias)
     }
 }
@@ -87,6 +92,8 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
         case sent
         /// Yours, posted, not yet confirmed.
         case sending
+        /// Yours, accepted and waiting behind the active run.
+        case queued
         /// Yours, and the agent refused it.
         case failed(String)
         /// The agent's reply, still arriving.
@@ -195,6 +202,8 @@ public struct ConversationHistory: Decodable, Sendable {
     public var plan: AgentPlan? = nil
     public var id: String
     public var messages: [ChatMessage]
+    /// Messages waiting behind the active run, oldest first.
+    public var queued: [ChatMessage] = []
     public var activeRun: String?
     /// What the agent showed you, oldest first. Empty from an agent too old to show anything.
     public var previews: [AgentPreview]
@@ -264,8 +273,30 @@ public struct ConversationHistory: Decodable, Sendable {
         }
     }
 
+    struct QueuedLine: Decodable {
+        var run: String
+        var role: ChatMessage.Role?
+        var content: String?
+        var ts: String?
+        var attachments: [Attachment]?
+        var scheduled: String?
+
+        func message(in conv: String) -> ChatMessage {
+            ChatMessage(
+                id: "\(conv)#queued-\(run)",
+                role: role ?? .user,
+                text: content ?? "",
+                run: run,
+                date: Timestamp.date(ts),
+                status: .queued,
+                attachments: attachments ?? [],
+                scheduled: scheduled
+            )
+        }
+    }
+
     enum CodingKeys: String, CodingKey {
-        case id, messages, previews, work
+        case id, messages, queued, previews, work
         case activeRun = "active_run"
         case plan
     }
@@ -275,12 +306,39 @@ public struct ConversationHistory: Decodable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         let conv = id
         messages = try c.decode([Line].self, forKey: .messages).compactMap { $0.message(in: conv) }
+        let queuedLines = (try? c.decodeIfPresent([Lenient<QueuedLine>].self, forKey: .queued))?.compactMap(\.value) ?? []
+        queued = queuedLines.map { $0.message(in: conv) }
         activeRun = try c.decodeIfPresent(String.self, forKey: .activeRun)
         plan = try? c.decodeIfPresent(AgentPlan.self, forKey: .plan)
         // One card the app can't read shouldn't hide the conversation.
         previews = (try? c.decodeIfPresent([Lenient<AgentPreview>].self, forKey: .previews))?.compactMap(\.value) ?? []
         let lines = (try? c.decodeIfPresent([Lenient<WorkStep.Line>].self, forKey: .work))?.compactMap(\.value) ?? []
         work = lines.enumerated().map { $0.element.step(at: $0.offset) }
+    }
+}
+
+/// What `POST /v1/conversations/{id}/messages` returns: the run id and whether it is waiting
+/// behind an active run.
+public struct SendReceipt: Decodable, Hashable, Sendable {
+    public var run: String
+    public var queued: Bool
+    public var position: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case run, queued, position
+    }
+
+    public init(run: String, queued: Bool = false, position: Int? = nil) {
+        self.run = run
+        self.queued = queued
+        self.position = position
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        run = try c.decode(String.self, forKey: .run)
+        queued = try c.decodeIfPresent(Bool.self, forKey: .queued) ?? false
+        position = try c.decodeIfPresent(Int.self, forKey: .position)
     }
 }
 
@@ -305,6 +363,7 @@ public struct RunInfo: Decodable, Hashable, Sendable {
     }
 
     public var isRunning: Bool { state == "running" }
+    public var isQueued: Bool { state == "queued" }
 }
 
 /// Something waiting for you: a tool call planloop asks about, a question the agent put to
