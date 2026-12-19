@@ -48,12 +48,104 @@ public struct DemoAgent: AgentService {
     }
 
     public func models() async throws -> ModelList {
-        ModelList(models: [
-            AgentModel(alias: "haiku", name: "Claude Haiku 4.5", provider: "Anthropic"),
-            AgentModel(alias: "opus", name: "Claude Opus 4.5", provider: "Anthropic"),
-            AgentModel(alias: "grok", name: "Grok 4", provider: "xAI"),
-            AgentModel(alias: "local", name: "qwen3:14b", provider: "On this Mac", available: false),
-        ], defaultAlias: "haiku")
+        ModelList(
+            models: [
+                AgentModel(
+                    alias: "agent/claude",
+                    modelID: "claude",
+                    name: "Claude",
+                    provider: "Claude Subscription",
+                    available: true,
+                    kind: .subscription,
+                    source: .subscription,
+                    via: "exeat-agent",
+                    agent: "claude",
+                    auth: "subscription"
+                ),
+                AgentModel(
+                    alias: "agent/codex",
+                    modelID: "codex",
+                    name: "Codex",
+                    provider: "Codex Subscription",
+                    available: false,
+                    why: "Sign in on your Mac to use Codex.",
+                    kind: .subscription,
+                    source: .subscription,
+                    via: "exeat-agent",
+                    agent: "codex",
+                    auth: "subscription"
+                ),
+                AgentModel(
+                    alias: "haiku",
+                    modelID: "claude-haiku-4-5",
+                    name: "Claude Haiku 4.5",
+                    provider: "Anthropic",
+                    available: true,
+                    kind: .api,
+                    source: .config,
+                    via: "exeat",
+                    providerSlug: "anthropic"
+                ),
+                AgentModel(
+                    alias: "opus",
+                    modelID: "claude-opus-4-5",
+                    name: "Claude Opus 4.5",
+                    provider: "Anthropic",
+                    available: true,
+                    kind: .api,
+                    source: .config,
+                    via: "exeat",
+                    providerSlug: "anthropic"
+                ),
+                AgentModel(
+                    alias: "xai/grok-4",
+                    modelID: "grok-4",
+                    name: "Grok 4",
+                    provider: "xAI",
+                    available: true,
+                    kind: .api,
+                    source: .discovered,
+                    via: "exeat",
+                    providerSlug: "xai"
+                ),
+                AgentModel(
+                    alias: "local",
+                    modelID: "qwen3:14b",
+                    name: "qwen3:14b",
+                    provider: "On this Mac",
+                    available: false,
+                    why: "Start your local model server on your Mac to use this model.",
+                    kind: .local,
+                    source: .config,
+                    baseURL: "http://127.0.0.1:11434/v1"
+                ),
+            ],
+            defaultAlias: "haiku",
+            configDefaultAlias: "haiku",
+            egress: ModelEgress(
+                providers: ["anthropic", "xai"],
+                models: ["xai": ["grok-4"]]
+            ),
+            subscriptionAgents: [
+                SubscriptionAgentSummary(
+                    id: "claude",
+                    name: "Claude",
+                    providerName: "Claude Subscription",
+                    available: true,
+                    auth: "subscription",
+                    alias: "agent/claude"
+                ),
+                SubscriptionAgentSummary(
+                    id: "codex",
+                    name: "Codex",
+                    providerName: "Codex Subscription",
+                    available: false,
+                    auth: "none",
+                    alias: "agent/codex",
+                    why: "Sign in on your Mac to use Codex."
+                ),
+            ]
+        )
     }
 
     public func setDefaultModel(_ alias: String?) async throws {}
