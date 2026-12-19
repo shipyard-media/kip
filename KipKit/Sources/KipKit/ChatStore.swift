@@ -239,8 +239,8 @@ public final class ChatStore {
         try await connected().pullRequest(ref)
     }
 
-    public func merge(_ ref: PullRequestRef) async throws {
-        try await connected().merge(ref)
+    public func merge(_ ref: PullRequestRef, sha: String) async throws {
+        try await connected().merge(ref, sha: sha)
     }
 
     private func connected() throws -> any AgentService {

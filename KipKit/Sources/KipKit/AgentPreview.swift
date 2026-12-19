@@ -83,6 +83,23 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
         path.split(separator: "/").last.map(String.init) ?? path
     }
 
+    /// A local copy stays under the previews folder even when the Mac sends a bad id or name.
+    public func copyURL(in directory: URL) -> URL? {
+        guard Self.isFileComponent(id), Self.isFileComponent(fileName) else { return nil }
+        return directory.appending(component: id, directoryHint: .isDirectory)
+            .appending(component: fileName, directoryHint: .notDirectory)
+    }
+
+    private static func isFileComponent(_ part: String) -> Bool {
+        let forbidden = CharacterSet(charactersIn: "/\\\0")
+        return !part.isEmpty && part != "." && part != ".." && part.rangeOfCharacter(from: forbidden) == nil
+    }
+
+    /// Finish reading the local copy before atomically replacing a file chosen in the save panel.
+    public static func saveCopy(from source: URL, to target: URL) throws {
+        try Data(contentsOf: source, options: .mappedIfSafe).write(to: target, options: .atomic)
+    }
+
     /// The folder it's in, `demo`, or nil at the top of the project.
     public var folder: String? {
         guard let slash = path.lastIndex(of: "/") else { return nil }
@@ -191,8 +208,11 @@ public struct SharedLink: Decodable, Hashable, Sendable, Identifiable {
 
     /// The link on `base` (`http://kip-todds-mac.tail1234.ts.net`). Only `/s/…` paths.
     public func url(on base: URL) -> URL? {
-        guard path.hasPrefix("/s/"), var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
-        c.percentEncodedPath = path
+        guard path.hasPrefix("/s/"),
+              let relative = URLComponents(string: path, encodingInvalidCharacters: false),
+              relative.percentEncodedPath == path,
+              var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        c.percentEncodedPath = relative.percentEncodedPath
         c.query = nil
         c.fragment = nil
         return c.url

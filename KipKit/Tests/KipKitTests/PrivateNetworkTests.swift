@@ -22,6 +22,23 @@ final class PrivateNetworkTests: XCTestCase {
         }
     }
 
+    func testDoorsFollowTheLocalAgent() {
+        let local = URL(string: "http://127.0.0.1:7878")!
+        let open = PrivateNetworkDoors(connected: true, address: local, dictation: 9000)
+        XCTAssertEqual(open.agent, 7878)
+        XCTAssertEqual(open.dictation, 9000)
+        let agentOnly = PrivateNetworkDoors(connected: true, address: local, dictation: nil)
+        XCTAssertEqual(agentOnly.agent, 7878)
+        XCTAssertNil(agentOnly.dictation)
+        for (connected, address) in [(false, local), (true, nil), (true, URL(string: "http://localhost")),
+                                     (true, URL(string: "http://192.168.1.4:7878")),
+                                     (true, URL(string: "http://127.0.0.1.example.com:7878"))] {
+            let closed = PrivateNetworkDoors(connected: connected, address: address, dictation: 9000)
+            XCTAssertNil(closed.agent)
+            XCTAssertNil(closed.dictation)
+        }
+    }
+
     func testReadsTheStatus() {
         let json = """
         {"BackendState":"Running","AuthURL":"",

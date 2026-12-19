@@ -71,50 +71,6 @@ final class ProjectFileSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
-/// The web view the viewer and the Mac's page checker share: files from the project, nothing
-/// kept between visits, and no way to reach devices on your own network.
-enum ProjectWebViewConfiguration {
-    @MainActor
-    static func make(handler: ProjectFileSchemeHandler) async -> WKWebViewConfiguration {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.setURLSchemeHandler(handler, forURLScheme: PreviewURL.scheme)
-        config.mediaTypesRequiringUserActionForPlayback = []
-        #if os(iOS)
-        config.allowsInlineMediaPlayback = true
-        #endif
-        if let rules = await localNetworkRules() {
-            config.userContentController.add(rules)
-        }
-        return config
-    }
-
-    /// Pages run code the agent wrote. They may load things from the internet, as any page
-    /// does, but not from your Mac itself or other devices on your network.
-    @MainActor private static var compiled: WKContentRuleList?
-
-    @MainActor
-    static func localNetworkRules() async -> WKContentRuleList? {
-        if let compiled { return compiled }
-        // WebKit's patterns have no "or", so one rule per kind of address.
-        let hosts = [
-            #"localhost[:/]"#, #"[^/]*\.localhost[:/]"#, #"127\."#, #"0\."#, #"10\."#, #"192\.168\."#,
-            #"172\.1[6-9]\."#, #"172\.2[0-9]\."#, #"172\.3[01]\."#, #"169\.254\."#,
-            #"100\.6[4-9]\."#, #"100\.[7-9][0-9]\."#, #"100\.1[01][0-9]\."#, #"100\.12[0-7]\."#,
-            #"\["#, #"[^/]*\.local[:/]"#, #"[^/]*\.ts\.net[:/]"#, #"[^/]*\.internal[:/]"#, #"[^/]*\.lan[:/]"#, #"[^/]*\.home\.arpa[:/]"#,
-        ]
-        let rules = hosts.map { host in
-            ["trigger": ["url-filter": "^[a-z]+://" + host], "action": ["type": "block"]]
-        }
-        guard let data = try? JSONSerialization.data(withJSONObject: rules),
-              let json = String(data: data, encoding: .utf8) else { return nil }
-        let list = try? await WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: "kip-preview-local-network", encodedContentRuleList: json)
-        compiled = list
-        return list
-    }
-}
-
 /// Opens a link the page leads to outside the project in your browser, never in Kip.
 @MainActor
 enum ExternalLink {
@@ -142,6 +98,7 @@ struct ProjectWebView {
         var parent: ProjectWebView
         let handler: ProjectFileSchemeHandler
         var webView: WKWebView?
+        private var preparing = false
         var reload: Int
         var loaded: URL?
 
@@ -154,8 +111,15 @@ struct ProjectWebView {
         }
 
         func load(into container: WebContainer) {
+            guard !preparing else { return }
+            preparing = true
             Task {
-                let config = await ProjectWebViewConfiguration.make(handler: handler)
+                defer { preparing = false }
+                guard let config = await ProjectWebViewConfiguration.make(handler: handler) else {
+                    parent.isLoading = false
+                    parent.problem = ProjectWebViewConfiguration.unavailable
+                    return
+                }
                 let web = WKWebView(frame: container.bounds, configuration: config)
                 web.navigationDelegate = self
                 web.uiDelegate = self
@@ -181,12 +145,14 @@ struct ProjectWebView {
             webView.load(URLRequest(url: parent.url))
         }
 
-        func update(_ next: ProjectWebView) {
+        func update(_ next: ProjectWebView, in container: WebContainer) {
             parent = next
             if next.reload != reload || (webView != nil && loaded != next.url) {
                 reload = next.reload
                 // Not while SwiftUI is updating the view.
-                Task { @MainActor in self.start() }
+                Task { @MainActor in
+                    if webView == nil { load(into: container) } else { start() }
+                }
             }
         }
 
@@ -261,7 +227,7 @@ extension ProjectWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
-        context.coordinator.update(self)
+        context.coordinator.update(self, in: view)
     }
 }
 #else
@@ -275,7 +241,7 @@ extension ProjectWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UIView, context: Context) {
-        context.coordinator.update(self)
+        context.coordinator.update(self, in: view)
     }
 }
 #endif

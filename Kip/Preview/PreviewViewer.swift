@@ -126,15 +126,18 @@ struct FileCopyView: View {
         working = true
         defer { working = false }
         problem = nil
+        let folder = FileManager.default.temporaryDirectory.appending(path: "Previews", directoryHint: .isDirectory)
+        guard let url = preview.copyURL(in: folder) else {
+            problem = String(localized: "Your Mac sent an invalid file name.")
+            return
+        }
         do {
             let file = try await store.projectFile(preview.path)
             if let why = file.problem {
                 problem = why
                 return
             }
-            let folder = FileManager.default.temporaryDirectory.appending(path: "Previews/\(preview.id)", directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let url = folder.appending(path: preview.fileName)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try file.data.write(to: url, options: .atomic)
             copy = url
         } catch {
@@ -148,9 +151,8 @@ struct FileCopyView: View {
         panel.nameFieldStringValue = url.lastPathComponent
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let target = panel.url else { return }
-        try? FileManager.default.removeItem(at: target)
         do {
-            try FileManager.default.copyItem(at: url, to: target)
+            try AgentPreview.saveCopy(from: url, to: target)
         } catch {
             problem = error.localizedDescription
         }

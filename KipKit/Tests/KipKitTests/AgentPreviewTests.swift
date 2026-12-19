@@ -1,3 +1,4 @@
+import WebKit
 import XCTest
 @testable import KipKit
 
@@ -81,6 +82,51 @@ final class AgentPreviewTests: XCTestCase {
         XCTAssertNil(SharedLink(id: "shr_2", path: "https://elsewhere.example/x").url(on: base))
     }
 
+    func testShareLinksRequireAnEncodedPath() {
+        let base = URL(string: "http://kip.example")!
+        for path in ["/s/%", "/s/%zz", "/s/a b", "/s/é", "/s/a?b", "/s/a#b"] {
+            XCTAssertNil(SharedLink(id: "s", path: path).url(on: base), path)
+        }
+        let path = "/s/my%20caf%C3%A9%2Ffile"
+        XCTAssertEqual(SharedLink(id: "s", path: path).url(on: base)?.absoluteString, "http://kip.example" + path)
+    }
+
+    func testPreviewCopyRequiresSafeComponents() {
+        let folder = URL(filePath: "/tmp/Previews", directoryHint: .isDirectory)
+        var preview = AgentPreview(id: "pv_1", path: "assets/my file.pdf", title: "", kind: .file)
+        XCTAssertEqual(preview.copyURL(in: folder)?.path, "/tmp/Previews/pv_1/my file.pdf")
+        for bad in ["", ".", "..", "/absolute", "a/b", "a\\b", "a\0b"] {
+            preview.id = bad
+            XCTAssertNil(preview.copyURL(in: folder), bad)
+        }
+        preview.id = "pv_1"
+        for bad in ["", "/", "demo/.", "demo/..", "demo/a\\b", "demo/a\0b"] {
+            preview.path = bad
+            XCTAssertNil(preview.copyURL(in: folder), bad)
+        }
+    }
+
+    func testSavingACopyPreservesAnExistingFileOnFailure() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appending(component: "source")
+        let target = folder.appending(component: "target")
+        let original = Data("original".utf8)
+        let replacement = Data("replacement".utf8)
+        try original.write(to: target)
+        XCTAssertThrowsError(try AgentPreview.saveCopy(from: source, to: target))
+        XCTAssertEqual(try Data(contentsOf: target), original)
+        try replacement.write(to: source)
+        try AgentPreview.saveCopy(from: source, to: target)
+        XCTAssertEqual(try Data(contentsOf: target), replacement)
+    }
+
+    @MainActor
+    func testMissingLocalNetworkRulesRefuseAWebViewConfiguration() {
+        XCTAssertNil(ProjectWebViewConfiguration.make(handler: UnusedSchemeHandler(), rules: nil))
+    }
+
     func testRefusalsAreWordedForPeople() {
         let hidden = ProjectFile(data: Data(#"{"error":"hidden","code":"hidden"}"#.utf8), status: 403, headers: [:])
         XCTAssertEqual(hidden.problem, "Hidden files aren't shown.")
@@ -105,4 +151,9 @@ final class AgentPreviewTests: XCTestCase {
         XCTAssertEqual(store.previews["c"]?.count, 1)
         XCTAssertEqual(store.previews["c"]?.first?.checked, true)
     }
+}
+
+private final class UnusedSchemeHandler: NSObject, WKURLSchemeHandler {
+    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) { XCTFail("opened a preview") }
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
 }

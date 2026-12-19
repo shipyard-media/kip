@@ -53,6 +53,17 @@ final class AttachmentTests: XCTestCase {
         OutgoingAttachment(name: name, type: "text/plain", kind: .file, data: Data(text.utf8))
     }
 
+    func testAttachmentMessageIdentifiesKip() async throws {
+        StubProtocol.reset(reply: #"{"run":"r_1"}"#)
+        let run = try await StubProtocol.agent().send("a photo", attachments: ["att_1"], to: "c_1")
+        XCTAssertEqual(run, "r_1")
+        let request = try XCTUnwrap(StubProtocol.seen().first)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(request.body.utf8)) as? [String: Any])
+        XCTAssertEqual(body["client"] as? String, "kip")
+        XCTAssertEqual(body["content"] as? String, "a photo")
+        XCTAssertEqual(body["attachments"] as? [String], ["att_1"])
+    }
+
     func testAPhotoOnlyMessageUploadsThenSendsTheIds() async {
         let agent = AttachmentAgent()
         let store = ChatStore(service: agent)

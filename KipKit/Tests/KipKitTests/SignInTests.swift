@@ -108,6 +108,51 @@ final class SignInTests: XCTestCase {
         XCTAssertEqual(StubProtocol.seen().count, 1, "nothing is sent once the door is missing")
     }
 
+    func testRemoteAgentsCannotDiscoverASignInDoor() async {
+        for host in ["192.168.1.4", "127.0.0.1.example.com", "0.0.0.0"] {
+            StubProtocol.reset()
+            let client = StubProtocol.agent(host: host)
+            do {
+                _ = try await client.signIn("claude", method: "anthropic", value: "test")
+                XCTFail("accepted remote agent")
+            } catch {
+                XCTAssertEqual(error as? AgentError, .notAllowed)
+            }
+            XCTAssertTrue(StubProtocol.seen().isEmpty)
+        }
+    }
+
+    func testSignInRequestsRefuseRedirects() async throws {
+        // The same stub redirects an ordinary session when no credential policy is applied.
+        StubProtocol.reset(redirectPath: "/control")
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        let session = URLSession(configuration: config)
+        _ = try await session.data(from: URL(string: "http://127.0.0.1/control")!)
+        XCTAssertEqual(StubProtocol.seen().last?.url, "http://redirect.invalid/")
+
+        for action in ["discover", "save", "start", "remove", "status"] {
+            let path = action == "discover" ? "/v1/devices/this-mac" : "/v1/coding-agents/"
+            StubProtocol.reset(redirectPath: path)
+            let client = StubProtocol.agent()
+            do {
+                switch action {
+                case "start": _ = try await client.startAccountSignIn("claude", method: "account")
+                case "remove": _ = try await client.signOut("claude", method: "key")
+                case "status": _ = try await client.signInStatus("claude")
+                default: _ = try await client.signIn("claude", method: "key", value: "test")
+                }
+                XCTFail("accepted redirect for \(action)")
+            } catch {
+                guard case .server(307, _) = error as? AgentError else {
+                    return XCTFail("unexpected error for \(action): \(error)")
+                }
+            }
+            XCTAssertEqual(StubProtocol.seen().count, action == "discover" ? 1 : 2)
+            XCTAssertFalse(StubProtocol.seen().contains { $0.url.contains("redirect.invalid") })
+        }
+    }
+
     @MainActor
     func testOtherDevicesCantSignIn() async {
         let store = ChatStore(service: DemoAgent())
@@ -122,15 +167,29 @@ final class SignInTests: XCTestCase {
 
 /// Answers like planloopd on the Mac: `this-mac` points at a loopback door, which saves the key.
 final class StubProtocol: URLProtocol {
-    struct Seen { var url: String; var token: String; var body: String }
+    struct Seen { var url: String; var method: String?; var token: String; var body: String }
     private static let lock = NSLock()
     nonisolated(unsafe) private static var log: [Seen] = []
     nonisolated(unsafe) private static var door: String? = "http://127.0.0.1:51234"
 
-    static func reset(door: String? = "http://127.0.0.1:51234") {
+    nonisolated(unsafe) private static var reply: String?
+    nonisolated(unsafe) private static var redirectPath: String?
+
+    static func reset(door: String? = "http://127.0.0.1:51234", reply: String? = nil, redirectPath: String? = nil) {
         lock.lock(); defer { lock.unlock() }
         log = []
         self.door = door
+        self.reply = reply
+        self.redirectPath = redirectPath
+    }
+
+    static func agent(host: String = "127.0.0.1") -> AgentClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        config.timeoutIntervalForRequest = 3
+        config.timeoutIntervalForResource = 5
+        return AgentClient(address: AgentAddress(url: URL(string: "http://\(host):7878")!, token: "test"),
+                           session: URLSession(configuration: config))
     }
 
     static func seen() -> [Seen] {
@@ -155,12 +214,28 @@ final class StubProtocol: URLProtocol {
         }
         let url = request.url?.absoluteString ?? ""
         Self.lock.lock()
-        Self.log.append(Seen(url: url, token: request.value(forHTTPHeaderField: "Authorization") ?? "", body: String(decoding: body, as: UTF8.self)))
+        Self.log.append(Seen(url: url, method: request.httpMethod, token: request.value(forHTTPHeaderField: "Authorization") ?? "", body: String(decoding: body, as: UTF8.self)))
         let door = Self.door
+        let stubReply = Self.reply
+        let redirect = Self.redirectPath.map { url.contains($0) } ?? false
         Self.lock.unlock()
 
+        if redirect {
+            var target = request
+            target.url = URL(string: "http://redirect.invalid/")
+            let response = HTTPURLResponse(url: request.url!, statusCode: 307, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Location": target.url!.absoluteString])!
+            client?.urlProtocol(self, wasRedirectedTo: target, redirectResponse: response)
+            // If the delegate declines, finish the original request with the 307.
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+
         let reply: String
-        if url.hasSuffix("/v1/devices/this-mac") {
+        if let stubReply {
+            reply = stubReply
+        } else if url.hasSuffix("/v1/devices/this-mac") {
             reply = door.map { #"{"sign_in_url":"\#($0)"}"# } ?? #"{"sign_in_url":null}"#
         } else {
             reply = #"{"agent":"claude","saved":"anthropic","warning":null,"status":{"agent":"claude","signed_in":true,"methods":[],"account":null}}"#

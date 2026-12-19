@@ -76,7 +76,11 @@ final class PageChecker: NSObject, WKNavigationDelegate {
         let handler = ProjectFileSchemeHandler(store: store)
         var pageProblem: String?
         handler.onProblem = { pageProblem = $0 }
-        let config = await ProjectWebViewConfiguration.make(handler: handler)
+        guard let config = await ProjectWebViewConfiguration.make(handler: handler) else {
+            let result = PageCheckResult(loaded: false, errors: [ProjectWebViewConfiguration.unavailable])
+            await report(request, result: result, picture: nil, to: store)
+            return
+        }
         config.userContentController.addUserScript(
             WKUserScript(source: Self.watchErrors, injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
@@ -134,9 +138,13 @@ final class PageChecker: NSObject, WKNavigationDelegate {
 
         let result = PageCheckResult(loaded: loaded && pageProblem == nil, title: title, errors: errors,
                                      ms: Int(Date().timeIntervalSince(started) * 1000))
+        await report(request, result: result, picture: picture, to: store)
+    }
+
+    private func report(_ request: PageCheckRequest, result: PageCheckResult, picture: Data?, to store: ChatStore) async {
         do {
             try await store.reportPageCheck(request.id, result: result, picture: picture)
-            Self.log.notice("Checked a page: loaded \(result.loaded), \(errors.count) errors")
+            Self.log.notice("Checked a page: loaded \(result.loaded), \(result.errors.count) errors")
         } catch {
             Self.log.error("Couldn't report a page check: \(error.localizedDescription, privacy: .public)")
         }

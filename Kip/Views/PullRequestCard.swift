@@ -70,6 +70,7 @@ struct PullRequestCard: View {
     @State private var status: PullRequestStatus?
     /// Your Mac can't show it (no GitHub connection, or a Mac from before connections).
     @State private var unavailable = false
+    @State private var reviewed: PullRequestStatus?
     @State private var confirming = false
     @State private var merging = false
     @State private var problem: String?
@@ -124,6 +125,7 @@ struct PullRequestCard: View {
                 .buttonStyle(.bordered)
                 if let status, status.isOpen {
                     Button {
+                        reviewed = status
                         confirming = true
                     } label: {
                         HStack {
@@ -146,17 +148,14 @@ struct PullRequestCard: View {
                 .strokeBorder(.separator.opacity(0.6))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .confirmationDialog("Merge this pull request?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Merge into \(mergeTarget)") { merge() }
+        .confirmationDialog("Merge this pull request?", isPresented: $confirming, titleVisibility: .visible, presenting: reviewed) { review in
+            if let sha = review.headSHA {
+                Button("Merge into \(review.base.isEmpty ? String(localized: "the main branch") : review.base)") { merge(sha: sha) }
+            }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The changes go into \(ref.fullName) on GitHub.")
+        } message: { review in
+            Text("Merge commit \(review.headSHA?.prefix(12) ?? "") into \(ref.fullName) on GitHub.")
         }
-    }
-
-    private var mergeTarget: String {
-        if let base = status?.base, !base.isEmpty { return base }
-        return String(localized: "the main branch")
     }
 
     private func load() async {
@@ -177,16 +176,17 @@ struct PullRequestCard: View {
         }
     }
 
-    private func merge() {
+    private func merge(sha: String) {
         merging = true
         problem = nil
         Task {
             do {
-                try await store.merge(ref)
+                try await store.merge(ref, sha: sha)
+                await load()
             } catch {
+                await load()
                 problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
-            await load()
             merging = false
         }
     }
@@ -231,6 +231,7 @@ private struct StateLine: View {
         if c.running > 0 { return String(localized: "Checks running (\(c.passed) of \(c.total) done)") }
         if status.draft { return String(localized: "Draft") }
         if status.mergeable == false { return String(localized: "Has conflicts with \(status.base)") }
+        if status.headSHA == nil { return AgentError.missingHeadCommit.localizedDescription }
         if c.total > 0 { return String(localized: "All checks passed") }
         return String(localized: "Ready to merge")
     }

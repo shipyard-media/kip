@@ -34,6 +34,9 @@ struct KipApp: App {
                     pageChecker.start(with: store)
                     #endif
                 }
+                #if os(macOS)
+                .onChange(of: store.address?.url) { network.updateDoor() }
+                #endif
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { network.wake() }
                     if phase == .background { Task { await dictation.stop() } }

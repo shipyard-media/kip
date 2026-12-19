@@ -24,6 +24,8 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
     case signInUnavailable
     case server(Int, String)
     case badResponse
+    case missingHeadCommit
+    case mergeNotConfirmed
     /// Your Mac's agent is too old to take photos and files.
     case attachmentsUnsupported
     case attachmentTooLarge
@@ -53,6 +55,10 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
             return "Update Kip on this Mac to sign coding agents in from here."
         case .server(_, let message):
             return AgentWords.error(message)
+        case .missingHeadCommit:
+            return "Your Mac didn't provide the head commit for this pull request. Open it on GitHub to merge."
+        case .mergeNotConfirmed:
+            return "GitHub didn't confirm that this pull request was merged."
         case .badResponse:
             return "Your Mac sent something Kip doesn't understand. Updating Kip on both devices may help."
         case .attachmentsUnsupported:
@@ -173,7 +179,7 @@ public protocol AgentService: Sendable {
     func refreshGitHubRepositories() async throws -> GitHubConnection
     func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus
     /// Merges it on GitHub. Kip calls this only when you tap Merge.
-    func merge(_ ref: PullRequestRef) async throws
+    func merge(_ ref: PullRequestRef, sha: String) async throws
     /// The coding agents your Mac can run, and which are on it.
     func codingAgents() async throws -> CodingAgentList
     /// Downloads one of them. Only the Mac itself may ask; it carries on in the background.
@@ -244,7 +250,7 @@ public extension AgentService {
     func disconnectGitHub() async throws -> GitHubConnection { throw AgentError.notAllowed }
     func refreshGitHubRepositories() async throws -> GitHubConnection { throw AgentError.notAllowed }
     func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus { throw AgentError.notAllowed }
-    func merge(_ ref: PullRequestRef) async throws { throw AgentError.notAllowed }
+    func merge(_ ref: PullRequestRef, sha: String) async throws { throw AgentError.notAllowed }
     func codingAgents() async throws -> CodingAgentList { throw AgentError.notAllowed }
     func addCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
     func addUncheckedCodingAgent(recipe: String) async throws { throw AgentError.notAllowed }
@@ -359,6 +365,7 @@ public struct AgentClient: AgentService {
     /// itself can't find those names, so a request sent straight fails with "a server with the
     /// specified hostname could not be found" while everything else works.
     private let directSession: URLSession
+    private var taskDelegate: (any URLSessionTaskDelegate)?
     /// Carries requests to an address on Kip's private network (`PrivateNetworkAddress`).
     private let network: (any PrivateNetwork)?
 
@@ -430,7 +437,7 @@ public struct AgentClient: AgentService {
     }
 
     public func send(_ text: String, attachments: [String], to conv: String) async throws -> String {
-        struct Body: Encodable { var content: String; var attachments: [String] }
+        struct Body: Encodable { var content: String; var attachments: [String]; let client = "kip" }
         struct Started: Decodable { var run: String }
         let safe = try Self.segment(conv)
         for id in attachments { _ = try Self.segment(id) }
@@ -667,10 +674,12 @@ public struct AgentClient: AgentService {
         try await get("v1/connections/github/pulls/\(ref.owner)/\(ref.repo)/\(ref.number)")
     }
 
-    public func merge(_ ref: PullRequestRef) async throws {
+    public func merge(_ ref: PullRequestRef, sha: String) async throws {
         struct Merged: Decodable { var merged: Bool? }
-        let _: Merged = try await send("POST", "v1/connections/github/pulls/\(ref.owner)/\(ref.repo)/\(ref.number)/merge",
-                                       body: ["method": "merge"])
+        guard PullRequestStatus.isCommitSHA(sha) else { throw AgentError.missingHeadCommit }
+        let result: Merged = try await send("POST", "v1/connections/github/pulls/\(ref.owner)/\(ref.repo)/\(ref.number)/merge",
+                                            body: ["method": "merge", "sha": sha])
+        guard result.merged == true else { throw AgentError.mergeNotConfirmed }
     }
 
     // MARK: Coding agents
@@ -719,9 +728,13 @@ public struct AgentClient: AgentService {
     /// address a phone uses, so a key never crosses the network. The door takes this Mac's
     /// own token; the agent refuses any other device.
     func signInDoor() async throws -> AgentClient {
-        let mac: ThisMac = try await get("v1/devices/this-mac")
+        guard PrivateNetworkAddress.isLocalAgent(address.url) else { throw AgentError.notAllowed }
+        var door = AgentClient(address: address, session: directSession)
+        door.taskDelegate = RefuseRedirects()
+        let mac: ThisMac = try await door.get("v1/devices/this-mac")
         guard let url = ThisMac.loopback(mac.signInURL) else { throw AgentError.signInUnavailable }
-        return AgentClient(address: AgentAddress(url: url, token: address.token), session: directSession)
+        door.address.url = url
+        return door
     }
 
     public func signInStatus(_ id: String) async throws -> SignInStatus {
@@ -1000,7 +1013,7 @@ public struct AgentClient: AgentService {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await urlSession().data(for: request)
+            (data, response) = try await urlSession().data(for: request, delegate: taskDelegate)
         } catch let error as URLError {
             throw AgentError.couldNotReach(error, at: address.url)
         }
@@ -1033,5 +1046,13 @@ public struct AgentClient: AgentService {
         if http.statusCode == 413 { throw AgentError.attachmentTooLarge }
         let message = problem?.error ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
         throw AgentError.server(http.statusCode, message)
+    }
+}
+
+/// Keep both the Mac's token and any provider key on the original sign-in request.
+private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
