@@ -80,6 +80,10 @@ public final class NotificationSync {
             guard plan.mapValues(\.date) != lastSynced else { continue }
             if await write(plan) {
                 lastSynced = plan.mapValues(\.date)
+            } else {
+                // A failed write may still have changed what's pending (it removes first, and
+                // some adds may have worked), so nothing counts as synced any more.
+                lastSynced = nil
             }
         }
         running = nil

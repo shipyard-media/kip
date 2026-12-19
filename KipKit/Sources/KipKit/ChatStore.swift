@@ -543,7 +543,8 @@ public final class ChatStore {
 
     /// Reads the list again. Quiet when it can't: what was known stays. An answer older than
     /// the latest change here (a schedule event, a cancel) or from a previous pairing is
-    /// dropped. When your Mac keeps no reminders, the list is known to be empty.
+    /// dropped, and the schedule counts as loaded only once a full list is applied. When your
+    /// Mac keeps no reminders, the list is known to be empty.
     public func refreshSchedule() async {
         guard let service, let agent else { return }
         let mac = pairing
@@ -553,11 +554,20 @@ public final class ChatStore {
             scheduleLoaded = true
             return
         }
-        let revision = scheduleRevision
-        guard let list = try? await service.schedule(), mac == pairing else { return }
-        scheduleLoaded = true
-        guard revision == scheduleRevision else { return }
-        scheduled = Self.ordered(list)
+        // If the first read, before anything was loaded, is dropped because a schedule event
+        // or a cancel came in while it was waiting, read again: that event only added its own
+        // item, so the list here is partial until a full read is applied.
+        for _ in 0..<3 {
+            let revision = scheduleRevision
+            guard let list = try? await service.schedule(), mac == pairing else { return }
+            guard revision == scheduleRevision else {
+                if scheduleLoaded { return }
+                continue
+            }
+            scheduled = Self.ordered(list)
+            scheduleLoaded = true
+            return
+        }
     }
 
     /// Cancel, on a card or in Settings. It shows as cancelled at once, and comes back if your

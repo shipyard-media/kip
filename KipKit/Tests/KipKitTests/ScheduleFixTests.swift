@@ -239,6 +239,32 @@ final class ScheduleFixTests: XCTestCase {
         store.stop()
     }
 
+    func testAnEventDuringTheFirstReadDoesNotLoadAPartialList() async {
+        let agent = ScheduleAgent()
+        let a = item("a", minutes: 30)
+        await agent.set(list: [a, item("b", minutes: 60), item("c", minutes: 90)])
+        let store = ChatStore(service: agent)
+        await agent.set(listFails: true) // the first read fails, so nothing is loaded yet
+        await store.refresh() // learns the Mac keeps reminders
+        XCTAssertFalse(store.scheduleLoaded)
+        await agent.set(listFails: false)
+
+        await agent.set(holdReads: true)
+        let reading = Task { await store.refreshSchedule() }
+        await waitUntil("the first read to start") { await agent.heldReads == 1 }
+        // A schedule event for one of the three arrives while the first read waits.
+        store.apply(.schedule(change: "added", item: item("b", minutes: 60), run: nil))
+        XCTAssertFalse(store.scheduleLoaded)
+        // The held read is dropped; the re-read answers at once with the full list.
+        await agent.set(holdReads: false)
+        await agent.releaseRead()
+        await reading.value
+        XCTAssertTrue(store.scheduleLoaded)
+        XCTAssertEqual(Set(store.scheduled.map(\.id)), ["a", "b", "c"], "the full list, not just the event's item")
+        let reads = await agent.readCalls
+        XCTAssertGreaterThanOrEqual(reads, 3, "the dropped first read was read again")
+    }
+
     // MARK: HTTP
 
     func testScheduleCallsOverHTTP() async throws {
@@ -292,6 +318,29 @@ final class ScheduleFixTests: XCTestCase {
         XCTAssertEqual(again, 2, "once written, the same list isn't written again")
     }
 
+    func testAPartialFailureThenAnEmptyListRemovesWhatWasAdded() async {
+        let center = FakeCenter()
+        let sync = NotificationSync(center: center)
+        // Nothing scheduled: synced as an empty list.
+        await sync.sync([])
+        var pending = await center.pending()
+        XCTAssertTrue(pending.isEmpty)
+
+        // A and B are set; A is added, B fails.
+        let a = item("a", minutes: 10)
+        let b = item("b", minutes: 20)
+        await center.set(failItems: ["b"])
+        await sync.sync([a, b])
+        pending = await center.pending()
+        XCTAssertEqual(pending, ["kip.schedule.a.0"])
+
+        // A is cancelled: the empty list must still remove A.
+        await center.set(failItems: [])
+        await sync.sync([])
+        pending = await center.pending()
+        XCTAssertTrue(pending.isEmpty, "A was cancelled, so its notification goes")
+    }
+
     func testSyncLeavesOtherNotificationsAlone() async {
         let center = FakeCenter()
         await center.seed(["other.app", "kip.schedule.old.0"])
@@ -306,6 +355,8 @@ private actor FakeCenter: LocalNotificationCenter {
     private var ids: Set<String> = []
     private(set) var adds = 0
     private var failAdds = false
+    private var failItems: Set<String> = []
+    func set(failItems: Set<String>) { self.failItems = failItems }
     private var addDelay: Duration?
 
     func set(failAdds: Bool) { self.failAdds = failAdds }
@@ -319,6 +370,7 @@ private actor FakeCenter: LocalNotificationCenter {
         adds += 1
         if let addDelay { try? await Task.sleep(for: addDelay) }
         if failAdds { throw AgentError.notAllowed }
+        if failItems.contains(item.id) { throw AgentError.notAllowed }
         ids.insert(identifier)
     }
 }
