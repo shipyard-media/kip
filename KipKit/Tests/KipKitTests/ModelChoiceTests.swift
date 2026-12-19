@@ -251,9 +251,11 @@ final class ModelChoiceTests: XCTestCase {
         try await client.setDefaultModel("agent/claude")
         try await client.setModel("xai/grok-4", for: "conv_1")
         _ = try await client.send("Hello", alias: "frontier/my-claude", to: "conv_1")
+        _ = try await client.send("Plain", to: "conv_1")
+        _ = try await client.send("With a file", attachments: ["att_1"], to: "conv_1")
 
         let calls = CaptureProtocol.lock.withLock { CaptureProtocol.captured }
-        XCTAssertEqual(calls.count, 3)
+        XCTAssertEqual(calls.count, 5)
 
         XCTAssertEqual(calls[0].method, "PUT")
         XCTAssertEqual(calls[0].path, "/v1/models/default")
@@ -267,6 +269,16 @@ final class ModelChoiceTests: XCTestCase {
         XCTAssertEqual(calls[2].path, "/v1/conversations/conv_1/messages")
         XCTAssertEqual(calls[2].body["alias"] as? String, "frontier/my-claude")
         XCTAssertEqual(calls[2].body["content"] as? String, "Hello")
+
+        // Every message, with or without a model or attachments, carries this device's time zone
+        // so reminders are set in it.
+        for i in 2..<5 {
+            XCTAssertEqual(calls[i].path, "/v1/conversations/conv_1/messages")
+            XCTAssertEqual(calls[i].body["time_zone"] as? String, TimeZone.current.identifier)
+            XCTAssertEqual(calls[i].body["client"] as? String, "kip")
+        }
+        XCTAssertNil(calls[3].body["alias"])
+        XCTAssertEqual(calls[4].body["attachments"] as? [String], ["att_1"])
     }
 }
 
