@@ -71,7 +71,7 @@ public enum ProfileSummary {
 }
 
 public enum DemoScreen: String {
-    case list, conversation, approvals, settings, pairing, reminders, unpaired, profile, queued
+    case list, conversation, approvals, settings, pairing, reminders, unpaired, profile, queued, connections
 
     public init?(environment: [String: String]) {
         guard environment["KIP_DEMO"] == "1", let screen = environment["KIP_DEMO_SCREEN"] else { return nil }

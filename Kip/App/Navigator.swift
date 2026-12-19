@@ -88,6 +88,10 @@ final class Navigator {
             nav.show(.approvals)
         case .settings, .pairing:
             nav.showingSettings = true
+        case .connections:
+            // UI tests: Models & Connections, the page the profile menu opens on iPhone.
+            nav.showingSettings = true
+            nav.showingModelsAndConnections = true
         case .reminders:
             // Settings › Reminders, opened straight away for screenshots.
             nav.showingSettings = true
