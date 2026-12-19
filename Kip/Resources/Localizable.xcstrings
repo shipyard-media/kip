@@ -1,7 +1,63 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@, %@" : {
 
+    },
+    "Connected to your Mac" : {
+
+    },
+    "Connecting through Tailscale…" : {
+
+    },
+    "Default model: %@" : {
+
+    },
+    "GitHub: Connected" : {
+
+    },
+    "GitHub: Not connected" : {
+
+    },
+    "Models & Connections" : {
+
+    },
+    "None" : {
+
+    },
+    "Not paired yet" : {
+
+    },
+    "On this Mac" : {
+
+    },
+    "Opens Settings and connection details." : {
+
+    },
+    "Over Tailscale" : {
+
+    },
+    "Reconnecting…" : {
+
+    },
+    "Shown in the corner of Kip on all your devices." : {
+
+    },
+    "Some models need attention." : {
+
+    },
+    "Switch Account…" : {
+
+    },
+    "Try Again" : {
+
+    },
+    "You" : {
+
+    },
+    "Your Name" : {
+
+    }
   },
   "version" : "1.0"
 }

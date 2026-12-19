@@ -24,6 +24,9 @@ struct SettingsView: View {
     @State private var devices: [PairedDevice]?
     /// Scan Code's camera is open (iPhone and iPad).
     @State private var scanning = false
+    #if os(iOS)
+    @State private var showingDemoGeneral = DemoScreen(environment: ProcessInfo.processInfo.environment) == .settings
+    #endif
     /// The websites you always allow.
     @State private var sites: [String]?
     @State private var software: [AllowedSoftware]?
@@ -63,6 +66,7 @@ struct SettingsView: View {
                 // What your Mac can do now (a daily limit, models), in case it was updated
                 // while this device stayed open.
                 await store.refreshHealth()
+                await store.refreshProfile()
             }
             .onAppear(perform: takePairing)
             .onChange(of: navigator.pairing) { takePairing() }
@@ -74,8 +78,10 @@ struct SettingsView: View {
         if store.isSetUp, store.address != nil {
             // Tabs, the way a Mac's Settings window looks, so no pane grows taller than the
             // screen; each pane scrolls on its own.
-            TabView {
+            @Bindable var navigator = navigator
+            TabView(selection: $navigator.settingsTab) {
                 Form {
+                    YourNameSection()
                     yourMac
                     DefaultModelSection()
                     PrivateNetworkSection()
@@ -84,32 +90,39 @@ struct SettingsView: View {
                 }
                 .formStyle(.grouped)
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(SettingsTab.general)
                 Form {
                     DefaultAgentSection(list: $agents)
                     CodingAgentsSection(list: $agents)
                 }
                 .formStyle(.grouped)
-                    .tabItem { Label("Coding Agents", systemImage: "hammer") }
+                .tabItem { Label("Coding Agents", systemImage: "hammer") }
+                .tag(SettingsTab.codingAgents)
                 if store.canManageUsage {
                     Form { UsageSection() }
                         .formStyle(.grouped)
                         .tabItem { Label("Usage", systemImage: "gauge.with.dots.needle.33percent") }
+                        .tag(SettingsTab.usage)
                 }
                 if store.canSchedule {
                     Form { RemindersSection() }
                         .formStyle(.grouped)
                         .tabItem { Label("Reminders", systemImage: "bell") }
+                        .tag(SettingsTab.reminders)
                 }
                 Form {
+                    DefaultModelSection()
                     ConnectionsSection(github: $github)
                     AllowedSitesSection(sites: $sites)
                     AllowedSoftwareSection(software: $software)
                 }
                 .formStyle(.grouped)
                 .tabItem { Label("Connections", systemImage: "link") }
+                .tag(SettingsTab.connections)
                 Form { PairedDevicesSection(devices: $devices) }
                     .formStyle(.grouped)
                     .tabItem { Label("Devices", systemImage: "iphone") }
+                    .tag(SettingsTab.devices)
             }
             .frame(width: 520, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
         } else {
@@ -133,12 +146,7 @@ struct SettingsView: View {
                 yourMac
                 Section {
                     SettingsLink(title: "General", symbol: "gearshape.fill", color: .gray) {
-                        Form {
-                            DefaultModelSection()
-                            PrivateNetworkSection()
-                            DictationSection()
-                        }
-                        .navigationTitle("General")
+                        generalPage
                     }
                     SettingsLink(title: "Coding Agents", symbol: "hammer.fill", color: .orange) {
                         Form {
@@ -199,8 +207,21 @@ struct SettingsView: View {
             AboutSection()
         }
         .formStyle(.grouped)
+        .navigationDestination(isPresented: $showingDemoGeneral) { generalPage }
         #endif
     }
+
+    #if os(iOS)
+    private var generalPage: some View {
+        Form {
+            YourNameSection()
+            DefaultModelSection()
+            PrivateNetworkSection()
+            DictationSection()
+        }
+        .navigationTitle("General")
+    }
+    #endif
 
     @ViewBuilder
     private var yourMac: some View {
@@ -368,6 +389,47 @@ private struct StatusLabelStyle: LabelStyle {
                 .foregroundStyle(dot)
             configuration.title
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct YourNameSection: View {
+    @Environment(ChatStore.self) private var store
+    @State private var name = ""
+    @State private var problem: String?
+    @State private var saving = false
+
+    var body: some View {
+        if let profile = store.profile {
+            Section {
+                TextField("Name", text: $name)
+                    .disabled(saving)
+                    .onSubmit {
+                        saving = true
+                        problem = nil
+                        Task {
+                            defer { saving = false }
+                            do {
+                                try await store.setDisplayName(name)
+                                name = store.profile?.displayName ?? ""
+                            } catch {
+                                problem = error.localizedDescription
+                            }
+                        }
+                    }
+            } header: {
+                Text("Your Name")
+            } footer: {
+                if let problem {
+                    Text(problem).foregroundStyle(.red)
+                } else {
+                    Text("Shown in the corner of Kip on all your devices.")
+                }
+            }
+            .onChange(of: profile.displayName, initial: true) { _, value in
+                name = value ?? ""
+                problem = nil
+            }
         }
     }
 }

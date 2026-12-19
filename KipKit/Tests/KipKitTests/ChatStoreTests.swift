@@ -3,6 +3,26 @@ import XCTest
 
 @MainActor
 final class ChatStoreTests: XCTestCase {
+    func testProfile404ClearsPreviousProfile() async throws {
+        let client = ScheduleHTTPStub.client() // Unknown GET routes return 404.
+        let response = try await client.profile()
+        XCTAssertNil(response)
+        let store = ChatStore(service: client)
+        store.apply(.profile(UserProfile(displayName: "Old name")))
+        await store.refreshProfile()
+        XCTAssertNil(store.profile)
+        XCTAssertNil(store.alert)
+    }
+
+    func testProfileEventKeepsThisDevice() async throws {
+        let store = ChatStore(service: DemoAgent())
+        await store.refreshProfile()
+        let device = try XCTUnwrap(store.profile?.deviceName)
+        store.handle(.event(.profile(UserProfile(userID: "usr_owner", displayName: "Updated"))))
+        XCTAssertEqual(store.profile?.displayName, "Updated")
+        XCTAssertEqual(store.profile?.deviceName, device)
+    }
+
     func testDeltasBuildOneReplyThatTheFinalContentSettles() {
         let store = ChatStore()
         store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
