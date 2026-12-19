@@ -4,8 +4,8 @@ import Foundation
 public enum AgentEvent: Sendable, Equatable {
     /// A run started, changed state or ended.
     case run(RunInfo)
-    /// Part of the agent's reply (`delta`), or the whole of it once the turn ends (`content`).
-    case message(conv: String, run: String, delta: String?, content: String?)
+    /// Part of an assistant reply segment (`delta`), or the finished text that closes one segment (`content`).
+    case message(conv: String, run: String, delta: String?, content: String?, segment: Int? = nil)
     /// A tool started or finished. `tc` is the call's id, and `target` what it's about in a
     /// few words ("README.md"), from an agent that sends them. `agent` names the coding agent
     /// doing the work, the way people call it ("Grok Build"), when the tool hands a job to one.
@@ -77,6 +77,7 @@ public enum AgentEvent: Sendable, Equatable {
         var id: Lenient<String>?
         var text: Lenient<String>?
         var late: Lenient<Bool>?
+        var segment: Lenient<Int>?
     }
 
     /// `run` is a run id string on most events and the whole run record on `run` events.
@@ -111,7 +112,7 @@ public enum AgentEvent: Sendable, Equatable {
             return .run(r)
         case "message":
             guard let conv = raw.conv, let run = raw.run?.id, raw.role ?? "assistant" == "assistant" else { return nil }
-            return .message(conv: conv, run: run, delta: raw.delta, content: raw.content)
+            return .message(conv: conv, run: run, delta: raw.delta, content: raw.content, segment: raw.segment?.value)
         case "tool":
             guard let tool = raw.tool else { return nil }
             let agent = raw.agent_name?.trimmingCharacters(in: .whitespacesAndNewlines)

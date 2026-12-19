@@ -178,7 +178,7 @@ struct ConversationView: View {
         case time(Date)
         /// `actions`: the last thing Kip said for a request, which gets Copy, Try Again and
         /// the thumbs under it. `latest` when it's the conversation's newest reply.
-        case message(ChatMessage, groupedWithNext: Bool, actions: Bool, latest: Bool)
+        case message(ChatMessage, bottomPadding: CGFloat, actions: Bool, latest: Bool)
         /// Something the agent made, just before what it said about it.
         case preview(AgentPreview)
         /// What Kip did for a request, with what you allowed along the way, above its reply.
@@ -201,7 +201,7 @@ struct ConversationView: View {
         if conv == nil, let pending {
             let message = ChatMessage(id: "pending", role: .user, text: pending, status: .sending,
                                       attachments: pendingFiles.map(\.attachment))
-            return [.message(message, groupedWithNext: false, actions: false, latest: false)]
+            return [.message(message, bottomPadding: ReplySegments.bottomPadding(after: message, next: nil, groupedWithNext: false), actions: false, latest: false)]
         }
         guard let conv, var messages = store.messages[conv] else { return [] }
         let waiting = Set(store.approvals(in: conv).map(\.id))
@@ -211,7 +211,7 @@ struct ConversationView: View {
         for (i, message) in messages.enumerated() where message.role == .assistant {
             guard let run = message.run else { continue }
             lastReply[run] = i
-            if message.kind == .message, !message.text.isEmpty { lastText[run] = i }
+            if ReplySegments.isReplyText(message), !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lastText[run] = i }
         }
         let newest = lastText.values.max()
         let live = store.activeRuns[conv]
@@ -246,9 +246,10 @@ struct ConversationView: View {
             }
             let next = i + 1 < messages.count ? messages[i + 1] : nil
             let grouped = message.isBubble && next?.isBubble == true && next?.role == message.role
+            let bottomPadding = ReplySegments.bottomPadding(after: message, next: next, groupedWithNext: grouped)
             let finished = message.run != live && message.status != .streaming
             let actions = finished && message.run.map { lastText[$0] == i } == true
-            rows.append(.message(message, groupedWithNext: grouped, actions: actions, latest: newest == i))
+            rows.append(.message(message, bottomPadding: bottomPadding, actions: actions, latest: newest == i))
         }
         // Shown while the agent is still working, before it says anything about it.
         for preview in store.previewsWithoutReply(in: conv) {
@@ -271,7 +272,7 @@ struct ConversationView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 6)
                 .frame(maxWidth: .infinity)
-        case .message(let message, let grouped, let actions, let latest):
+        case .message(let message, let bottomPadding, let actions, let latest):
             if case .schedule(let item) = message.kind {
                 ScheduleCard(item: item, asks: message.id == newestScheduleCard)
                     .padding(.bottom, 12)
@@ -291,7 +292,7 @@ struct ConversationView: View {
                         ReplyActions(message: message, conv: conv, run: run, alwaysShown: latest)
                     }
                 }
-                .padding(.bottom, grouped ? 2 : (message.role == .assistant ? 16 : 10))
+                .padding(.bottom, bottomPadding)
                 if message.role == .assistant, message.status == .sent {
                     ForEach(Array(PullRequestRef.find(in: message.text).prefix(3))) { ref in
                         PullRequestCard(ref: ref)

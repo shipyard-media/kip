@@ -28,7 +28,8 @@ struct ReplyActions: View {
     var body: some View {
         HStack(spacing: 2) {
             button(copied ? "Copied" : "Copy", symbol: copied ? "checkmark" : "doc.on.doc") {
-                Clipboard.copy(message.text)
+                let text = ReplySegments.replyText(run: run, in: store.messages[conv] ?? [])
+                Clipboard.copy(text)
                 copied = true
                 Task {
                     try? await Task.sleep(for: .seconds(1.5))

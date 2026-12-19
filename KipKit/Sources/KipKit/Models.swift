@@ -97,6 +97,8 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     /// once it's answered: the agent's question, your answer, or what you decided.
     public enum Kind: Hashable, Sendable {
         case message
+        /// A note the agent sent mid-run.
+        case note
         /// The agent asked you this (the text). Shown as its message once you've answered.
         case question
         /// Your answer to a question (the text).
@@ -123,9 +125,12 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     public var about: String?
     /// Yours, but posted by a scheduled task (its id) rather than typed just now.
     public var scheduled: String?
+    /// The model step this reply text came from; live only, nil from history.
+    public var segment: Int?
 
     public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent,
-                attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil, scheduled: String? = nil) {
+                attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil, scheduled: String? = nil,
+                segment: Int? = nil) {
         self.id = id
         self.role = role
         self.text = text
@@ -136,6 +141,7 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
         self.kind = kind
         self.about = about
         self.scheduled = scheduled
+        self.segment = segment
     }
 
     /// A bubble, as opposed to a one-line record.
@@ -221,8 +227,10 @@ public struct ConversationHistory: Decodable, Sendable {
         func message(in conv: String) -> ChatMessage? {
             let kind: ChatMessage.Kind
             switch self.kind {
-            case nil, "message", "note":
+            case nil, "message":
                 kind = .message
+            case "note":
+                kind = .note
             case "question":
                 kind = .question
             case "answer":
