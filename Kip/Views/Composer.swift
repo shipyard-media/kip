@@ -6,6 +6,10 @@ import SwiftUI
 struct Composer: View {
     @Environment(DictationController.self) private var dictation
     @Binding var text: String
+    /// Unique to this composer view, to find its own text view.
+    var fieldKey: String
+    /// Which conversation's draft this field writes, for its send count.
+    var draftKey: String
     @Binding var attachments: [OutgoingAttachment]
     /// Whether your Mac takes photos and files; an older one doesn't, and + stays hidden.
     var canAttach: Bool
@@ -19,6 +23,7 @@ struct Composer: View {
 
     /// Counts sends, so each one gives a light tap of haptic feedback on iPhone.
     @State private var sends = 0
+    private var sendGeneration: Int { ComposerDrafts.shared.sendCount(for: draftKey) }
 
     private var canSend: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
@@ -68,7 +73,8 @@ struct Composer: View {
                 .focused(focus)
                 // Send replaces the text view with a fresh, empty one, so nothing the old one
                 // still held (autocorrect, marked or dictated text) can come back into the field.
-                .id(ComposerDrafts.shared.sendCount)
+                .id(sendGeneration)
+                .background { ComposerFieldAnchorView(anchor: ComposerField.anchor(for: fieldKey)) }
                 #if os(macOS)
                 // Return sends; Shift-Return (or Option-Return) starts a new line.
                 .onSubmit(send)

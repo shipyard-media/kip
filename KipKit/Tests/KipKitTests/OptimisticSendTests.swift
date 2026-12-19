@@ -31,17 +31,18 @@ final class OptimisticSendTests: XCTestCase {
 
     func testEachSendGetsAFreshTextViewIdentity() {
         let drafts = ComposerDrafts()
-        let before = drafts.sendCount
+        let before = drafts.sendCount(for: "a")
         drafts.setText("hello", for: "a")
         _ = drafts.take(for: "a", hasAttachments: false)
-        XCTAssertEqual(drafts.sendCount, before + 1)
+        XCTAssertEqual(drafts.sendCount(for: "a"), before + 1)
         drafts.setText("   ", for: "a")
         XCTAssertNil(drafts.take(for: "a", hasAttachments: false))
-        XCTAssertEqual(drafts.sendCount, before + 1, "nothing sent, so the field isn't replaced")
+        XCTAssertEqual(drafts.sendCount(for: "a"), before + 1, "nothing sent, so the field isn't replaced")
         // Sending the first message of a new conversation also replaces the field.
         drafts.setText("first", for: ComposerDrafts.newMessage)
         _ = drafts.take(for: ComposerDrafts.newMessage, hasAttachments: false)
-        XCTAssertEqual(drafts.sendCount, before + 2)
+        XCTAssertEqual(drafts.sendCount(for: "a"), before + 1, "sending elsewhere doesn't replace this field")
+        XCTAssertEqual(drafts.sendCount(for: ComposerDrafts.newMessage), 1)
     }
 
     func testNewConversationKeyStartsEmptyAfterSending() {

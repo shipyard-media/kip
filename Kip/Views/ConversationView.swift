@@ -12,6 +12,8 @@ struct ConversationView: View {
 
     /// What you're writing, kept per conversation.
     private var drafts: ComposerDrafts { .shared }
+    /// Unique to this conversation view, so two windows showing the same conversation each find their own field.
+    @State private var composerInstance = UUID().uuidString
     private var draftKey: String { ComposerDrafts.key(for: conv) }
     private var draft: String { drafts.text(for: draftKey) }
     private var draftBinding: Binding<String> {
@@ -86,7 +88,7 @@ struct ConversationView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Composer(text: draftBinding, attachments: $attachments, canAttach: store.canAttach,
+            Composer(text: draftBinding, fieldKey: composerInstance, draftKey: draftKey, attachments: $attachments, canAttach: store.canAttach,
                      isWorking: conv.map(store.isWorking(in:)) ?? false, focus: $composing) {
                 send()
             } onStop: {
@@ -138,7 +140,6 @@ struct ConversationView: View {
             #endif
         }
         .task(id: conv) {
-            ComposerFieldWatcher.start()
             if let conv { await store.open(conv) }
         }
         .environment(opener)
@@ -397,7 +398,7 @@ struct ConversationView: View {
         guard pending == nil else { return }
         // Settle anything the keyboard is still composing (marked text, autocorrect) first, and
         // send what's on screen if the draft hasn't caught up with it.
-        if let shown = ComposerField.visibleText(), shown != draft,
+        if let shown = ComposerField.visibleText(for: composerInstance), shown != draft,
            !shown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             drafts.setText(shown, for: draftKey)
         }

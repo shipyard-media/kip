@@ -5,7 +5,7 @@ import Observation
 /// so switching away and back keeps what you were writing.
 ///
 /// Sending takes the text out at once: the field is emptied and that conversation's saved draft
-/// is dropped before anything goes to your Mac. Send also counts up `sendCount`, and the message
+/// is dropped before anything goes to your Mac. Send also counts up that conversation's send count, and the message
 /// field uses that as its SwiftUI identity, so the text view you typed in is torn down and a
 /// fresh, empty one replaces it. Anything the old text view still held (autocorrect, marked or
 /// dictated text) goes away with it and can't be written back. Everything written into the field
@@ -16,8 +16,10 @@ public final class ComposerDrafts {
     public static let shared = ComposerDrafts()
 
     private var drafts: [String: String] = [:]
-    /// How many messages have been sent, across all conversations.
-    public private(set) var sendCount = 0
+    /// How many messages have been sent from each conversation's field.
+    public private(set) var sendCounts: [String: Int] = [:]
+
+    public func sendCount(for key: String) -> Int { sendCounts[key] ?? 0 }
 
     public init() {}
 
@@ -46,7 +48,7 @@ public final class ComposerDrafts {
         let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || hasAttachments else { return nil }
         drafts[key] = nil
-        sendCount += 1
+        sendCounts[key, default: 0] += 1
         return trimmed
     }
 
