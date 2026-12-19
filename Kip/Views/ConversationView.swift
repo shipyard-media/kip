@@ -394,11 +394,21 @@ struct ConversationView: View {
     private func send() {
         let files = attachments
         // While a new conversation is being made, a second Send would make a second one.
-        guard pending == nil, let text = drafts.take(for: draftKey, hasAttachments: !files.isEmpty) else { return }
+        guard pending == nil else { return }
+        // Settle anything the keyboard is still composing (marked text, autocorrect) first, and
+        // send what's on screen if the draft hasn't caught up with it.
+        if let shown = ComposerField.visibleText(), shown != draft,
+           !shown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            drafts.setText(shown, for: draftKey)
+        }
+        guard let text = drafts.take(for: draftKey, hasAttachments: !files.isEmpty) else { return }
         attachments = []
-        // Empty the text field itself too, in case it still holds the sent words (autocorrect,
-        // marked or dictated text it hasn't handed over yet).
-        ComposerField.finishSending(sent: text)
+        // Replacing the text view on Send ends editing; keep the keyboard up, as in Messages.
+        let wasComposing = composing
+        if wasComposing {
+            composing = true
+            DispatchQueue.main.async { composing = true }
+        }
         atBottom = true
         let current = conv
         // A new conversation shows its first message straight away (below); an existing one

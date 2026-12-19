@@ -66,6 +66,9 @@ struct Composer: View {
                 // Grows with the message up to five lines, then scrolls inside, as in Messages.
                 .lineLimit(1...5)
                 .focused(focus)
+                // Send replaces the text view with a fresh, empty one, so nothing the old one
+                // still held (autocorrect, marked or dictated text) can come back into the field.
+                .id(ComposerDrafts.shared.sendCount)
                 #if os(macOS)
                 // Return sends; Shift-Return (or Option-Return) starts a new line.
                 .onSubmit(send)

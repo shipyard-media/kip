@@ -5,20 +5,19 @@ import Observation
 /// so switching away and back keeps what you were writing.
 ///
 /// Sending takes the text out at once: the field is emptied and that conversation's saved draft
-/// is dropped before anything goes to your Mac. For a short moment afterwards, the text field
-/// itself can hand the sent words back (it commits autocorrect, marked or dictated text as it
-/// finishes the tap). That echo is ignored, so a sent message never shows up in the field again
-/// while it's already in the chat.
+/// is dropped before anything goes to your Mac. Send also counts up `sendCount`, and the message
+/// field uses that as its SwiftUI identity, so the text view you typed in is torn down and a
+/// fresh, empty one replaces it. Anything the old text view still held (autocorrect, marked or
+/// dictated text) goes away with it and can't be written back. Everything written into the field
+/// afterwards is yours (typing, pasting, dictation) and is always kept, even the same words again.
 @Observable
 @MainActor
 public final class ComposerDrafts {
     public static let shared = ComposerDrafts()
 
-    /// How long after a send a write-back of exactly the sent text counts as an echo.
-    public static let echoWindow: TimeInterval = 2
-
     private var drafts: [String: String] = [:]
-    private var sent: [String: (text: String, at: Date)] = [:]
+    /// How many messages have been sent, across all conversations.
+    public private(set) var sendCount = 0
 
     public init() {}
 
@@ -31,31 +30,23 @@ public final class ComposerDrafts {
         drafts[key] ?? ""
     }
 
-    /// The field changed: you typed, pasted, dictated, or the text field wrote something back.
-    public func setText(_ new: String, for key: String, now: Date = Date()) {
-        if let echo = sent[key], drafts[key] == nil, !new.isEmpty,
-           now.timeIntervalSince(echo.at) < Self.echoWindow,
-           new.trimmingCharacters(in: .whitespacesAndNewlines) == echo.text {
-            // The text field giving back the message that was just sent.
-            return
-        }
+    /// The field changed: you typed, pasted or dictated.
+    public func setText(_ new: String, for key: String) {
         if new.isEmpty {
             drafts[key] = nil
         } else {
             drafts[key] = new
         }
-        // Anything else you write ends the echo window.
-        if !new.isEmpty { sent[key] = nil }
     }
 
     /// Takes what's in the field to send it, and clears the field and its saved draft at once.
     /// Returns nil when there's nothing to send.
-    public func take(for key: String, hasAttachments: Bool, now: Date = Date()) -> String? {
+    public func take(for key: String, hasAttachments: Bool) -> String? {
         let current = drafts[key] ?? ""
         let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || hasAttachments else { return nil }
         drafts[key] = nil
-        sent[key] = trimmed.isEmpty ? nil : (trimmed, now)
+        sendCount += 1
         return trimmed
     }
 
@@ -63,13 +54,11 @@ public final class ComposerDrafts {
     /// unless you've started writing something else.
     public func restore(_ text: String, for key: String) {
         guard drafts[key] == nil else { return }
-        sent[key] = nil
         if !text.isEmpty { drafts[key] = text }
     }
 
     /// Forgets a conversation's draft, for when it's deleted.
     public func forget(_ key: String) {
         drafts[key] = nil
-        sent[key] = nil
     }
 }

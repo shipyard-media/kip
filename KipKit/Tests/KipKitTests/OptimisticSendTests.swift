@@ -17,32 +17,40 @@ final class OptimisticSendTests: XCTestCase {
         XCTAssertEqual(drafts.text(for: "a"), "")
     }
 
-    func testALateWriteBackOfTheSentTextIsIgnored() {
+    func testReenteringTheSameTextRightAfterSendIsKept() {
         let drafts = ComposerDrafts()
         let sent = "In two minutes, remind me to wash my dishes"
         drafts.setText(sent, for: "a")
         _ = drafts.take(for: "a", hasAttachments: false)
-        // The text field hands the sent words back right after Send (autocorrect, marked text).
+        XCTAssertEqual(drafts.text(for: "a"), "")
+        // Pasting, a QuickType suggestion, text replacement or dictation of the same words.
         drafts.setText(sent, for: "a")
-        XCTAssertEqual(drafts.text(for: "a"), "", "the sent message must not come back into the field")
+        XCTAssertEqual(drafts.text(for: "a"), sent)
+        XCTAssertEqual(drafts.take(for: "a", hasAttachments: false), sent, "Send sends it again")
     }
 
-    func testTypingAfterSendStillWorks() {
+    func testEachSendGetsAFreshTextViewIdentity() {
         let drafts = ComposerDrafts()
+        let before = drafts.sendCount
         drafts.setText("hello", for: "a")
         _ = drafts.take(for: "a", hasAttachments: false)
-        drafts.setText("h", for: "a")
-        drafts.setText("hello", for: "a")
-        XCTAssertEqual(drafts.text(for: "a"), "hello", "writing the same words again yourself is kept")
+        XCTAssertEqual(drafts.sendCount, before + 1)
+        drafts.setText("   ", for: "a")
+        XCTAssertNil(drafts.take(for: "a", hasAttachments: false))
+        XCTAssertEqual(drafts.sendCount, before + 1, "nothing sent, so the field isn't replaced")
+        // Sending the first message of a new conversation also replaces the field.
+        drafts.setText("first", for: ComposerDrafts.newMessage)
+        _ = drafts.take(for: ComposerDrafts.newMessage, hasAttachments: false)
+        XCTAssertEqual(drafts.sendCount, before + 2)
     }
 
-    func testTheEchoIsIgnoredOnlyForAShortWhile() {
+    func testNewConversationKeyStartsEmptyAfterSending() {
         let drafts = ComposerDrafts()
-        let start = Date()
-        drafts.setText("hello", for: "a")
-        _ = drafts.take(for: "a", hasAttachments: false, now: start)
-        drafts.setText("hello", for: "a", now: start.addingTimeInterval(ComposerDrafts.echoWindow + 1))
-        XCTAssertEqual(drafts.text(for: "a"), "hello")
+        drafts.setText("first message", for: ComposerDrafts.newMessage)
+        _ = drafts.take(for: ComposerDrafts.newMessage, hasAttachments: false)
+        // The view moves to the created conversation, which has no draft.
+        XCTAssertEqual(drafts.text(for: "conv_created"), "")
+        XCTAssertEqual(drafts.text(for: ComposerDrafts.newMessage), "")
     }
 
     func testDraftsAreKeptPerConversationAndDroppedOnSend() {

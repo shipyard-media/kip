@@ -186,7 +186,8 @@ public struct DemoAgent: AgentService {
     }
 
     public func createConversation() async throws -> String {
-        "conv_demo_\(UUID().uuidString.prefix(8).lowercased())"
+        await Self.delaySendIfAsked()
+        return "conv_demo_\(UUID().uuidString.prefix(8).lowercased())"
     }
 
     public func history(_ conv: String) async throws -> ConversationHistory {
@@ -295,8 +296,16 @@ public struct DemoAgent: AgentService {
         }
     }
 
+    /// `KIP_DEMO_SEND_DELAY` (seconds), in demo mode only, holds back creating a conversation and
+    /// sending a message, to act like a slow connection (UI tests).
+    static func delaySendIfAsked() async {
+        guard let d = ProcessInfo.processInfo.environment["KIP_DEMO_SEND_DELAY"], let secs = Double(d), secs > 0 else { return }
+        try? await Task.sleep(for: .seconds(secs))
+    }
+
     public func send(_ text: String, to conv: String) async throws -> String {
-        "run_demo_\(UUID().uuidString.prefix(8).lowercased())"
+        await Self.delaySendIfAsked()
+        return "run_demo_\(UUID().uuidString.prefix(8).lowercased())"
     }
 
     public func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
