@@ -1037,9 +1037,10 @@ final class ChatStoreTests: XCTestCase {
 }
 
 /// An agent that records what Kip asked of it.
-private final class FakeAgent: AgentService, @unchecked Sendable {
+final class FakeAgent: AgentService, @unchecked Sendable {
     var calls: [String] = []
     var fail = false
+    var failSends = false
     var missing = false
     private var rows: [ConversationSummary] = [
         ConversationSummary(id: "a", title: "First"),
@@ -1072,6 +1073,7 @@ private final class FakeAgent: AgentService, @unchecked Sendable {
     func send(_ text: String, to conv: String) async throws -> String { "r" }
     func sendMessage(_ text: String, attachments: [String], to conv: String) async throws -> SendReceipt {
         if holdSends { await withCheckedContinuation { held.append($0) } }
+        if failSends { throw AgentError.notConnected }
         if !sendReceipts.isEmpty { return sendReceipts.removeFirst() }
         return SendReceipt(run: try await send(text, to: conv), queued: false)
     }
