@@ -180,6 +180,9 @@ private final class Looper {
         layer.player = player
         layer.videoGravity = .resizeAspectFill
         looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+        // On iPhone, the default audio session pauses other apps' music when a video starts,
+        // even a muted one. Mix with it instead.
+        AudioSessionSetup.mixWithOthers()
         player.play()
     }
 
