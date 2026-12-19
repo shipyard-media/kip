@@ -6,11 +6,168 @@ final class ModelChoiceTests: XCTestCase {
         let json = #"{"aliases":[{"alias":"f/claude","model":"claude-opus-4-5","name":"Claude Opus 4.5","provider_name":"Anthropic","default":false,"available":true},{"alias":"local/coder","model":"qwen3:14b","default":true,"available":false}],"default":"f/claude","config_default":"local/coder"}"#
         let list = try JSONDecoder().decode(ModelList.self, from: Data(json.utf8))
         XCTAssertEqual(list.defaultAlias, "f/claude")
+        XCTAssertEqual(list.configDefaultAlias, "local/coder")
         XCTAssertEqual(list.defaultModel?.name, "Claude Opus 4.5")
         XCTAssertEqual(list.defaultModel?.provider, "Anthropic")
-        // An agent too old to name a model: its id stands in.
+        XCTAssertEqual(list.defaultModel?.kind, .api)
+        // An agent too old to name a model: its id stands in, and kind is inferred.
         XCTAssertEqual(list.model("local/coder")?.name, "qwen3:14b")
         XCTAssertEqual(list.model("local/coder")?.available, false)
+        XCTAssertEqual(list.model("local/coder")?.kind, .local)
+        XCTAssertEqual(list.model("local/coder")?.unavailableReason, "Not available right now.")
+    }
+
+    func testFullPlanloopModelsPayloadDecodesAndGroups() throws {
+        let json = #"""
+        {
+          "default": "xai/grok-4",
+          "config_default": "frontier/my-claude",
+          "egress": {
+            "providers": {
+              "anthropic": { "models": ["claude-opus-4-5"] },
+              "xai": { "models": ["grok-4"] }
+            }
+          },
+          "subscription_agents": [
+            {
+              "id": "claude",
+              "name": "Claude",
+              "provider_name": "Claude Subscription",
+              "available": true,
+              "auth": "subscription",
+              "alias": "agent/claude"
+            },
+            {
+              "id": "codex",
+              "name": "Codex",
+              "provider_name": "Codex Subscription",
+              "available": false,
+              "auth": "none",
+              "alias": "agent/codex",
+              "why": "subscription agent agent/codex is not signed in or available in exeat right now. Sign in on the Mac (exeat login codex)."
+            }
+          ],
+          "aliases": [
+            {
+              "alias": "local/qwen",
+              "model": "qwen3:14b",
+              "name": "qwen3:14b",
+              "provider_name": "On this Mac",
+              "default": false,
+              "available": false,
+              "why": "Start Ollama on your Mac to use this model.",
+              "kind": "local",
+              "source": "config",
+              "base_url": "http://127.0.0.1:11434/v1"
+            },
+            {
+              "alias": "frontier/my-claude",
+              "model": "claude-opus-4-5",
+              "name": "Claude Opus 4.5",
+              "provider_name": "Anthropic",
+              "default": false,
+              "available": true,
+              "kind": "api",
+              "source": "config",
+              "via": "exeat",
+              "provider": "anthropic"
+            },
+            {
+              "alias": "xai/grok-4",
+              "model": "grok-4",
+              "name": "Grok 4",
+              "provider_name": "xAI",
+              "default": true,
+              "available": true,
+              "kind": "api",
+              "source": "discovered",
+              "via": "exeat",
+              "provider": "xai"
+            },
+            {
+              "alias": "agent/claude",
+              "model": "claude",
+              "name": "Claude",
+              "provider_name": "Claude Subscription",
+              "default": false,
+              "available": true,
+              "kind": "subscription",
+              "source": "subscription",
+              "via": "exeat-agent",
+              "agent": "claude",
+              "auth": "subscription"
+            },
+            {
+              "alias": "agent/codex",
+              "model": "codex",
+              "name": "Codex",
+              "provider_name": "Codex Subscription",
+              "default": false,
+              "available": false,
+              "why": "subscription agent agent/codex is not signed in or available in exeat right now. Sign in on the Mac (exeat login codex).",
+              "kind": "subscription",
+              "source": "subscription",
+              "via": "exeat-agent",
+              "agent": "codex",
+              "auth": "subscription"
+            }
+          ]
+        }
+        """#
+        let list = try JSONDecoder().decode(ModelList.self, from: Data(json.utf8))
+        XCTAssertEqual(list.defaultAlias, "xai/grok-4")
+        XCTAssertEqual(list.configDefaultAlias, "frontier/my-claude")
+        XCTAssertEqual(list.egress?.providers, ["anthropic", "xai"])
+        XCTAssertEqual(list.egress?.models["xai"], ["grok-4"])
+        XCTAssertEqual(list.subscriptionAgents.map(\.id), ["claude", "codex"])
+
+        // Groups always appear in display order: Subscriptions, API Models, On This Mac.
+        XCTAssertEqual(list.groups.map(\.kind), [.subscription, .api, .local])
+        XCTAssertEqual(list.groups[0].title, "Subscriptions")
+        XCTAssertEqual(list.groups[0].models.map(\.alias), ["agent/claude", "agent/codex"])
+        XCTAssertEqual(list.groups[1].title, "API Models")
+        XCTAssertEqual(list.groups[1].models.map(\.alias), ["frontier/my-claude", "xai/grok-4"])
+        XCTAssertEqual(list.groups[2].title, "On This Mac")
+        XCTAssertEqual(list.groups[2].models.map(\.alias), ["local/qwen"])
+
+        // Rich metadata decodes cleanly.
+        let grok = try XCTUnwrap(list.model("xai/grok-4"))
+        XCTAssertEqual(grok.modelID, "grok-4")
+        XCTAssertEqual(grok.provider, "xAI")
+        XCTAssertEqual(grok.providerSlug, "xai")
+        XCTAssertEqual(grok.via, "exeat")
+        XCTAssertEqual(grok.source, .discovered)
+        XCTAssertNil(grok.unavailableReason)
+
+        let claudeSub = try XCTUnwrap(list.model("agent/claude"))
+        XCTAssertEqual(claudeSub.agent, "claude")
+        XCTAssertEqual(claudeSub.auth, "subscription")
+        XCTAssertEqual(claudeSub.via, "exeat-agent")
+        XCTAssertEqual(claudeSub.source, .subscription)
+
+        // Unavailable items surface plain-words reasons without leaking internal plumbing.
+        let codexSub = try XCTUnwrap(list.model("agent/codex"))
+        let codexReason = try XCTUnwrap(codexSub.unavailableReason)
+        XCTAssertFalse(codexReason.lowercased().contains("exeat"))
+        XCTAssertFalse(codexReason.lowercased().contains("planloop"))
+        XCTAssertEqual(codexReason, "Sign in on your Mac to use this model.")
+
+        // Already plain reasons are preserved verbatim.
+        let local = try XCTUnwrap(list.model("local/qwen"))
+        XCTAssertEqual(local.baseURL, "http://127.0.0.1:11434/v1")
+        XCTAssertEqual(local.unavailableReason, "Start Ollama on your Mac to use this model.")
+    }
+
+    func testBackwardCompatibilityOmitsNewFieldsAndEmptyGroups() throws {
+        let json = #"{"aliases":[{"alias":"a","model":"m1","default":false},{"alias":"b","model":"m2","default":true,"source":"future_source","kind":"future_kind"}]}"#
+        let list = try JSONDecoder().decode(ModelList.self, from: Data(json.utf8))
+        XCTAssertEqual(list.defaultAlias, "b")
+        XCTAssertNil(list.configDefaultAlias)
+        XCTAssertNil(list.egress)
+        XCTAssertTrue(list.subscriptionAgents.isEmpty)
+        // Unknown kind/source never fail decoding; empty groups are omitted.
+        XCTAssertEqual(list.groups.map(\.kind), [.api])
+        XCTAssertNil(list.model("b")?.source)
     }
 
     func testAnOlderAgentMarksTheDefaultOnItsRow() throws {
@@ -40,6 +197,77 @@ final class ModelChoiceTests: XCTestCase {
         let list = try JSONDecoder().decode(List.self, from: Data(#"{"conversations":[{"id":"conv_1","runs":1,"alias":"opus"},{"id":"conv_2","runs":0}]}"#.utf8))
         XCTAssertEqual(list.conversations.map(\.alias), ["opus", nil])
     }
+
+    func testAgentClientSendsAliasesVerbatimOnAllEndpoints() async throws {
+        final class CaptureProtocol: URLProtocol, @unchecked Sendable {
+            static let lock = NSLock()
+            nonisolated(unsafe) static var captured: [(method: String, path: String, body: [String: Any])] = []
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+            override func startLoading() {
+                let data: Data
+                if let body = request.httpBody {
+                    data = body
+                } else if let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var buf = Data()
+                    let chunk = UnsafeMutablePointer<UInt8>.allocate(capacity: 4096)
+                    defer { chunk.deallocate() }
+                    while stream.hasBytesAvailable {
+                        let n = stream.read(chunk, maxLength: 4096)
+                        if n > 0 { buf.append(chunk, count: n) } else { break }
+                    }
+                    data = buf
+                } else {
+                    data = Data()
+                }
+
+                let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+                let method = request.httpMethod ?? ""
+                let path = request.url?.path ?? ""
+                Self.lock.withLock {
+                    Self.captured.append((method, path, json))
+                }
+
+                let responseBody = path.hasSuffix("/messages") ? #"{"run":"run_1"}"# : "{}"
+                let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(responseBody.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+
+            override func stopLoading() {}
+        }
+
+        CaptureProtocol.lock.withLock { CaptureProtocol.captured.removeAll() }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CaptureProtocol.self]
+        let session = URLSession(configuration: config)
+        let client = AgentClient(address: AgentAddress(url: URL(string: "http://127.0.0.1:9999")!, token: "tok"), session: session)
+
+        try await client.setDefaultModel("agent/claude")
+        try await client.setModel("xai/grok-4", for: "conv_1")
+        _ = try await client.send("Hello", alias: "frontier/my-claude", to: "conv_1")
+
+        let calls = CaptureProtocol.lock.withLock { CaptureProtocol.captured }
+        XCTAssertEqual(calls.count, 3)
+
+        XCTAssertEqual(calls[0].method, "PUT")
+        XCTAssertEqual(calls[0].path, "/v1/models/default")
+        XCTAssertEqual(calls[0].body["alias"] as? String, "agent/claude")
+
+        XCTAssertEqual(calls[1].method, "PUT")
+        XCTAssertEqual(calls[1].path, "/v1/conversations/conv_1/model")
+        XCTAssertEqual(calls[1].body["alias"] as? String, "xai/grok-4")
+
+        XCTAssertEqual(calls[2].method, "POST")
+        XCTAssertEqual(calls[2].path, "/v1/conversations/conv_1/messages")
+        XCTAssertEqual(calls[2].body["alias"] as? String, "frontier/my-claude")
+        XCTAssertEqual(calls[2].body["content"] as? String, "Hello")
+    }
 }
 
 @MainActor
@@ -53,14 +281,17 @@ final class ChatStoreModelTests: XCTestCase {
     func testAConversationKeepsItsModelOrFollowsTheDefault() async {
         let store = await demoStore()
         XCTAssertTrue(store.canChooseModels)
+        XCTAssertEqual(store.modelList.groups.map(\.kind), [.subscription, .api, .local])
         XCTAssertEqual(store.defaultModel?.name, "Claude Haiku 4.5")
         // The demo's "brew" conversation keeps Opus; the weather one follows the default.
         XCTAssertEqual(store.model(for: "conv_demo_brew")?.name, "Claude Opus 4.5")
         XCTAssertNil(store.ownModel(of: "conv_demo_weather"))
         XCTAssertEqual(store.model(for: "conv_demo_weather")?.name, "Claude Haiku 4.5")
 
-        await store.setModel("grok", for: "conv_demo_weather")
+        await store.setModel("xai/grok-4", for: "conv_demo_weather")
         XCTAssertEqual(store.model(for: "conv_demo_weather")?.name, "Grok 4")
+        await store.setModel("agent/claude", for: "conv_demo_weather")
+        XCTAssertEqual(store.model(for: "conv_demo_weather")?.name, "Claude")
         await store.setModel(nil, for: "conv_demo_weather")
         XCTAssertNil(store.ownModel(of: "conv_demo_weather"))
 
@@ -69,13 +300,25 @@ final class ChatStoreModelTests: XCTestCase {
         XCTAssertNil(store.alert)
     }
 
+    func testUnavailableModelsCannotBeSelected() async {
+        let store = await demoStore()
+        await store.setDefaultModel("agent/codex")
+        XCTAssertEqual(store.defaultModel?.alias, "haiku")
+
+        await store.setModel("local", for: "conv_demo_weather")
+        XCTAssertNil(store.ownModel(of: "conv_demo_weather"))
+
+        await store.setModel("agent/codex", for: nil)
+        XCTAssertNil(store.newMessageModel)
+    }
+
     func testAnotherDevicesChangesArrive() async {
         let store = await demoStore()
         store.apply(.conversationModel(conv: "conv_demo_weather", alias: "opus"))
         XCTAssertEqual(store.model(for: "conv_demo_weather")?.alias, "opus")
-        store.apply(.defaultModel("grok"))
-        XCTAssertEqual(store.defaultModel?.alias, "grok")
-        XCTAssertEqual(store.model(for: "conv_demo_dentist")?.alias, "grok")
+        store.apply(.defaultModel("xai/grok-4"))
+        XCTAssertEqual(store.defaultModel?.alias, "xai/grok-4")
+        XCTAssertEqual(store.model(for: "conv_demo_dentist")?.alias, "xai/grok-4")
     }
 
     func testSwitchCardComesOnceAndGoesWhenTapped() async {
@@ -92,7 +335,7 @@ final class ChatStoreModelTests: XCTestCase {
         XCTAssertTrue(store.modelOffers(in: "conv_demo_weather").isEmpty)
         XCTAssertEqual(store.model(for: "conv_demo_weather")?.alias, "opus")
 
-        store.apply(.modelOffer(ModelOffer(conv: "conv_demo_weather", run: "r", id: "tc_3", alias: "grok", name: "Grok 4")))
+        store.apply(.modelOffer(ModelOffer(conv: "conv_demo_weather", run: "r", id: "tc_3", alias: "xai/grok-4", name: "Grok 4")))
         store.dismiss(store.modelOffers(in: "conv_demo_weather")[0])
         XCTAssertTrue(store.modelOffers(in: "conv_demo_weather").isEmpty)
         XCTAssertEqual(store.model(for: "conv_demo_weather")?.alias, "opus", "Not Now changes nothing")
@@ -100,11 +343,11 @@ final class ChatStoreModelTests: XCTestCase {
 
     func testAModelPickedForANewMessageGoesWithIt() async {
         let store = await demoStore()
-        await store.setModel("grok", for: nil)
-        XCTAssertEqual(store.model(for: nil)?.alias, "grok")
+        await store.setModel("xai/grok-4", for: nil)
+        XCTAssertEqual(store.model(for: nil)?.alias, "xai/grok-4")
         let conv = await store.send("Hello", in: nil)
         XCTAssertNotNil(conv)
-        XCTAssertEqual(store.ownModel(of: conv)?.alias, "grok")
+        XCTAssertEqual(store.ownModel(of: conv)?.alias, "xai/grok-4")
         XCTAssertNil(store.newMessageModel)
     }
 }
