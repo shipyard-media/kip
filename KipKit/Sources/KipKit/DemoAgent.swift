@@ -340,6 +340,32 @@ public struct DemoAgent: AgentService {
     public func allowedSites() async throws -> [String] { ["github.com", "wikipedia.org"] }
     public func removeAllowedSite(_ site: String) async throws {}
 
+    /// GitHub in demo mode, for UI tests of the Connect GitHub sheet: starts not connected,
+    /// Connect asks for a code, and it stays waiting until Cancel.
+    private actor GitHubState {
+        var signingIn = false
+        func status() -> GitHubConnection {
+            if signingIn {
+                return GitHubConnection(state: .signingIn, signIn: .init(code: "ABCD-1234", url: URL(string: "https://github.com/login/device")!))
+            }
+            return GitHubConnection(state: .notConnected)
+        }
+        func start() -> GitHubConnection {
+            signingIn = true
+            return status()
+        }
+        func cancel() -> GitHubConnection {
+            signingIn = false
+            return status()
+        }
+    }
+
+    private static let gitHubState = GitHubState()
+
+    public func gitHub() async throws -> GitHubConnection { await Self.gitHubState.status() }
+    public func startGitHubSignIn() async throws -> GitHubConnection { await Self.gitHubState.start() }
+    public func cancelGitHubSignIn() async throws -> GitHubConnection { await Self.gitHubState.cancel() }
+
     #if os(macOS)
     /// On the Mac, the demo is the Mac that runs the agent, so Settings shows its devices.
     public func devices() async throws -> [PairedDevice] {

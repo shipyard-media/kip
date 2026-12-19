@@ -12,7 +12,11 @@ struct ConnectionsSection: View {
 
     /// nil until loaded, and when your Mac can't say. Settings loads it with `load(from:)`.
     @Binding var github: GitHubConnection?
-    @State private var signIn: GitHubConnection.SignIn?
+    /// The code sheet on screen, or nil. The page that holds this section owns it and shows
+    /// the sheet on its Form (gitHubCodeSheet), because a sheet attached to a Section
+    /// inside a Form can be torn down on iPhone as soon as the list redraws, for example
+    /// when Connect… turns into Show Code….
+    @Binding var signIn: GitHubConnection.SignIn?
     @State private var working = false
     @State private var problem: String?
     @State private var confirmingDisconnect = false
@@ -28,14 +32,6 @@ struct ConnectionsSection: View {
                 Text("Connections")
             } footer: {
                 footer(for: github)
-            }
-            .sheet(item: $signIn) { code in
-                GitHubCodeSheet(signIn: code) { result in
-                    signIn = nil
-                    if let result { self.github = result }
-                    Task { self.github = await Self.load(from: store) ?? self.github }
-                }
-                .environment(store)
             }
             .confirmationDialog("Disconnect GitHub?", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
                 Button("Disconnect", role: .destructive, action: disconnect)
@@ -189,7 +185,7 @@ struct ConnectionsSection: View {
 
 /// The code to type on GitHub, with Copy and Open GitHub. Closes by itself once GitHub says
 /// you're signed in.
-private struct GitHubCodeSheet: View {
+struct GitHubCodeSheet: View {
     @Environment(ChatStore.self) private var store
     @Environment(\.openURL) private var openURL
     let signIn: GitHubConnection.SignIn
@@ -278,6 +274,31 @@ private struct GitHubCodeSheet: View {
                 problem = status.problem ?? String(localized: "GitHub didn't finish connecting. Try again.")
                 return
             }
+        }
+    }
+}
+
+extension View {
+    /// Shows the Connect GitHub code sheet over this view while signIn holds a code. Put it
+    /// on the Form that holds ConnectionsSection, never on the section itself.
+    func gitHubCodeSheet(signIn: Binding<GitHubConnection.SignIn?>, github: Binding<GitHubConnection?>) -> some View {
+        modifier(GitHubCodeSheetPresenter(signIn: signIn, github: github))
+    }
+}
+
+private struct GitHubCodeSheetPresenter: ViewModifier {
+    @Environment(ChatStore.self) private var store
+    @Binding var signIn: GitHubConnection.SignIn?
+    @Binding var github: GitHubConnection?
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $signIn) { code in
+            GitHubCodeSheet(signIn: code) { result in
+                signIn = nil
+                if let result { github = result }
+                Task { github = await ConnectionsSection.load(from: store) ?? github }
+            }
+            .environment(store)
         }
     }
 }

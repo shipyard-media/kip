@@ -32,6 +32,8 @@ struct SettingsView: View {
     @State private var software: [AllowedSoftware]?
     /// GitHub and other accounts the agent can use, when your Mac knows about them.
     @State private var github: GitHubConnection?
+    /// The Connect GitHub code sheet, shown over the page that holds Connections.
+    @State private var gitHubSignIn: GitHubConnection.SignIn?
     /// The coding agents your Mac can use. Any device may look and choose the default; only
     /// the Mac adds them and signs in.
     @State private var agents: CodingAgentList?
@@ -57,7 +59,7 @@ struct SettingsView: View {
                 devices = await PairedDevicesSection.load(from: store)
                 sites = await AllowedSitesSection.load(from: store)
                 software = await AllowedSoftwareSection.load(from: store)
-                github = await ConnectionsSection.load(from: store)
+                if let fresh = await ConnectionsSection.load(from: store) { github = fresh }
                 if store.isConnected {
                     agents = try? await store.codingAgents()
                 } else {
@@ -112,11 +114,12 @@ struct SettingsView: View {
                 }
                 Form {
                     DefaultModelSection()
-                    ConnectionsSection(github: $github)
+                    ConnectionsSection(github: $github, signIn: $gitHubSignIn)
                     AllowedSitesSection(sites: $sites)
                     AllowedSoftwareSection(software: $software)
                 }
                 .formStyle(.grouped)
+                .gitHubCodeSheet(signIn: $gitHubSignIn, github: $github)
                 .tabItem { Label("Connections", systemImage: "link") }
                 .tag(SettingsTab.connections)
                 Form { PairedDevicesSection(devices: $devices) }
@@ -184,10 +187,11 @@ struct SettingsView: View {
                     }
                     SettingsLink(title: "Connections", symbol: "link", color: .green) {
                         Form {
-                            ConnectionsSection(github: $github)
+                            ConnectionsSection(github: $github, signIn: $gitHubSignIn)
                             AllowedSitesSection(sites: $sites)
                             AllowedSoftwareSection(software: $software)
                         }
+                        .gitHubCodeSheet(signIn: $gitHubSignIn, github: $github)
                         .navigationTitle("Connections")
                     }
                     SettingsLink(title: "Devices", symbol: "iphone", color: .indigo) {
