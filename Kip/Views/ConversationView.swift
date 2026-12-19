@@ -10,7 +10,15 @@ struct ConversationView: View {
     /// The viewer on iPhone and iPad, and the share link sheet on the Mac.
     @State private var opener = PreviewOpener()
 
-    @State private var draft = ""
+    /// What you're writing, kept per conversation.
+    private var drafts: ComposerDrafts { .shared }
+    /// Unique to this conversation view, so two windows showing the same conversation each find their own field.
+    @State private var composerInstance = UUID().uuidString
+    private var draftKey: String { ComposerDrafts.key(for: conv) }
+    private var draft: String { drafts.text(for: draftKey) }
+    private var draftBinding: Binding<String> {
+        Binding(get: { drafts.text(for: draftKey) }, set: { drafts.setText($0, for: draftKey) })
+    }
     @State private var attachments: [OutgoingAttachment] = []
     @State private var dropping = false
     @FocusState private var composing: Bool
@@ -74,13 +82,13 @@ struct ConversationView: View {
         .overlay {
             if conv == nil, draft.isEmpty, attachments.isEmpty, pending == nil {
                 WelcomeView { suggestion in
-                    draft = suggestion
+                    drafts.setText(suggestion, for: draftKey)
                     composing = true
                 }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Composer(text: $draft, attachments: $attachments, canAttach: store.canAttach,
+            Composer(text: draftBinding, fieldKey: composerInstance, draftKey: draftKey, attachments: $attachments, canAttach: store.canAttach,
                      isWorking: conv.map(store.isWorking(in:)) ?? false, focus: $composing) {
                 send()
             } onStop: {
@@ -151,7 +159,7 @@ struct ConversationView: View {
         .onAppear {
             if conv == nil {
                 if let seed = navigator.seed {
-                    draft = seed
+                    drafts.setText(seed, for: draftKey)
                     navigator.seed = nil
                 }
                 composing = true
@@ -385,27 +393,44 @@ struct ConversationView: View {
     /// Clears the field and shows the message straight away; the agent hears about it after.
     /// Sending always brings you back to the newest messages, as in Messages.
     private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = attachments
         // While a new conversation is being made, a second Send would make a second one.
-        guard !text.isEmpty || !files.isEmpty, pending == nil else { return }
-        draft = ""
+        guard pending == nil else { return }
+        // Settle anything the keyboard is still composing (marked text, autocorrect) first, and
+        // send what's on screen if the draft hasn't caught up with it.
+        if let shown = ComposerField.visibleText(for: composerInstance), shown != draft,
+           !shown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            drafts.setText(shown, for: draftKey)
+        }
+        guard let text = drafts.take(for: draftKey, hasAttachments: !files.isEmpty) else { return }
         attachments = []
+        // Replacing the text view on Send ends editing; keep the keyboard up, as in Messages.
+        let wasComposing = composing
+        if wasComposing {
+            composing = true
+            DispatchQueue.main.async { composing = true }
+        }
         atBottom = true
         let current = conv
+        // A new conversation shows its first message straight away (below); an existing one
+        // gets yours in the chat now, before anything is sent to your Mac.
+        var staged: String?
+        if let current {
+            staged = store.stage(text, attachments: files, in: current)
+        }
         if current == nil {
             pending = text
             pendingFiles = files
         }
         Task {
-            let sentTo = await store.send(text, attachments: files, in: current)
+            let sentTo = await store.send(text, attachments: files, in: current, staged: staged)
             guard current == nil else { return }
             pending = nil
             pendingFiles = []
             if let sentTo {
                 navigator.selection = .conversation(sentTo)
             } else if draft.isEmpty {
-                draft = text
+                drafts.restore(text, for: draftKey)
                 attachments = files
             }
         }

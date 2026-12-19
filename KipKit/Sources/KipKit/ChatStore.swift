@@ -750,12 +750,43 @@ public final class ChatStore {
         }
     }
 
-    /// Sends a message, with any photos and files, starting a conversation first when `conv`
-    /// is nil. Returns the conversation it went to.
-    @discardableResult
-    public func send(_ text: String, attachments: [OutgoingAttachment] = [], in conv: String?) async -> String? {
+    /// Puts your message in the chat straight away, before anything is sent to your Mac, and
+    /// returns its local id to pass to send(_:attachments:in:staged:). Returns nil when there's
+    /// nothing to send or no Mac is paired.
+    public func stage(_ text: String, attachments: [OutgoingAttachment] = [], in conv: String) -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !attachments.isEmpty, let service else { return conv }
+        guard !text.isEmpty || !attachments.isEmpty, service != nil else { return nil }
+        let title = text.isEmpty ? attachments.first?.name ?? "" : text
+        for a in attachments {
+            outgoing[a.id] = a
+            if let thumbnail = a.thumbnail { thumbnails[a.id] = thumbnail }
+        }
+        var local = ChatMessage(id: "local-\(UUID().uuidString)", role: .user, text: text, date: Date(),
+                                status: .sending, attachments: attachments.map(\.attachment))
+        // Sent while Kip was still working: it waits behind the active run until your Mac says otherwise.
+        local.sentWhileBusy = activeRuns[conv] != nil || (messages[conv] ?? []).contains { $0.status == .queued }
+        messages[conv, default: []].append(local)
+        runErrors[conv] = nil
+        limitHits[conv] = nil
+        timedOut.removeAll { $0.conv == conv }
+        bump(conv, title: title)
+        return local.id
+    }
+
+    /// Sends a message, with any photos and files, starting a conversation first when conv
+    /// is nil. Returns the conversation it went to. Pass staged from stage when the message
+    /// is already in the chat, so it isn't added twice.
+    @discardableResult
+    public func send(_ text: String, attachments: [OutgoingAttachment] = [], in conv: String?, staged: String? = nil) async -> String? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !attachments.isEmpty, let service else {
+            if let staged, let conv { messages[conv]?.removeAll { $0.id == staged } }
+            return conv
+        }
+        if let staged, let conv, messages[conv]?.contains(where: { $0.id == staged }) == true {
+            await deliver(staged, in: conv)
+            return conv
+        }
         let title = text.isEmpty ? attachments.first?.name ?? "" : text
         var target = conv
         if target == nil {
@@ -777,20 +808,8 @@ public final class ChatStore {
             }
         }
         guard let target else { return nil }
-        for a in attachments {
-            outgoing[a.id] = a
-            if let thumbnail = a.thumbnail { thumbnails[a.id] = thumbnail }
-        }
-        var local = ChatMessage(id: "local-\(UUID().uuidString)", role: .user, text: text, date: Date(),
-                                status: .sending, attachments: attachments.map(\.attachment))
-        // Sent while Kip was still working: it waits behind the active run until your Mac says otherwise.
-        local.sentWhileBusy = activeRuns[target] != nil || (messages[target] ?? []).contains { $0.status == .queued }
-        messages[target, default: []].append(local)
-        runErrors[target] = nil
-        limitHits[target] = nil
-        timedOut.removeAll { $0.conv == target }
-        bump(target, title: title)
-        await deliver(local.id, in: target)
+        guard let id = stage(text, attachments: attachments, in: target) else { return target }
+        await deliver(id, in: target)
         return target
     }
 
