@@ -26,6 +26,8 @@ struct KipApp: App {
                 .environment(dictation)
                 .environment(notifications)
                 .task {
+                    // Before any clip plays, so Kip never pauses music playing in other apps.
+                    AudioSessionSetup.mixWithOthers()
                     #if os(macOS)
                     WindowSnapshot.runIfAsked()
                     #endif

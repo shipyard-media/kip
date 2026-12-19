@@ -97,7 +97,10 @@ final class Microphone: @unchecked Sendable {
         #endif
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw DictationProblem.noMicrophone }
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            AudioSessionSetup.restoreAfterDictation()
+            throw DictationProblem.noMicrophone
+        }
         converter = AVAudioConverter(from: format, to: target)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             self?.take(buffer)
@@ -107,6 +110,7 @@ final class Microphone: @unchecked Sendable {
             try engine.start()
         } catch {
             input.removeTap(onBus: 0)
+            AudioSessionSetup.restoreAfterDictation()
             throw DictationProblem.noMicrophone
         }
     }
@@ -114,9 +118,9 @@ final class Microphone: @unchecked Sendable {
     func stop() {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        #endif
+        // Lets other apps' audio resume, and leaves the session mixing with it, so the boat
+        // playing afterwards doesn't pause it again.
+        AudioSessionSetup.restoreAfterDictation()
     }
 
     private func take(_ buffer: AVAudioPCMBuffer) {
