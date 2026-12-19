@@ -213,4 +213,87 @@ final class AgentEventTests: XCTestCase {
         let rows = try JSONDecoder().decode(List.self, from: Data(json.utf8)).conversations
         XCTAssertEqual(rows.map(\.renamed), [true, false])
     }
+
+    func testQueuedRunAndUserMessageEvents() {
+        let queuedJSON = #"{"type":"run","run":{"id":"run_2","conv":"conv_1","state":"queued","alias":"fast"}}"#
+        guard case .run(let queuedRun)? = AgentEvent.decode(queuedJSON) else {
+            return XCTFail("expected queued run event")
+        }
+        XCTAssertTrue(queuedRun.isQueued)
+        XCTAssertFalse(queuedRun.isRunning)
+
+        let runningJSON = #"{"type":"run","run":{"id":"run_2","conv":"conv_1","state":"running","alias":"fast"}}"#
+        guard case .run(let runningRun)? = AgentEvent.decode(runningJSON) else {
+            return XCTFail("expected running run event")
+        }
+        XCTAssertFalse(runningRun.isQueued)
+        XCTAssertTrue(runningRun.isRunning)
+
+        let userJSON = #"{"type":"message","conv":"conv_1","run":"run_2","role":"user","content":"Follow up","scheduled":"sch_1"}"#
+        XCTAssertEqual(
+            AgentEvent.decode(userJSON),
+            .userMessage(conv: "conv_1", run: "run_2", content: "Follow up", attachments: [], scheduled: "sch_1")
+        )
+    }
+
+    func testSendReceiptDecoding() throws {
+        let queued = try JSONDecoder().decode(
+            SendReceipt.self,
+            from: Data(#"{"run":"run_2","conv":"conv_1","alias":"fast","trace":"t","queued":true,"position":1}"#.utf8)
+        )
+        XCTAssertEqual(queued, SendReceipt(run: "run_2", queued: true, position: 1))
+
+        let immediate = try JSONDecoder().decode(
+            SendReceipt.self,
+            from: Data(#"{"run":"run_1","conv":"conv_1","queued":false}"#.utf8)
+        )
+        XCTAssertEqual(immediate, SendReceipt(run: "run_1", queued: false, position: nil))
+
+        let legacy = try JSONDecoder().decode(
+            SendReceipt.self,
+            from: Data(#"{"run":"run_0"}"#.utf8)
+        )
+        XCTAssertEqual(legacy, SendReceipt(run: "run_0", queued: false, position: nil))
+    }
+
+    func testHistoryDecodesQueuedMessagesAndConversationQueuedCount() throws {
+        let json = #"""
+        {
+          "id": "conv_1",
+          "active_run": "run_1",
+          "messages": [
+            {"seq": 1, "ts": "2026-12-18T10:00:00Z", "run": "run_1", "role": "user", "content": "First"}
+          ],
+          "queued": [
+            {
+              "run": "run_2",
+              "role": "user",
+              "content": "Second",
+              "ts": "2026-12-18T10:00:05Z",
+              "attachments": [{"id": "att_1", "name": "Notes.txt", "type": "text/plain", "size": 42, "kind": "file"}],
+              "scheduled": "sch_9"
+            }
+          ]
+        }
+        """#
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        XCTAssertEqual(history.activeRun, "run_1")
+        XCTAssertEqual(history.messages.map(\.text), ["First"])
+        XCTAssertEqual(history.queued.count, 1)
+        let q = try XCTUnwrap(history.queued.first)
+        XCTAssertEqual(q.run, "run_2")
+        XCTAssertEqual(q.role, .user)
+        XCTAssertEqual(q.text, "Second")
+        XCTAssertEqual(q.status, .queued)
+        XCTAssertNotNil(q.date)
+        XCTAssertEqual(q.attachments.map(\.name), ["Notes.txt"])
+        XCTAssertEqual(q.scheduled, "sch_9")
+
+        struct List: Decodable { var conversations: [ConversationSummary] }
+        let list = try JSONDecoder().decode(
+            List.self,
+            from: Data(#"{"conversations":[{"id":"conv_1","active_run":"run_1","queued_count":2},{"id":"conv_2"}]}"#.utf8)
+        )
+        XCTAssertEqual(list.conversations.map(\.queuedCount), [2, 0])
+    }
 }

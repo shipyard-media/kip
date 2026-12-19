@@ -14,6 +14,7 @@ struct MessageBubble: View {
     /// The conversation it's in, for fetching its photos and files.
     var conv: String?
     var onRetry: () -> Void = {}
+    var onCancelQueued: (() -> Void)? = nil
 
     private var isMine: Bool { message.role == .user }
 
@@ -48,6 +49,11 @@ struct MessageBubble: View {
                         reply
                     }
                 }
+                if message.status == .queued {
+                    Label("Queued", systemImage: "clock")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
                 if case .failed(let why) = message.status {
                     Text("Not Delivered")
                         .font(.caption2.weight(.medium))
@@ -75,6 +81,9 @@ struct MessageBubble: View {
                 Button("Copy", systemImage: "doc.on.doc") {
                     Clipboard.copy(message.text)
                 }
+                if message.status == .queued, let onCancelQueued {
+                    Button("Cancel", systemImage: "xmark.circle", role: .destructive, action: onCancelQueued)
+                }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Text("Kip"))
@@ -96,6 +105,9 @@ struct MessageBubble: View {
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") {
                     Clipboard.copy(message.text)
+                }
+                if message.status == .queued, let onCancelQueued {
+                    Button("Cancel", systemImage: "xmark.circle", role: .destructive, action: onCancelQueued)
                 }
             }
             .accessibilityElement(children: .ignore)

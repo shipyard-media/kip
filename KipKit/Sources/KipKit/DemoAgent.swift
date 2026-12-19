@@ -19,6 +19,14 @@ public struct DemoAgent: AgentService {
     }
 
     private let profileState = ProfileState()
+
+    /// `KIP_DEMO_SCREEN=queued`: the weather conversation while Kip is still working, with a
+    /// follow-up you sent meanwhile waiting as Queued.
+    static var showsQueuedFollowUp: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return DemoScreen(environment: environment) == .queued
+    }
+
     public init() {}
 
     public func profile() async throws -> UserProfile? { await profileState.value }
@@ -241,6 +249,22 @@ public struct DemoAgent: AgentService {
             ]
         }
         var history = ConversationHistory(id: conv, messages: messages)
+        if conv == Self.weather, Self.showsQueuedFollowUp {
+            messages.append(ChatMessage(id: "\(conv)#surf", role: .user, text: "Is it warm enough to surf Saturday morning?",
+                                        run: "run_demo_surf", date: Self.ago(0.3)))
+            history = ConversationHistory(
+                id: conv,
+                messages: messages,
+                queued: [ChatMessage(id: "\(conv)#queued", role: .user, text: "Also check Sunday, in case Saturday is windy.",
+                                     run: "run_demo_queued", date: Self.ago(0.1), status: .queued)],
+                activeRun: "run_demo_surf"
+            )
+            history.work = [
+                WorkStep(id: "tc_demo_s1", run: "run_demo_surf", tool: "web.get", target: "forecast.weather.gov", ok: true, finished: true),
+                WorkStep(id: "tc_demo_s2", run: "run_demo_surf", tool: "web.get", target: "ndbc.noaa.gov", ok: nil, finished: false),
+            ]
+            return history
+        }
         if conv == Self.weather {
             // What Kip did for the first answer, for the line above it.
             history.work = [
@@ -373,9 +397,10 @@ extension DemoAgent {
 
 extension ConversationHistory {
     /// For the demo agent and tests.
-    public init(id: String, messages: [ChatMessage], activeRun: String? = nil, previews: [AgentPreview] = []) {
+    public init(id: String, messages: [ChatMessage], queued: [ChatMessage] = [], activeRun: String? = nil, previews: [AgentPreview] = []) {
         self.id = id
         self.messages = messages
+        self.queued = queued
         self.activeRun = activeRun
         self.previews = previews
     }
