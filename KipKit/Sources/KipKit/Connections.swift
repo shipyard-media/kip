@@ -163,22 +163,25 @@ public struct PullRequestStatus: Decodable, Hashable, Sendable {
     public var draft: Bool
     /// nil while GitHub is still working it out.
     public var mergeable: Bool?
+    /// The commit checked by GitHub. Older agents return only the branch name in `head`.
+    public private(set) var headSHA: String?
     public var head: String
     public var base: String
     public var checks: Checks
 
-    public init(title: String, state: String = "open", merged: Bool = false, draft: Bool = false, mergeable: Bool? = true, head: String = "", base: String = "", checks: Checks = Checks()) {
+    public init(title: String, state: String = "open", merged: Bool = false, draft: Bool = false, mergeable: Bool? = true, head: String = "", headSHA: String? = nil, base: String = "", checks: Checks = Checks()) {
         self.title = title
         self.state = state
         self.merged = merged
         self.draft = draft
         self.mergeable = mergeable
+        self.headSHA = headSHA.flatMap { Self.isCommitSHA($0) ? $0 : nil }
         self.head = head
         self.base = base
         self.checks = checks
     }
 
-    enum CodingKeys: String, CodingKey { case title, state, merged, draft, mergeable, head, base, checks }
+    enum CodingKeys: String, CodingKey { case title, state, merged, draft, mergeable, head, base, checks, headSHA = "head_sha" }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -187,14 +190,20 @@ public struct PullRequestStatus: Decodable, Hashable, Sendable {
         merged = try c.decodeIfPresent(Bool.self, forKey: .merged) ?? false
         draft = try c.decodeIfPresent(Bool.self, forKey: .draft) ?? false
         mergeable = try c.decodeIfPresent(Bool.self, forKey: .mergeable)
+        let sha = try c.decodeIfPresent(String.self, forKey: .headSHA)
+        headSHA = sha.flatMap { Self.isCommitSHA($0) ? $0 : nil }
         head = try c.decodeIfPresent(String.self, forKey: .head) ?? ""
         base = try c.decodeIfPresent(String.self, forKey: .base) ?? ""
         checks = try c.decodeIfPresent(Checks.self, forKey: .checks) ?? Checks()
     }
 
+    static func isCommitSHA(_ value: String) -> Bool {
+        value.utf8.count == 40 && value.allSatisfy { $0.isASCII && $0.isHexDigit }
+    }
+
     public var isOpen: Bool { state == "open" && !merged }
     /// Whether Merge is worth offering. GitHub still has the last word.
-    public var canMerge: Bool { isOpen && !draft && mergeable != false && checks.running == 0 && checks.failed == 0 }
+    public var canMerge: Bool { headSHA != nil && isOpen && !draft && mergeable != false && checks.running == 0 && checks.failed == 0 }
 }
 
 /// A pull request the agent wants to open, shown on its approval card.

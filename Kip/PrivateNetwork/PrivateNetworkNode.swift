@@ -172,7 +172,8 @@ final class PrivateNetworkNode: PrivateNetwork, @unchecked Sendable {
         var proxyCred = [CChar](repeating: 0, count: 33)
         var apiCred = [CChar](repeating: 0, count: 33)
         guard tailscale_loopback(h, &addr, addr.count, &proxyCred, &apiCred) == 0 else {
-            throw AgentError.unreachable(Self.message(h))
+            Self.log.error("tailscale_loopback failed: \(Self.message(h), privacy: .public)")
+            throw AgentError.unreachable("Kip's private network on this device isn't ready. Quit Kip and open it again.")
         }
         let address = String(cString: addr)
         guard let colon = address.lastIndex(of: ":"),

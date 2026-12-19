@@ -93,16 +93,16 @@ final class PrivateNetworkController {
     }
 
     private func start() {
+        phase = .starting
+        updateDoor()
         do {
             try node.start(hostName: hostName)
-            phase = .starting
             watch()
         } catch {
             // Starting again right after stopping can fail while the old node winds down:
             // try again shortly rather than look signed out.
             let why = Self.describe(error)
             PrivateNetworkNode.log.error("Start failed, trying again: \(why, privacy: .public)")
-            phase = .starting
             watcher?.cancel()
             watcher = nil
             restartTask?.cancel()
@@ -194,6 +194,7 @@ final class PrivateNetworkController {
     private func refresh() -> Bool {
         let before = phase
         defer {
+            updateDoor()
             if phase != before {
                 let now = Self.label(phase)
                 PrivateNetworkNode.log.notice("Now \(now, privacy: .public)")
@@ -222,21 +223,19 @@ final class PrivateNetworkController {
         case .starting, .stopped, nil:
             phase = .starting
         }
-        updateDoor()
         return phase == .connected
     }
 
     /// On the Mac: lets other devices on the network reach the agent's port on this Mac, but
     /// only when the agent is on this Mac (a loopback address). An agent somewhere else is
     /// reached at its own address.
-    private func updateDoor() {
+    func updateDoor() {
         #if os(macOS)
-        guard phase == .connected,
-              let url = store?.address?.url,
-              PrivateNetworkAddress.isLoopback(url),
-              let port = url.port.flatMap(UInt16.init(exactly:))
-        else {
+        let doors = PrivateNetworkDoors(connected: phase == .connected, address: store?.address?.url, dictation: dictationTarget)
+        guard let port = doors.agent else {
             isLettingDevicesIn = false
+            doorProblem = nil
+            node.closeDoor(networkPort: PrivateNetworkNode.port)
             node.closeDoor(networkPort: DictationWire.networkPort)
             return
         }
@@ -246,11 +245,12 @@ final class PrivateNetworkController {
             doorProblem = nil
         } catch {
             isLettingDevicesIn = false
+            node.closeDoor(networkPort: PrivateNetworkNode.port)
             doorProblem = Self.describe(error)
         }
         // Dictation's door opens only beside the agent's: the Mac checks each phone's token
         // with the agent before it listens.
-        if isLettingDevicesIn, let dictationTarget {
+        if isLettingDevicesIn, let dictationTarget = doors.dictation {
             try? node.forward(networkPort: DictationWire.networkPort, to: dictationTarget)
         } else {
             node.closeDoor(networkPort: DictationWire.networkPort)

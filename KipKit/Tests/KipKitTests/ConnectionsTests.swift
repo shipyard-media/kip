@@ -54,7 +54,7 @@ final class ConnectionsTests: XCTestCase {
     }
 
     func testPullRequestStatusAndMerge() throws {
-        let json = #"{"repo":"shipyard-media/kip","number":20,"title":"Connections","state":"open","merged":false,"draft":false,"mergeable":true,"mergeable_state":"clean","url":"https://github.com/shipyard-media/kip/pull/20","head":"claude/x","base":"main","checks":{"total":3,"passed":3,"failed":0,"running":0}}"#
+        let json = #"{"repo":"shipyard-media/kip","number":20,"title":"Connections","state":"open","merged":false,"draft":false,"mergeable":true,"mergeable_state":"clean","url":"https://github.com/shipyard-media/kip/pull/20","head":"claude/x","head_sha":"0123456789abcdef0123456789abcdef01234567","base":"main","checks":{"total":3,"passed":3,"failed":0,"running":0}}"#
         let status = try JSONDecoder().decode(PullRequestStatus.self, from: Data(json.utf8))
         XCTAssertTrue(status.isOpen)
         XCTAssertTrue(status.canMerge)
@@ -72,6 +72,46 @@ final class ConnectionsTests: XCTestCase {
         var merged = status
         merged.merged = true
         XCTAssertFalse(merged.isOpen)
+    }
+
+    func testMergePinsTheReviewedCommitAndRequiresConfirmation() async throws {
+        let sha = "0123456789abcdef0123456789abcdef01234567"
+        let ref = try XCTUnwrap(PullRequestRef(owner: "owner", repo: "repo", number: 1))
+        for reply in [#"{"merged":true}"#, #"{"merged":false}"#, "{}"] {
+            StubProtocol.reset(reply: reply)
+            do {
+                try await StubProtocol.agent().merge(ref, sha: sha)
+                XCTAssertEqual(reply, #"{"merged":true}"#)
+            } catch {
+                XCTAssertNotEqual(reply, #"{"merged":true}"#)
+                XCTAssertEqual(error as? AgentError, .mergeNotConfirmed)
+            }
+            let seen = StubProtocol.seen()
+            XCTAssertEqual(seen.count, 1)
+            let request = try XCTUnwrap(seen.first)
+            XCTAssertEqual(request.method, "POST")
+            XCTAssertTrue(request.url.hasSuffix("/v1/connections/github/pulls/owner/repo/1/merge"))
+            XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: Data(request.body.utf8)),
+                           ["method": "merge", "sha": sha])
+        }
+    }
+
+    func testMergeRefusesMissingOrInvalidCommits() async throws {
+        let ref = try XCTUnwrap(PullRequestRef(owner: "owner", repo: "repo", number: 1))
+        let old = try JSONDecoder().decode(PullRequestStatus.self, from: Data(#"{"state":"open","head":"claude/x"}"#.utf8))
+        XCTAssertNil(old.headSHA)
+        XCTAssertFalse(old.canMerge)
+        for value in ["", "claude/x", "abc123", String(repeating: "x", count: 40)] {
+            StubProtocol.reset()
+            XCTAssertFalse(PullRequestStatus(title: "PR", headSHA: value).canMerge)
+            do {
+                try await StubProtocol.agent().merge(ref, sha: value)
+                XCTFail("sent an unpinned merge")
+            } catch {
+                XCTAssertEqual(error as? AgentError, .missingHeadCommit)
+            }
+            XCTAssertTrue(StubProtocol.seen().isEmpty)
+        }
     }
 
     func testPullRequestApprovalShowsWhatItWouldOpen() {

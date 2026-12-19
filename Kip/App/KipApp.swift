@@ -38,6 +38,9 @@ struct KipApp: App {
                     pageChecker.start(with: store)
                     #endif
                 }
+                #if os(macOS)
+                .onChange(of: store.address?.url) { network.updateDoor() }
+                #endif
                 // Each upcoming reminder on this device's own clock, kept in step with your Mac.
                 .onChange(of: store.scheduled) { _, items in
                     notifications.sync(items)

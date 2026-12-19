@@ -33,10 +33,37 @@ public enum PrivateNetworkAddress {
 
     /// `localhost`, `127.x.x.x` and `::1`: this device itself, which no other device can reach.
     public static func isLoopback(_ url: URL) -> Bool {
-        guard let raw = url.host()?.lowercased() else { return false }
-        let host = raw.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        return host == "localhost" || host.hasSuffix(".localhost") || host == "::1"
-            || host.hasPrefix("127.") || host == "0.0.0.0"
+        guard let host = url.host()?.lowercased() else { return false }
+        return isLocalAgent(url) || host.hasSuffix(".localhost") || host == "0.0.0.0"
+    }
+
+    /// Only forward ports or discover a sign-in door for an agent on this device.
+    public static func isLocalAgent(_ url: URL) -> Bool {
+        guard ["http", "https"].contains(url.scheme?.lowercased()), let host = url.host()?.lowercased() else { return false }
+        if host == "localhost" || host == "[::1]" || host == "::1" { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.first == "127" && parts.allSatisfy { part in
+            guard let octet = UInt8(part) else { return false }
+            return String(octet) == part
+        }
+    }
+}
+
+/// The local ports to expose while this Mac is connected. Dictation needs the agent to
+/// check the phone's token, so its door can open only beside the agent's.
+public struct PrivateNetworkDoors {
+    public let agent: UInt16?
+    public let dictation: UInt16?
+
+    public init(connected: Bool, address: URL?, dictation: UInt16?) {
+        if connected, let address, PrivateNetworkAddress.isLocalAgent(address),
+           let port = address.port.flatMap(UInt16.init(exactly:)), port > 0 {
+            self.agent = port
+            self.dictation = dictation
+        } else {
+            self.agent = nil
+            self.dictation = nil
+        }
     }
 }
 
