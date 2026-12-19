@@ -1209,7 +1209,7 @@ public final class ChatStore {
         case .notify(let conv, let run, let text):
             guard let conv else { return }
             messages[conv, default: []].append(
-                ChatMessage(id: "note-\(UUID().uuidString)", role: .assistant, text: text, run: run, date: Date())
+                ChatMessage(id: "note-\(UUID().uuidString)", role: .assistant, text: text, run: run, date: Date(), kind: .note)
             )
         case .preview(let conv, let preview):
             var list = previews[conv] ?? []
@@ -1269,24 +1269,33 @@ public final class ChatStore {
         }
     }
 
+    private func messageID(run: String, segment: Int?, in list: [ChatMessage]) -> String {
+        if let segment {
+            let candidate = "\(run)-s\(segment)"
+            if !list.contains(where: { $0.id == candidate }) { return candidate }
+        }
+        return "\(run)-\(UUID().uuidString)"
+    }
+
     private func receive(conv: String, run: String, delta: String?, content: String?, segment: Int?) {
         var list = messages[conv] ?? []
         var streaming = list.lastIndex { $0.run == run && $0.role == .assistant && $0.status == .streaming }
 
-        // If segment changed, close the current streaming message and start fresh.
-        if let streamingIndex = streaming,
+        // If a delta arrives for a different segment, close the current streaming message first.
+        // Scoped to delta events so a late content for an earlier segment can't split a newer one.
+        if content == nil,
+           let streamingIndex = streaming,
            let existingSegment = list[streamingIndex].segment,
            let newSegment = segment,
            existingSegment != newSegment {
-            closeSegment(run: run, in: conv)
-            // Re-fetch list and streaming index after closeSegment may have changed the list.
-            list = messages[conv] ?? []
+            closeSegment(run: run, in: &list)
             streaming = list.lastIndex { $0.run == run && $0.role == .assistant && $0.status == .streaming }
         }
 
         if let content {
-            // Content event closes exactly one segment.
-            if let i = streaming {
+            // Content event closes one segment.
+            if let i = streaming,
+               segment == nil || list[i].segment == nil || list[i].segment == segment {
                 list[i].text = content
                 list[i].status = .sent
                 list[i].segment = segment ?? list[i].segment
@@ -1299,15 +1308,15 @@ public final class ChatStore {
                     list[existingIdx].text = content
                     list[existingIdx].status = .sent
                 } else if !list.contains(where: {
-                    $0.run == run && $0.role == .assistant && $0.text == content && $0.segment == nil
+                    $0.run == run && $0.role == .assistant && $0.kind == .message && $0.text == content && $0.segment == nil
                 }) {
-                    // Only append if no matching message exists without segment.
-                    list.append(ChatMessage(id: "\(run)-\(list.count)", role: .assistant, text: content, run: run, date: Date(), segment: segment))
+                    // Only append if no matching history/unsegmented row already holds this text.
+                    list.append(ChatMessage(id: messageID(run: run, segment: segment, in: list), role: .assistant, text: content, run: run, date: Date(), segment: segment))
                 }
             } else {
                 // No segment: dedupe by text, like before.
-                if !list.contains(where: { $0.run == run && $0.role == .assistant && $0.text == content }) {
-                    list.append(ChatMessage(id: "\(run)-\(list.count)", role: .assistant, text: content, run: run, date: Date()))
+                if !list.contains(where: { $0.run == run && $0.role == .assistant && $0.kind == .message && $0.text == content }) {
+                    list.append(ChatMessage(id: messageID(run: run, segment: nil, in: list), role: .assistant, text: content, run: run, date: Date()))
                 }
             }
         } else if let delta {
@@ -1315,7 +1324,7 @@ public final class ChatStore {
                 list[i].text += delta
                 list[i].segment = segment ?? list[i].segment
             } else {
-                list.append(ChatMessage(id: "\(run)-\(list.count)", role: .assistant, text: delta, run: run, date: Date(), status: .streaming, segment: segment))
+                list.append(ChatMessage(id: messageID(run: run, segment: segment, in: list), role: .assistant, text: delta, run: run, date: Date(), status: .streaming, segment: segment))
             }
         }
         messages[conv] = list
@@ -1336,23 +1345,34 @@ public final class ChatStore {
         messages[conv] = list
     }
 
-    /// Closes the current streaming message for a run: marks it sent if non-empty, removes if empty.
-    private func closeSegment(run: String, in conv: String) {
-        guard var list = messages[conv] else { return }
-        guard let i = list.lastIndex(where: { $0.run == run && $0.role == .assistant && $0.status == .streaming }) else { return }
-        // Remove if whitespace-only, otherwise mark as sent.
+    /// Closes the current streaming message for a run in `list`: marks it sent if non-empty,
+    /// removes it if whitespace-only. Returns true when `list` changed.
+    @discardableResult
+    private func closeSegment(run: String, in list: inout [ChatMessage]) -> Bool {
+        guard let i = list.lastIndex(where: { $0.run == run && $0.role == .assistant && $0.status == .streaming }) else { return false }
         if list[i].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             list.remove(at: i)
         } else {
             list[i].status = .sent
         }
+        return true
+    }
+
+    /// Closes the current streaming message for a run in `conv`.
+    private func closeSegment(run: String, in conv: String) {
+        guard var list = messages[conv] else { return }
+        guard closeSegment(run: run, in: &list) else { return }
         messages[conv] = list
     }
 
     private func finish(run: String, in conv: String) {
         guard var list = messages[conv] else { return }
-        for i in list.indices where list[i].run == run && list[i].status == .streaming {
-            list[i].status = .sent
+        for i in list.indices.reversed() where list[i].run == run && list[i].status == .streaming {
+            if list[i].role == .assistant && list[i].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                list.remove(at: i)
+            } else {
+                list[i].status = .sent
+            }
         }
         messages[conv] = list
     }

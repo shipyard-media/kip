@@ -32,4 +32,40 @@ final class ServerSentEventsTests: XCTestCase {
         let second = parser.feed(bytes[mid...])
         XCTAssertEqual((first + second).map(\.data), ["café ☕️"])
     }
+
+    @MainActor
+    func testMultiSegmentTextToolTextSSEEndToEnd() {
+        let rawSSE = """
+        data: {"type":"run","run":{"id":"run_1","conv":"conv_1","state":"running"}}
+
+        data: {"type":"message","conv":"conv_1","run":"run_1","role":"assistant","delta":"Checking ","segment":1}
+
+        data: {"type":"message","conv":"conv_1","run":"run_1","role":"assistant","delta":"that now.","segment":1}
+
+        data: {"type":"tool","conv":"conv_1","run":"run_1","tc":"tc_1","tool":"shell.exec","state":"started"}
+
+        data: {"type":"message","conv":"conv_1","run":"run_1","role":"assistant","content":"Checking that now.","segment":1}
+
+        data: {"type":"tool","conv":"conv_1","run":"run_1","tc":"tc_1","tool":"shell.exec","state":"finished","ok":true}
+
+        data: {"type":"message","conv":"conv_1","run":"run_1","role":"assistant","delta":"Here's ","segment":2}
+
+        data: {"type":"message","conv":"conv_1","run":"run_1","role":"assistant","delta":"what I found.","segment":2}
+
+        data: {"type":"message","conv":"conv_1","run":"run_1","role":"assistant","content":"Here's what I found.","segment":2}
+
+        data: {"type":"run","run":{"id":"run_1","conv":"conv_1","state":"completed"}}
+
+        """
+        let store = ChatStore()
+        for sse in parse(rawSSE) {
+            if let event = AgentEvent.decode(sse.data) {
+                store.apply(event)
+            }
+        }
+        let msgs = store.messages["conv_1"] ?? []
+        XCTAssertEqual(msgs.map(\.text), ["Checking that now.", "Here's what I found."])
+        XCTAssertEqual(msgs.map(\.status), [.sent, .sent])
+        XCTAssertEqual(msgs.map(\.segment), [1, 2])
+    }
 }

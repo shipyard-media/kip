@@ -166,33 +166,34 @@ public struct DemoAgent: AgentService {
     }
 
     public func history(_ conv: String) async throws -> ConversationHistory {
-        let lines: [(ChatMessage.Role, String, Double)]
+        let lines: [(ChatMessage.Role, String, String, Double)]
         switch conv {
         case Self.weather:
             lines = [
-                (.user, "Will it rain on Saturday?", 9),
-                (.assistant, "Saturday looks dry: **64° and sunny**, with a breeze picking up after 2 PM. Sunday has a 40% chance of showers in the afternoon.", 8.5),
-                (.user, "Great. Remind me Friday to book the tennis court?", 5),
-                (.assistant, "Done. I'll remind you Friday at 9 AM, with the club's booking page.", 4),
+                (.user, "run_demo_0", "Will it rain on Saturday?", 9),
+                (.assistant, "run_demo_0", "Let me check Saturday's forecast for you.", 8.7),
+                (.assistant, "run_demo_0", "Saturday looks dry: **64° and sunny**, with a breeze picking up after 2 PM. Sunday has a 40% chance of showers in the afternoon.", 8.5),
+                (.user, "run_demo_1", "Great. Remind me Friday to book the tennis court?", 5),
+                (.assistant, "run_demo_1", "Done. I'll remind you Friday at 9 AM, with the club's booking page.", 4),
             ]
         case Self.brew:
             lines = [
-                (.user, "Update everything on the Studio", 40),
-                (.assistant, "I can run `brew upgrade` for you. It touches 14 packages, so I've asked before running it.", 38),
+                (.user, "run_demo_0", "Update everything on the Studio", 40),
+                (.assistant, "run_demo_0", "I can run `brew upgrade` for you. It touches 14 packages, so I've asked before running it.", 38),
             ]
         case Self.dentist:
             lines = [
-                (.user, "Find a time for the dentist next week", 60 * 5 + 2),
-                (.assistant, "You're free Tuesday after 2 and Thursday morning. Which calendar should the appointment go on?", 60 * 5),
+                (.user, "run_demo_0", "Find a time for the dentist next week", 60 * 5 + 2),
+                (.assistant, "run_demo_0", "You're free Tuesday after 2 and Thursday morning. Which calendar should the appointment go on?", 60 * 5),
             ]
         default:
             lines = [
-                (.user, "Pack list for the camping trip", 60 * 26 + 10),
-                (.assistant, "Here's a start: tent, sleeping bags, headlamps, a water filter, the camp stove, and layers for the cold nights.", 60 * 26),
+                (.user, "run_demo_0", "Pack list for the camping trip", 60 * 26 + 10),
+                (.assistant, "run_demo_0", "Here's a start: tent, sleeping bags, headlamps, a water filter, the camp stove, and layers for the cold nights.", 60 * 26),
             ]
         }
         var messages = lines.enumerated().map { i, line in
-            ChatMessage(id: "\(conv)#\(i)", role: line.0, text: line.1, run: "run_demo_\(i / 2)", date: Self.ago(line.2))
+            ChatMessage(id: "\(conv)#\(i)", role: line.0, text: line.2, run: line.1, date: Self.ago(line.3))
         }
         if conv == Self.weather {
             // Reminders and scheduled tasks, as planloop keeps them in a conversation: the card

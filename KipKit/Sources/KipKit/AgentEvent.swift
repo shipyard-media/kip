@@ -4,7 +4,7 @@ import Foundation
 public enum AgentEvent: Sendable, Equatable {
     /// A run started, changed state or ended.
     case run(RunInfo)
-    /// Part of the agent's reply (`delta`), or the whole of it once the turn ends (`content`).
+    /// Part of an assistant reply segment (`delta`), or the finished text that closes one segment (`content`).
     case message(conv: String, run: String, delta: String?, content: String?, segment: Int? = nil)
     /// A tool started or finished. `tc` is the call's id, and `target` what it's about in a
     /// few words ("README.md"), from an agent that sends them. `agent` names the coding agent

@@ -35,6 +35,10 @@ final class AgentEventTests: XCTestCase {
             AgentEvent.decode(#"{"type":"message","conv":"c","run":"r","role":"assistant","content":"Hi there","segment":"bad"}"#),
             .message(conv: "c", run: "r", delta: nil, content: "Hi there", segment: nil)
         )
+        XCTAssertEqual(
+            AgentEvent.decode(#"{"type":"message","conv":"c","run":"r","role":"assistant","delta":"Hello","segment":2}"#),
+            .message(conv: "c", run: "r", delta: "Hello", content: nil, segment: 2)
+        )
     }
 
     func testToolApprovalReadsItsArguments() {
@@ -164,7 +168,8 @@ final class AgentEventTests: XCTestCase {
         XCTAssertEqual(m[2].kind, .answer)
         XCTAssertEqual(m[2].text, "Goldenwest")
         XCTAssertEqual(m[2].about, "tc_1")
-        XCTAssertEqual(m[3].kind, .message)
+        XCTAssertEqual(m[3].kind, .note)
+        XCTAssertTrue(m[3].isBubble)
         XCTAssertEqual(m[4].kind, .record(Record(outcome: .allowed, title: "Reading a file", target: "README.md")))
         XCTAssertEqual(m[5].kind, .record(Record(outcome: .denied, title: "Connecting to a website", target: "linkedin.com")),
                        "a sandbox request is named by its own label, not the tool that was running")

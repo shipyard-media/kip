@@ -31,49 +31,71 @@ final class ChatStoreTests: XCTestCase {
     func testMultiSegmentStreamingWithContentEvents() {
         let store = ChatStore()
         store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
-        // First segment deltas
+        // Segment 1 deltas arrive, then tool starts before content arrives (exercising closeSegment).
         store.apply(.message(conv: "c", run: "r", delta: "Checking ", content: nil, segment: 1))
         store.apply(.message(conv: "c", run: "r", delta: "that now.", content: nil, segment: 1))
-        XCTAssertEqual(store.messages["c"]?.last?.text, "Checking that now.")
-        // Content closes segment 1
-        store.apply(.message(conv: "c", run: "r", delta: nil, content: "Checking that now.", segment: 1))
-        XCTAssertEqual(store.messages["c"]?.last?.text, "Checking that now.")
-        XCTAssertEqual(store.messages["c"]?.last?.status, .sent)
-        XCTAssertEqual(store.messages["c"]?.last?.segment, 1)
-        // Tool event should close any streaming, then start next segment
+        XCTAssertEqual(store.messages["c"]?.last?.status, .streaming)
         store.apply(.tool(conv: "c", run: "r", tool: "shell.exec", state: "started", ok: nil, summary: nil))
-        // Second segment starts after tool
+        XCTAssertEqual(store.messages["c"]?.last?.status, .sent)
+        // Intermediate content for segment 1 reconciles idempotently without duplicating.
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "Checking that now.", segment: 1))
+        store.apply(.tool(conv: "c", run: "r", tool: "shell.exec", state: "finished", ok: true, summary: nil))
+        // Segment 2 starts after tool.
         store.apply(.message(conv: "c", run: "r", delta: "Here's ", content: nil, segment: 2))
         store.apply(.message(conv: "c", run: "r", delta: "what I found.", content: nil, segment: 2))
-        XCTAssertEqual(store.messages["c"]?.last?.text, "Here's what I found.")
-        // Final content closes segment 2
         store.apply(.message(conv: "c", run: "r", delta: nil, content: "Here's what I found.", segment: 2))
         let msgs = store.messages["c"] ?? []
         XCTAssertEqual(msgs.count, 2)
         XCTAssertEqual(msgs.map(\.text), ["Checking that now.", "Here's what I found."])
         XCTAssertEqual(msgs.map(\.status), [.sent, .sent])
+        XCTAssertEqual(msgs.map(\.segment), [1, 2])
     }
 
     func testMultiSegmentWithSegmentMismatchSplit() {
         let store = ChatStore()
         store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
         store.apply(.message(conv: "c", run: "r", delta: "First ", content: nil, segment: 1))
-        // Delta with different segment starts new message
+        // Delta with different segment closes segment 1 and starts a new streaming message.
         store.apply(.message(conv: "c", run: "r", delta: "Second ", content: nil, segment: 2))
         let msgs = store.messages["c"] ?? []
         XCTAssertEqual(msgs.count, 2)
         XCTAssertEqual(msgs[0].text, "First ")
         XCTAssertEqual(msgs[1].text, "Second ")
+        XCTAssertEqual(msgs[0].status, .sent)
+        XCTAssertEqual(msgs[1].status, .streaming)
+        XCTAssertEqual(msgs[0].segment, 1)
+        XCTAssertEqual(msgs[1].segment, 2)
     }
 
-    func testWhitespaceOnlyStreamingRemovedOnTool() {
+    func testLateContentForEarlierSegmentDoesNotSplitNewerStreamingSegment() {
+        let store = ChatStore()
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.message(conv: "c", run: "r", delta: "First", content: nil, segment: 1))
+        store.apply(.message(conv: "c", run: "r", delta: "Second ", content: nil, segment: 2))
+        // Late content for segment 1 must update segment 1 without closing streaming segment 2.
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "First final", segment: 1))
+        store.apply(.message(conv: "c", run: "r", delta: "part", content: nil, segment: 2))
+        let msgs = store.messages["c"] ?? []
+        XCTAssertEqual(msgs.count, 2)
+        XCTAssertEqual(msgs.map(\.text), ["First final", "Second part"])
+        XCTAssertEqual(msgs.map(\.status), [.sent, .streaming])
+    }
+
+    func testWhitespaceOnlyStreamingRemovedOnToolAndFinish() {
         let store = ChatStore()
         store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
         store.apply(.message(conv: "c", run: "r", delta: "  ", content: nil, segment: 1))
-        // Tool should remove the whitespace-only streaming message
+        // Tool removes the whitespace-only streaming message.
         store.apply(.tool(conv: "c", run: "r", tool: "shell.exec", state: "started", ok: nil, summary: nil))
+        XCTAssertTrue((store.messages["c"] ?? []).isEmpty, "Whitespace-only segment should be removed on tool")
+        // Whitespace-only trailing streaming message is also removed on run completion.
+        store.apply(.message(conv: "c", run: "r", delta: "Real reply", content: nil, segment: 2))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "Real reply", segment: 2))
+        store.apply(.message(conv: "c", run: "r", delta: "\n  ", content: nil, segment: 3))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "completed")))
         let msgs = store.messages["c"] ?? []
-        XCTAssertTrue(msgs.isEmpty, "Whitespace-only segment should be removed")
+        XCTAssertEqual(msgs.map(\.text), ["Real reply"])
+        XCTAssertEqual(msgs.map(\.status), [.sent])
     }
 
     func testRepeatedTextInDifferentSegmentsKept() {
@@ -86,22 +108,73 @@ final class ChatStoreTests: XCTestCase {
         let msgs = store.messages["c"] ?? []
         XCTAssertEqual(msgs.count, 2)
         XCTAssertEqual(msgs.map(\.text), ["Done", "Done"])
+        XCTAssertNotEqual(msgs[0].id, msgs[1].id)
     }
 
     func testOldPlanloopNoSegmentsWithToolFallback() {
         let store = ChatStore()
         store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
-        // First message streaming (no segment)
-        store.apply(.message(conv: "c", run: "r", delta: "First ", content: nil))
-        store.apply(.message(conv: "c", run: "r", delta: "one", content: nil))
-        store.apply(.message(conv: "c", run: "r", delta: nil, content: "First one"))
-        // Tool closes streaming
+        // Exact old-planloopd sequence: deltas -> tool started/finished -> deltas -> final content,
+        // with NO segment field and NO intermediate content event.
+        store.apply(.message(conv: "c", run: "r", delta: "Checking ", content: nil))
+        store.apply(.message(conv: "c", run: "r", delta: "that now.", content: nil))
+        XCTAssertEqual(store.messages["c"]?.last?.status, .streaming)
         store.apply(.tool(conv: "c", run: "r", tool: "shell.exec", state: "started", ok: nil, summary: nil))
-        // Next message without segment appends
-        store.apply(.message(conv: "c", run: "r", delta: "Second ", content: nil))
+        store.apply(.tool(conv: "c", run: "r", tool: "shell.exec", state: "finished", ok: true, summary: nil))
+        store.apply(.message(conv: "c", run: "r", delta: "Here's ", content: nil))
+        store.apply(.message(conv: "c", run: "r", delta: "what I found.", content: nil))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "Here's what I found."))
         let msgs = store.messages["c"] ?? []
-        XCTAssertEqual(msgs.count, 2)
-        XCTAssertEqual(msgs.map(\.text), ["First one", "Second "])
+        XCTAssertEqual(msgs.map(\.text), ["Checking that now.", "Here's what I found."])
+        XCTAssertEqual(msgs.map(\.status), [.sent, .sent])
+        XCTAssertNotEqual(msgs[0].id, msgs[1].id)
+    }
+
+    func testContentWithSegmentHistoryAndIdempotencyBranches() async {
+        let agent = FakeAgent()
+        agent.stubbedHistory["a"] = ConversationHistory(id: "a", messages: [
+            ChatMessage(id: "a#1", role: .assistant, text: "From history", run: "r", status: .sent, segment: nil),
+        ])
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        // Add an existing segmented row (segment == 2) while nothing is streaming.
+        store.apply(.message(conv: "a", run: "r", delta: nil, content: "Old seg 2", segment: 2))
+        XCTAssertEqual(store.messages["a"]?.count, 2)
+
+        // 1. History row has the same text and segment == nil -> expect no append.
+        store.apply(.message(conv: "a", run: "r", delta: nil, content: "From history", segment: 1))
+        XCTAssertEqual(store.messages["a"]?.count, 2)
+
+        // 2. Existing row with the same segment -> expect idempotent replace.
+        store.apply(.message(conv: "a", run: "r", delta: nil, content: "Updated seg 2", segment: 2))
+        XCTAssertEqual(store.messages["a"]?.count, 2)
+        XCTAssertEqual(store.messages["a"]?[1].text, "Updated seg 2")
+        XCTAssertEqual(store.messages["a"]?[1].status, .sent)
+
+        // 3. Neither exists -> expect append carrying the segment.
+        store.apply(.message(conv: "a", run: "r", delta: nil, content: "Brand new seg 3", segment: 3))
+        let msgs = store.messages["a"] ?? []
+        XCTAssertEqual(msgs.count, 3)
+        XCTAssertEqual(msgs[2].text, "Brand new seg 3")
+        XCTAssertEqual(msgs[2].segment, 3)
+        XCTAssertEqual(msgs[2].status, .sent)
+    }
+
+    func testLoadAfterCompletionDoesNotDuplicateMultiSegmentHistory() async {
+        let agent = FakeAgent()
+        agent.stubbedHistory["a"] = ConversationHistory(id: "a", messages: [
+            ChatMessage(id: "a#1", role: .user, text: "Check it", run: "r1"),
+            ChatMessage(id: "a#2", role: .assistant, text: "Checking that now.", run: "r1"),
+            ChatMessage(id: "a#3", role: .assistant, text: "Here's what I found.", run: "r1"),
+        ])
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        XCTAssertEqual(store.messages["a"]?.filter { $0.role == .assistant }.map(\.text), ["Checking that now.", "Here's what I found."])
+
+        // Late content events (both with and without segment) must not duplicate history rows.
+        store.apply(.message(conv: "a", run: "r1", delta: nil, content: "Here's what I found.", segment: 2))
+        store.apply(.message(conv: "a", run: "r1", delta: nil, content: "Checking that now.", segment: nil))
+        XCTAssertEqual(store.messages["a"]?.filter { $0.role == .assistant }.map(\.text), ["Checking that now.", "Here's what I found."])
     }
 
     func testAFailedRunLeavesItsError() {
@@ -210,7 +283,7 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(store.pendingApprovals.count, 4)
         let first = store.conversations[0].id
         await store.open(first)
-        XCTAssertEqual(store.messages[first]?.count, 7, "four messages, a reminder card, a reminder and a scheduled request")
+        XCTAssertEqual(store.messages[first]?.count, 8, "five messages (including a two-segment reply), a reminder card, a reminder and a scheduled request")
         XCTAssertEqual(store.messages[first]?.filter(\.isScheduleCard).count, 1)
         XCTAssertEqual(store.upcoming.count, 3, "demo mode lists its reminders")
         XCTAssertTrue(store.scheduleLoaded)
@@ -418,7 +491,8 @@ private final class FakeAgent: AgentService, @unchecked Sendable {
     func health() async throws -> AgentHealth { AgentHealth(name: "planloop", version: "0", apiVersion: 1, capabilities: []) }
     func conversations() async throws -> [ConversationSummary] { rows }
     func createConversation() async throws -> String { "new" }
-    func history(_ conv: String) async throws -> ConversationHistory { ConversationHistory(id: conv, messages: []) }
+    var stubbedHistory: [String: ConversationHistory] = [:]
+    func history(_ conv: String) async throws -> ConversationHistory { stubbedHistory[conv] ?? ConversationHistory(id: conv, messages: []) }
     func send(_ text: String, to conv: String) async throws -> String { "r" }
     func cancel(run: String) async throws {}
     func approvals() async throws -> [Approval] { [] }
