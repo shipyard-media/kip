@@ -5,6 +5,18 @@ struct ProfileFooter: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
 
+    /// On iPhone the Search field sits at the bottom of the screen, right under the profile
+    /// bar, so a popover opening downward from the bar lands on it and gets clipped. There the
+    /// menu comes up as a sheet instead. iPad and the Mac keep the popover. This goes by device
+    /// rather than size class, because the iPad sidebar can report a compact width too.
+    private var showsMenuAsSheet: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         @Bindable var navigator = navigator
         #if os(macOS)
@@ -37,20 +49,21 @@ struct ProfileFooter: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        #if os(iOS)
-        .background(.bar)
-        #endif
+        // Its own background on every platform, so nothing behind the bar can show through.
+        // It reaches under the home indicator on iPhone.
+        .background {
+            #if os(macOS)
+            Rectangle().fill(.bar)
+            #else
+            Rectangle().fill(.bar).ignoresSafeArea(edges: .bottom)
+            #endif
+        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(name), \(words)")
         .accessibilityHint("Opens Settings and connection details.")
-        .popover(isPresented: $navigator.showingProfileMenu, arrowEdge: .top) {
-            ProfileMenu(name: name, status: status)
-                #if os(iOS)
-                .presentationCompactAdaptation(.popover)
-                // Runs once the popover's content has left the screen, after it closes.
-                .onDisappear(perform: openSettingsAfterMenu)
-                #endif
-        }
+        .modifier(ProfileMenuPresentation(name: name, status: status, asSheet: showsMenuAsSheet,
+                                          isPresented: $navigator.showingProfileMenu,
+                                          onDismiss: openSettingsAfterMenu))
         .task {
             // AppKit and iPadOS split-view skip presenting a popover whose binding starts true
             // before the sidebar is mounted. Re-triggering once it appears makes demo mode show it.
@@ -85,6 +98,43 @@ struct ProfileFooter: View {
     }
 }
 
+/// Shows the profile menu: a sheet on iPhone, a popover on iPad and the Mac. Only one of the
+/// two is attached, so they can't interfere with each other.
+private struct ProfileMenuPresentation: ViewModifier {
+    let name: String
+    let status: ProfileStatus
+    let asSheet: Bool
+    @Binding var isPresented: Bool
+    let onDismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if asSheet {
+            content.sheet(isPresented: $isPresented) {
+                ProfileMenu(name: name, status: status, fillsWidth: true)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    // Runs once the sheet has left the screen, after it closes.
+                    .onDisappear(perform: onDismiss)
+            }
+        } else {
+            content.popover(isPresented: $isPresented, arrowEdge: .top) {
+                ProfileMenu(name: name, status: status)
+                    // The iPad sidebar can report a compact width, where a popover would
+                    // otherwise turn into a sheet.
+                    .presentationCompactAdaptation(.popover)
+                    // Runs once the popover's content has left the screen, after it closes.
+                    .onDisappear(perform: onDismiss)
+            }
+        }
+        #else
+        content.popover(isPresented: $isPresented, arrowEdge: .top) {
+            ProfileMenu(name: name, status: status)
+        }
+        #endif
+    }
+}
+
 struct ProfileAvatar: View {
     let name: String
     let seed: String
@@ -115,6 +165,8 @@ struct ProfileMenu: View {
     #endif
     let name: String
     let status: ProfileStatus
+    /// True in the iPhone sheet, where the menu stretches to the sheet's width.
+    var fillsWidth = false
     @State private var github: GitHubConnection?
 
     var body: some View {
@@ -168,7 +220,8 @@ struct ProfileMenu: View {
         }
         .buttonStyle(.plain)
         .padding()
-        .frame(width: 280, alignment: .leading)
+        .frame(width: fillsWidth ? nil : 280, alignment: .leading)
+        .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
         .task(id: store.isConnected) { github = await ConnectionsSection.load(from: store) }
     }
 
