@@ -465,4 +465,65 @@ extension ModelChoiceTests {
         XCTAssertEqual(catalog.matching(" NAME   PeRs SPEC anthro ACCOUNT 4.5 ").flatMap(\.models), [older])
         XCTAssertTrue(catalog.matching("special codex").isEmpty)
     }
+
+    func testUnavailableDirectCopyKeepsTheUsableOpenRouterCopy() {
+        let direct = AgentModel(alias: "anthropic/sonnet", modelID: "claude-sonnet-5-5", name: "Claude Sonnet 5.5",
+                                provider: "Anthropic", available: false, why: "Add an Anthropic key on your Mac.")
+        let router = AgentModel(alias: "openrouter/anthropic/claude-sonnet-5.5", modelID: "anthropic/claude-sonnet-5.5",
+                                name: "Claude Sonnet 5.5", provider: "OpenRouter")
+        let catalog = ModelPickerCatalog(models: [direct, router])
+        let shown = catalog.primarySections.flatMap(\.models)
+        XCTAssertTrue(shown.contains(router), "the usable OpenRouter copy stays when the direct provider is inactive")
+        XCTAssertTrue(shown.contains(direct), "the inactive direct copy stays, dimmed")
+        XCTAssertEqual(catalog.matching("sonnet").flatMap(\.models), [direct, router])
+
+        // With the direct copy usable, the OpenRouter duplicate is still hidden.
+        let activeDirect = AgentModel(alias: "anthropic/sonnet", modelID: "claude-sonnet-5-5", name: "Claude Sonnet 5.5",
+                                      provider: "Anthropic")
+        XCTAssertEqual(ModelPickerCatalog(models: [activeDirect, router]).primarySections.flatMap(\.models), [activeDirect])
+    }
+
+    func testAllOlderSafeguardCountsOnlyAvailableModels() {
+        let olderUsable = AgentModel(alias: "anthropic/opus-4-5", modelID: "claude-opus-4-5", name: "Claude Opus 4.5",
+                                     provider: "Anthropic")
+        let newerUnavailable = AgentModel(alias: "anthropic/opus-5-5", modelID: "claude-opus-5-5", name: "Claude Opus 5.5",
+                                          provider: "Anthropic", available: false)
+        let catalog = ModelPickerCatalog(models: [olderUsable, newerUnavailable])
+        XCTAssertTrue(catalog.primarySections.flatMap(\.models).contains(olderUsable),
+                      "a usable older model stays up front when the only newer model is unavailable")
+        XCTAssertFalse(catalog.olderSections.flatMap(\.models).contains(olderUsable))
+
+        // A usable newer model still tucks the older one away.
+        let newerUsable = AgentModel(alias: "anthropic/opus-5-5", modelID: "claude-opus-5-5", name: "Claude Opus 5.5",
+                                     provider: "Anthropic")
+        let tucked = ModelPickerCatalog(models: [olderUsable, newerUsable])
+        XCTAssertEqual(tucked.primarySections.flatMap(\.models), [newerUsable])
+        XCTAssertEqual(tucked.olderSections.flatMap(\.models), [olderUsable])
+    }
+
+    func testMalformedNestedSubscriptionModelDoesNotDropTheAgents() throws {
+        let json = #"""
+        {
+          "subscription_agents": [
+            {"id":"claude","group":"Claude Code","models":[
+              {"alias":"agent/claude/opus","model":"opus","name":"Claude Opus 5.5"},
+              {"name":"No alias or model"},
+              "not an object",
+              {"model":"claude-sonnet-5-5","agent_default":true},
+              {"alias":"agent/claude/haiku"}
+            ]},
+            {"id":"codex","models":{"unexpected":"shape"}}
+          ],
+          "aliases":[]
+        }
+        """#
+        let list = try JSONDecoder().decode(ModelList.self, from: Data(json.utf8))
+        XCTAssertEqual(list.subscriptionAgents.map(\.id), ["claude", "codex"])
+        let claude = try XCTUnwrap(list.subscriptionAgents.first)
+        XCTAssertEqual(claude.models.map(\.alias), ["agent/claude/opus", "claude-sonnet-5-5", "agent/claude/haiku"])
+        XCTAssertEqual(claude.models[1].name, "claude-sonnet-5-5")
+        XCTAssertTrue(claude.models[1].agentDefault)
+        XCTAssertEqual(claude.models[2].modelID, "agent/claude/haiku")
+        XCTAssertEqual(list.subscriptionAgents.last?.models, [])
+    }
 }

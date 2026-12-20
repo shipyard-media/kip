@@ -87,6 +87,12 @@ private struct ModelPickerView: View {
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
                     .onSubmit { confirm() }
+                    // Handle arrows, Return and Escape here too: while the field has focus its
+                    // field editor can swallow key presses before the popover's own handlers see them.
+                    .onKeyPress(.downArrow) { move(1); return .handled }
+                    .onKeyPress(.upArrow) { move(-1); return .handled }
+                    .onKeyPress(.return) { confirm(); return .handled }
+                    .onKeyPress(.escape) { dismiss(); return .handled }
                 if !searchText.isEmpty {
                     Button("Clear search", systemImage: "xmark.circle.fill") {
                         searchText = ""

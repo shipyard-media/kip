@@ -110,10 +110,25 @@ public struct SubscriptionAgentModel: Decodable, Identifiable, Hashable, Sendabl
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        alias = try c.decode(String.self, forKey: .alias)
-        modelID = try c.decode(String.self, forKey: .modelID)
-        name = try c.decode(String.self, forKey: .name)
-        agentDefault = try c.decodeIfPresent(Bool.self, forKey: .agentDefault) ?? false
+        // Lenient: a row missing its alias falls back to its model id, and vice versa.
+        let rawAlias = try? c.decodeIfPresent(String.self, forKey: .alias)
+        let rawModel = try? c.decodeIfPresent(String.self, forKey: .modelID)
+        guard let id = rawAlias ?? rawModel, !id.isEmpty else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "subscription model without alias or model"))
+        }
+        alias = id
+        modelID = rawModel ?? id
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? rawModel ?? id
+        agentDefault = (try? c.decodeIfPresent(Bool.self, forKey: .agentDefault)) ?? false
+    }
+}
+
+/// One element of a JSON array, decoded on its own so a bad entry can be skipped.
+private struct LenientElement<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws {
+        value = try? T(from: decoder)
     }
 }
 
@@ -164,7 +179,9 @@ public struct SubscriptionAgentSummary: Decodable, Identifiable, Hashable, Senda
         let c = try decoder.container(keyedBy: CodingKeys.self)
         group = try c.decodeIfPresent(String.self, forKey: .group)
         description = try c.decodeIfPresent(String.self, forKey: .description)
-        models = try c.decodeIfPresent([SubscriptionAgentModel].self, forKey: .models) ?? []
+        // Skip malformed nested entries instead of failing the whole subscription list.
+        models = ((try? c.decodeIfPresent([LenientElement<SubscriptionAgentModel>].self, forKey: .models)) ?? nil)?
+            .compactMap(\.value) ?? []
         let decodedAgent = try c.decodeIfPresent(String.self, forKey: .agent)
         let decodedName = try c.decodeIfPresent(String.self, forKey: .name)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? decodedAgent ?? decodedName ?? ""
@@ -484,7 +501,8 @@ public struct ModelPickerCatalog: Sendable {
                 $0.localizedCaseInsensitiveContains(":batch") || $0.localizedCaseInsensitiveContains(":tee")
             }
         }
-        let direct = chat.filter { $0.kind == .api && $0.groupLabel != "OpenRouter" }
+        // Only a usable direct copy may hide the OpenRouter copy of the same model.
+        let direct = chat.filter { $0.kind == .api && $0.groupLabel != "OpenRouter" && $0.available }
         let directNames = Set(direct.map { Self.normalize($0.name) }).subtracting([""])
         let directIDs = Set(direct.compactMap { $0.modelID.map(Self.normalize) }).subtracting([""])
         let visible = chat.filter { model in
@@ -494,7 +512,11 @@ public struct ModelPickerCatalog: Sendable {
         }
         sections = Self.group(visible)
         let older = Set(visible.filter(Self.isOlder).map(\.alias))
-        if visible.allSatisfy({ older.contains($0.alias) }) {
+        // Decide "all older" from the models people can actually pick, so a newer but
+        // unavailable row doesn't push every usable model under "Older models".
+        let usable = visible.filter(\.available)
+        let considered = usable.isEmpty ? visible : usable
+        if considered.allSatisfy({ older.contains($0.alias) }) {
             primarySections = sections
             olderSections = []
         } else {
