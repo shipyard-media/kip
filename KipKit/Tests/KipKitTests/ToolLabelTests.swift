@@ -41,6 +41,38 @@ final class ToolLabelTests: XCTestCase {
         XCTAssertEqual(ToolLabel.describe("something.new"), "Using a tool")
     }
 
+    func testSkillToolsAreAboutSkillsNotMemory() {
+        // Musterbook's skill tools are named musterbook.skills.*, so they used to read as memory.
+        XCTAssertEqual(ToolLabel.describe("musterbook.skills.write"), "Saving a skill")
+        XCTAssertEqual(ToolLabel.describe("musterbook.skills.delete"), "Deleting a skill")
+        XCTAssertEqual(ToolLabel.describe("musterbook.skills.list"), "Looking up a skill")
+        XCTAssertEqual(ToolLabel.describe("musterbook.skills.read"), "Looking up a skill")
+        XCTAssertEqual(ToolLabel.describe("musterbook__skills_write"), "Saving a skill")
+        XCTAssertEqual(ToolLabel.describe("musterbook__skills_delete"), "Deleting a skill")
+        XCTAssertEqual(ToolLabel.describe("skills.find"), "Looking up a skill")
+        // Memory tools still read as memory.
+        XCTAssertEqual(ToolLabel.describe("musterbook.memory.write"), "Saving to memory")
+        XCTAssertEqual(ToolLabel.describe("musterbook.memory.search"), "Checking its memory")
+
+        let save = ToolLabel.approval(tool: "musterbook.skills.write", label: "musterbook.skills.write: split-check")
+        XCTAssertEqual(save.title, "Saving a skill")
+        XCTAssertEqual(save.target, "split-check")
+        let delete = ToolLabel.approval(tool: "musterbook.skills.delete", label: "musterbook.skills.delete: split-check")
+        XCTAssertEqual(delete.title, "Deleting a skill")
+        XCTAssertEqual(delete.target, "split-check")
+    }
+
+    func testSkillApprovalRecordsReadAsSkills() throws {
+        let json = """
+        {"id":"c","messages":[{"seq":9,"run":"r","role":"user","content":"","kind":"approval","id":"tc_9",
+         "tool":"musterbook.skills.write","label":"musterbook.skills.write: split-check","state":"approved"}]}
+        """
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        guard case .record(let record)? = history.messages.first?.kind else { return XCTFail("expected an approval record") }
+        XCTAssertEqual(record.title, "Saving a skill")
+        XCTAssertEqual(record.target, "split-check")
+    }
+
     func testNoLabelNamesAPiece() {
         for tool in ["exeat.read", "exeat.run", "exeat.sock", "memory.search", "planloop.anything", "musterbook__x"] {
             let words = ToolLabel.describe(tool).lowercased()

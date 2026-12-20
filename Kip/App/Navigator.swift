@@ -82,7 +82,7 @@ final class Navigator {
         case .profile:
             nav.columnVisibility = .all
             nav.showingProfileMenu = true
-        case .conversation, .queued, .modelPicker, .modelPickerSearch:
+        case .conversation, .queued, .skills, .modelPicker, .modelPickerSearch:
             nav.show(.conversation("conv_demo_weather"))
         case .approvals:
             nav.show(.approvals)
