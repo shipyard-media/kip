@@ -16,6 +16,19 @@ final class WorkTests: XCTestCase {
         XCTAssertNil(WorkSummary.text(for: []))
     }
 
+    func testSkillStepsAreCountedAsSkillsNotMemory() {
+        XCTAssertEqual(WorkKind(tool: "musterbook.skills.write"), .skillWrite)
+        XCTAssertEqual(WorkKind(tool: "musterbook.skills.delete"), .skillDelete)
+        XCTAssertEqual(WorkKind(tool: "musterbook.skills.list"), .skill)
+        XCTAssertEqual(WorkKind(tool: "musterbook.memory.write"), .memoryWrite)
+        XCTAssertEqual(step("musterbook.skills.write", "split-check").present, "Saving a skill")
+        let steps = [step("musterbook.skills.list"), step("musterbook.skills.write", "split-check")]
+        XCTAssertEqual(WorkSummary.text(for: steps, locale: Locale(identifier: "en_US")),
+                       "Looked up a skill and saved a skill")
+        XCTAssertEqual(WorkSummary.text(for: [step("musterbook.skills.delete")], locale: Locale(identifier: "en_US")),
+                       "Deleted a skill")
+    }
+
     func testFailuresAreCounted() {
         XCTAssertNil(WorkSummary.failures(in: [step("exeat.read")]))
         XCTAssertEqual(WorkSummary.failures(in: [step("web.get", ok: false), step("exeat.read")]), "1 step didn\u{2019}t work")

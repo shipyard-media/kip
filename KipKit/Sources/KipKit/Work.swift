@@ -59,11 +59,19 @@ public struct WorkStep: Identifiable, Hashable, Sendable {
 
 /// What kind of step it was, for counting and for its symbol.
 public enum WorkKind: Hashable, Sendable, CaseIterable {
-    case readFile, editFile, search, command, install, webPage, website, memoryRead, memoryWrite, project, show, skill, ask, other
+    case readFile, editFile, search, command, install, webPage, website, memoryRead, memoryWrite, project, show, skill, skillWrite, skillDelete, ask, other
 
     public init(tool: String) {
         let name = tool.lowercased()
         let verb = name.components(separatedBy: ".").last?.components(separatedBy: "__").last ?? name
+        if let skill = ToolLabel.skillAction(name) {
+            switch skill {
+            case .save: self = .skillWrite
+            case .delete: self = .skillDelete
+            case .lookUp: self = .skill
+            }
+            return
+        }
         if name.hasPrefix("memory") || name.contains("musterbook") || verb.hasPrefix("memory") {
             let saves = ["write", "append", "save", "forget"].contains { verb.contains($0) }
             self = saves ? .memoryWrite : .memoryRead
@@ -71,7 +79,6 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
         }
         if name == "user.show" || name == "user.send_file" || name == "preview.check" { self = .show; return }
         if name.hasPrefix("user.") { self = .ask; return }
-        if name.hasPrefix("skill") || verb.hasPrefix("skill") { self = .skill; return }
         if verb.contains("fetch") || verb.contains("browse") || name == "web.get" { self = .webPage; return }
         if name.hasPrefix("web.") { self = .website; return }
         switch verb {
@@ -97,7 +104,7 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
         case .memoryRead, .memoryWrite: return "brain"
         case .project: return "hammer"
         case .show: return "eye"
-        case .skill: return "book"
+        case .skill, .skillWrite, .skillDelete: return "book"
         case .ask: return "bubble.left"
         case .other: return "wrench.and.screwdriver"
         }
@@ -117,6 +124,8 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
         case .memoryWrite: return String(localized: "saved to its memory")
         case .project: return String(localized: "worked on your project")
         case .skill: return String(localized: "looked up a skill")
+        case .skillWrite: return count == 1 ? String(localized: "saved a skill") : String(localized: "saved \(count) skills")
+        case .skillDelete: return count == 1 ? String(localized: "deleted a skill") : String(localized: "deleted \(count) skills")
         case .other: return count == 1 ? String(localized: "used a tool") : String(localized: "used \(count) tools")
         // Shown on their own: what it made, and what it asked you.
         case .show, .ask: return nil

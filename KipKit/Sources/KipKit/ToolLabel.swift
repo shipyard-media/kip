@@ -13,6 +13,15 @@ public enum ToolLabel {
         let verb = name.components(separatedBy: CharacterSet(charactersIn: ".")).last?
             .components(separatedBy: "__").last ?? name
 
+        // Skill tools live on the memory server too (musterbook.skills.write), so they are
+        // checked first: saving a skill is not saving to memory.
+        if let skill = skillAction(name) {
+            switch skill {
+            case .save: return String(localized: "Saving a skill")
+            case .delete: return String(localized: "Deleting a skill")
+            case .lookUp: return String(localized: "Looking up a skill")
+            }
+        }
         if name.hasPrefix("memory") || name.contains("musterbook") || verb.hasPrefix("memory") {
             switch true {
             case verb.contains("write"), verb.contains("append"), verb.contains("save"), verb.contains("forget"):
@@ -39,9 +48,6 @@ public enum ToolLabel {
             default: return String(localized: "Setting a reminder")
             }
         }
-        if name.hasPrefix("skill") || verb.hasPrefix("skill") {
-            return String(localized: "Looking up a skill")
-        }
         if verb.contains("fetch") || verb.contains("browse") || name == "web.get" {
             return String(localized: "Reading a web page")
         }
@@ -67,6 +73,20 @@ public enum ToolLabel {
         default:
             return String(localized: "Using a tool")
         }
+    }
+
+    /// What a skill tool does. Nil when the tool isn't about skills.
+    enum SkillAction { case lookUp, save, delete }
+
+    /// musterbook.skills.write, musterbook__skills_delete, skills.find: the skill tools,
+    /// named by the "skills" (or "skill") part of the tool name.
+    static func skillAction(_ tool: String) -> SkillAction? {
+        let parts = tool.lowercased().components(separatedBy: CharacterSet(charactersIn: "._-"))
+        guard let i = parts.firstIndex(where: { $0 == "skills" || $0 == "skill" }) else { return nil }
+        let action = parts[(i + 1)...].joined(separator: "_")
+        if ["write", "save", "update", "create", "add"].contains(where: action.contains) { return .save }
+        if ["delete", "remove", "forget"].contains(where: action.contains) { return .delete }
+        return .lookUp
     }
 
     /// What an approval card says, in plain words: a phrase for what the agent wants to do and,

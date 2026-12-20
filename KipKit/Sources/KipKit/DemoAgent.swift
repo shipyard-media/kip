@@ -27,6 +27,13 @@ public struct DemoAgent: AgentService {
         return DemoScreen(environment: environment) == .queued
     }
 
+    /// KIP_DEMO_SCREEN=skills: the weather conversation as it looks when you ask Kip to save a
+    /// skill: it looked up your skills and asks your OK to save one (UI tests and screenshots).
+    static var showsSkillSave: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return DemoScreen(environment: environment) == .skills
+    }
+
     public init() {}
 
     public func profile() async throws -> UserProfile? { await profileState.value }
@@ -266,6 +273,17 @@ public struct DemoAgent: AgentService {
             ]
             return history
         }
+        if conv == Self.weather, Self.showsSkillSave {
+            let run = "run_demo_skill"
+            messages.append(ChatMessage(id: "\(conv)#skill", role: .user,
+                                        text: "Remember this as a skill so I can use my split check skill",
+                                        run: run, date: Self.ago(0.5)))
+            history = ConversationHistory(id: conv, messages: messages)
+            history.work = [
+                WorkStep(id: "tc_demo_k1", run: run, tool: "musterbook.skills.list", ok: true, finished: true),
+            ]
+            return history
+        }
         if conv == Self.weather {
             // What Kip did for the first answer, for the line above it.
             history.work = [
@@ -320,6 +338,18 @@ public struct DemoAgent: AgentService {
     public func cancel(run: String) async throws {}
 
     public func approvals() async throws -> [Approval] {
+        var list = Self.demoApprovals
+        if Self.showsSkillSave {
+            // Built the way a real ask from planloop is, so the card shows what people see.
+            let plain = ToolLabel.approval(tool: "musterbook.skills.write", label: "musterbook.skills.write: split-check")
+            list.append(Approval(id: "tc_demo_skill", kind: .tool, title: plain.title, target: plain.target,
+                                 tool: "musterbook.skills.write", detail: "name: split-check", conv: Self.weather,
+                                 run: "run_demo_skill", created: Self.ago(0.2), timeoutSecs: 10 * 60))
+        }
+        return list
+    }
+
+    private static var demoApprovals: [Approval] {
         [
             Approval(id: "tc_demo_brew", kind: .tool, title: "Running a command", target: "brew upgrade", tool: "shell.exec",
                      detail: "command: \"brew upgrade\"", conv: Self.brew, run: "run_demo_0",
