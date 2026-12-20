@@ -64,11 +64,13 @@ final class LocalDaemonsTests: XCTestCase {
         let processIdentifier: Int32
         private let lock = NSLock()
         private var _isRunning = true
+        private var _exitCode: Int32? = nil
         private var _terminated = false
         private var _forceKilled = false
         private let onTerminate: @Sendable (Int32) -> Void
         private let onStopRecord: @Sendable (DaemonKind) -> Void
         var ignoreSIGTERM = false
+        var deferTerminateCallback = false
 
         init(
             kind: DaemonKind,
@@ -82,24 +84,18 @@ final class LocalDaemonsTests: XCTestCase {
             self.onStopRecord = onStopRecord
         }
 
-        var isRunning: Bool {
-            lock.withLock { _isRunning }
-        }
-
-        var wasTerminated: Bool {
-            lock.withLock { _terminated }
-        }
-
-        var wasForceKilled: Bool {
-            lock.withLock { _forceKilled }
-        }
+        var isRunning: Bool { lock.withLock { _isRunning } }
+        var exitCode: Int32? { lock.withLock { _exitCode } }
+        var wasTerminated: Bool { lock.withLock { _terminated } }
+        var wasForceKilled: Bool { lock.withLock { _forceKilled } }
 
         func terminate() {
             let shouldNotify: Bool = lock.withLock {
                 _terminated = true
                 if !ignoreSIGTERM && _isRunning {
                     _isRunning = false
-                    return true
+                    _exitCode = 0
+                    return !deferTerminateCallback
                 }
                 return false
             }
@@ -114,7 +110,8 @@ final class LocalDaemonsTests: XCTestCase {
                 _forceKilled = true
                 if _isRunning {
                     _isRunning = false
-                    return true
+                    _exitCode = 9
+                    return !deferTerminateCallback
                 }
                 return false
             }
@@ -127,17 +124,23 @@ final class LocalDaemonsTests: XCTestCase {
             let shouldNotify: Bool = lock.withLock {
                 guard _isRunning else { return false }
                 _isRunning = false
+                _exitCode = exitStatus
                 return true
             }
             if shouldNotify {
                 onTerminate(exitStatus)
             }
         }
+
+        func fireLateTerminationCallback(exitStatus: Int32 = 15) {
+            onTerminate(exitStatus)
+        }
     }
 
     private final class FakeHealthProbe: DaemonHealthProbing, @unchecked Sendable {
         private let lock = NSLock()
         private var healthyKinds: Set<DaemonKind> = []
+        var onProbe: (@Sendable (DaemonKind) async -> Bool?)? = nil
 
         func setHealthy(_ kind: DaemonKind, _ value: Bool) {
             lock.withLock {
@@ -146,7 +149,35 @@ final class LocalDaemonsTests: XCTestCase {
         }
 
         func isHealthy(_ kind: DaemonKind) async -> Bool {
-            lock.withLock { healthyKinds.contains(kind) }
+            if let onProbe, let override = await onProbe(kind) {
+                return override
+            }
+            return lock.withLock { healthyKinds.contains(kind) }
+        }
+    }
+
+    private final class FakeProcessInspector: DaemonProcessInspecting, @unchecked Sendable {
+        private let lock = NSLock()
+        private var pidCommands: [Int32: String] = [:]
+        private var extraCommands: [String] = []
+
+        func setProcess(pid: Int32, command: String) {
+            lock.withLock { pidCommands[pid] = command }
+        }
+
+        func setExtraCommands(_ commands: [String]) {
+            lock.withLock { extraCommands = commands }
+        }
+
+        func isProcessMatching(pid: Int32, expectedCommandTokens: [String]) async -> Bool {
+            let cmd = lock.withLock { pidCommands[pid] }
+            guard let cmd else { return false }
+            return LiveDaemonProcessInspector.commandLine(cmd, matches: expectedCommandTokens)
+        }
+
+        func hasRunningProcess(matchingCommandTokens: [String]) async -> Bool {
+            let all: [String] = lock.withLock { Array(pidCommands.values) + extraCommands }
+            return all.contains { LiveDaemonProcessInspector.commandLine($0, matches: matchingCommandTokens) }
         }
     }
 
@@ -166,10 +197,16 @@ final class LocalDaemonsTests: XCTestCase {
         private(set) var handlesByKind: [DaemonKind: [FakeHandle]] = [:]
         var markHealthyOnLaunch = true
         var neverHealthyKinds: Set<DaemonKind> = []
+        var deferTerminateCallback = false
+        var onPreflightHook: (@Sendable () async -> Void)? = nil
+        var onLaunchHook: (@Sendable (DaemonKind, FakeHandle, Int) -> Void)? = nil
         weak var healthProbe: FakeHealthProbe?
 
-        func runPreflight(executable: URL, arguments: [String], environment: [String: String]) async throws {
+        func runPreflight(executable: URL, arguments: [String], environment: [String: String], timeout: Duration) async throws {
             lock.withLock { preflights.append((executable, arguments)) }
+            if let hook = onPreflightHook {
+                await hook()
+            }
         }
 
         func launch(
@@ -187,13 +224,16 @@ final class LocalDaemonsTests: XCTestCase {
             let handle = FakeHandle(kind: kind, pid: pid, onTerminate: onTerminate) { [weak self] stoppedKind in
                 self?.lock.withLock { self?.stopOrder.append(stoppedKind) }
             }
-            lock.withLock {
+            handle.deferTerminateCallback = deferTerminateCallback
+            let count: Int = lock.withLock {
                 launches.append(LaunchRecord(kind: kind, executable: executable, arguments: arguments, environment: environment))
                 handlesByKind[kind, default: []].append(handle)
+                return handlesByKind[kind]?.count ?? 1
             }
             if markHealthyOnLaunch && !neverHealthyKinds.contains(kind) {
                 healthProbe?.setHealthy(kind, true)
             }
+            onLaunchHook?(kind, handle, count)
             return handle
         }
 
@@ -224,6 +264,15 @@ final class LocalDaemonsTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
     }
 
+    private func makeBundledHelpers(in root: URL) throws -> URL {
+        let bundle = root.appendingPathComponent("Kip.app", isDirectory: true)
+        let helpers = bundle.appendingPathComponent("Contents/Helpers", isDirectory: true)
+        for kind in DaemonKind.allCases {
+            try makeExecutable(at: helpers.appendingPathComponent(kind.binaryName))
+        }
+        return bundle
+    }
+
     private func makeTestConfig(root: URL) -> DaemonConfiguration {
         DaemonConfiguration(
             exeatStateDir: root.appendingPathComponent("exeat", isDirectory: true),
@@ -233,17 +282,19 @@ final class LocalDaemonsTests: XCTestCase {
             planloopHealthURL: URL(string: "http://127.0.0.1:1/v1/health")!,
             planloopSocket: nil,
             runtimeDir: root.appendingPathComponent("run", isDirectory: true),
-            healthTimeout: .milliseconds(250),
+            healthTimeout: .milliseconds(300),
             healthPollInterval: .milliseconds(15),
             processSettleDelay: .milliseconds(15),
+            preflightTimeout: .seconds(2),
             gracefulShutdownTimeout: .milliseconds(150),
             maxRestartAttempts: 3,
             restartBackoffBase: .milliseconds(20),
-            maxRestartBackoff: .milliseconds(80)
+            maxRestartBackoff: .milliseconds(80),
+            stabilityWindow: .seconds(10)
         )
     }
 
-    // MARK: - Binary discovery tests
+    // MARK: - Binary discovery & configuration tests
 
     func testBinaryLocatorPrefersBundledHelpersOverExternalPaths() throws {
         let root = try makeTempDir()
@@ -258,7 +309,6 @@ final class LocalDaemonsTests: XCTestCase {
         try makeExecutable(at: userExeat)
         try makeExecutable(at: userMusterbook)
 
-        // Non-executable file should be skipped.
         let nonExecPlanloop = helpersDir.appendingPathComponent("planloopd")
         try "not executable".write(to: nonExecPlanloop, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: nonExecPlanloop.path)
@@ -293,10 +343,24 @@ final class LocalDaemonsTests: XCTestCase {
         XCTAssertEqual(cfg.exeatStateDir.path, "/Users/example/.exeat")
         XCTAssertEqual(cfg.musterbookHome.path, "/Users/example/Musterbook")
         XCTAssertEqual(cfg.planloopListen, "127.0.0.1:7878")
+        XCTAssertEqual(cfg.planloopSocket?.path, "/Users/example/Library/Application Support/Planloop/planloop.sock")
         XCTAssertEqual(cfg.runtimeDir.path, "/Users/example/Library/Application Support/Kip/run")
         for path in [cfg.exeatStateDir.path, cfg.musterbookHome.path, cfg.runtimeDir.path, cfg.planloopSocket?.path ?? ""] {
             XCTAssertFalse(path.lowercased().contains("shipyard"), "Path must not contain Shipyard branding: \(path)")
         }
+    }
+
+    func testMacOSEntitlementsDisableAppSandboxForLocalDaemons() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // KipKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // KipKit
+            .deletingLastPathComponent() // repo root
+        let entitlementsURL = repoRoot.appendingPathComponent("Kip/Resources/Kip.entitlements")
+        let data = try Data(contentsOf: entitlementsURL)
+        let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        XCTAssertEqual(plist?["com.apple.security.app-sandbox"] as? Bool, false,
+                       "macOS entitlements must disable app-sandbox so Kip can launch and talk to local helpers outside a container")
     }
 
     func testExponentialBackoffCapsAtMax() throws {
@@ -308,16 +372,36 @@ final class LocalDaemonsTests: XCTestCase {
         XCTAssertEqual(cfg.restartDelay(forAttempt: 4), .milliseconds(80))
     }
 
-    // MARK: - Supervisor lifecycle tests
+    // MARK: - External musterbook & stale PID tests
+
+    func testExternalMusterbookWatchDetectedWithoutPIDFileAndStalePIDRejected() async throws {
+        let root = try makeTempDir()
+        let cfg = makeTestConfig(root: root)
+        try FileManager.default.createDirectory(at: cfg.runtimeDir, withIntermediateDirectories: true)
+
+        let inspector = FakeProcessInspector()
+        let probe = LiveDaemonHealthProbe(configuration: cfg, processInspector: inspector)
+
+        // 1. Stale PID file belonging to a completely unrelated process must be rejected.
+        try "12345\n".write(to: cfg.pidFileURL(for: .musterbook), atomically: true, encoding: .utf8)
+        inspector.setProcess(pid: 12345, command: "/usr/bin/sleep 3600")
+        let staleResult = await probe.isHealthy(.musterbook)
+        XCTAssertFalse(staleResult, "A reused PID belonging to another process must not false-positive as musterbook")
+
+        // 2. Externally started musterbook watch with NO PID file in Kip/run must be detected.
+        try? FileManager.default.removeItem(at: cfg.pidFileURL(for: .musterbook))
+        inspector.setExtraCommands(["/opt/homebrew/bin/musterbook watch --root /Users/example/Musterbook"])
+        let externalResult = await probe.isHealthy(.musterbook)
+        XCTAssertTrue(externalResult, "An externally started musterbook watch must be detected even without a Kip PID file")
+    }
+
+    // MARK: - Supervisor lifecycle & concurrency race tests
 
     @MainActor
     func testStartAllStartsInDependencyOrderAndStopsInReverseOrder() async throws {
         let root = try makeTempDir()
-        let bundle = root.appendingPathComponent("Kip.app", isDirectory: true)
+        let bundle = try makeBundledHelpers(in: root)
         let helpers = bundle.appendingPathComponent("Contents/Helpers", isDirectory: true)
-        for kind in DaemonKind.allCases {
-            try makeExecutable(at: helpers.appendingPathComponent(kind.binaryName))
-        }
 
         let probe = FakeHealthProbe()
         let launcher = FakeLauncher()
@@ -338,7 +422,6 @@ final class LocalDaemonsTests: XCTestCase {
         XCTAssertTrue(manager.status.isHealthy)
         XCTAssertEqual(manager.status.headline, "Running")
 
-        // planloopd PATH must include the helpers directory so it finds bundled exeat & musterbook.
         let planloopLaunch = try XCTUnwrap(launcher.launches.first { $0.kind == .planloopd })
         XCTAssertTrue(planloopLaunch.environment["PATH"]?.hasPrefix(helpers.standardizedFileURL.path) == true)
 
@@ -350,11 +433,7 @@ final class LocalDaemonsTests: XCTestCase {
     @MainActor
     func testAlreadyRunningDaemonsAreAdoptedWithoutSpawningDuplicatesOrStoppingOnQuit() async throws {
         let root = try makeTempDir()
-        let bundle = root.appendingPathComponent("Kip.app", isDirectory: true)
-        let helpers = bundle.appendingPathComponent("Contents/Helpers", isDirectory: true)
-        for kind in DaemonKind.allCases {
-            try makeExecutable(at: helpers.appendingPathComponent(kind.binaryName))
-        }
+        let bundle = try makeBundledHelpers(in: root)
 
         let probe = FakeHealthProbe()
         probe.setHealthy(.exeat, true)
@@ -372,14 +451,12 @@ final class LocalDaemonsTests: XCTestCase {
 
         await manager.startAll()
 
-        // Only musterbook should have been launched; exeat and planloopd were already running.
         XCTAssertEqual(launcher.launchOrder(), [.musterbook])
         XCTAssertEqual(manager.states[.exeat], .running(ownership: .external))
         XCTAssertEqual(manager.states[.musterbook], .running(ownership: .managed))
         XCTAssertEqual(manager.states[.planloopd], .running(ownership: .external))
         XCTAssertTrue(manager.status.isHealthy)
 
-        // Stopping must only stop Kip-managed musterbook and leave external daemons untouched.
         await manager.stopAll()
         XCTAssertEqual(launcher.stopOrder, [.musterbook])
         XCTAssertEqual(manager.states[.exeat], .running(ownership: .external))
@@ -390,11 +467,7 @@ final class LocalDaemonsTests: XCTestCase {
     @MainActor
     func testHealthCheckTimeoutStopsProcessAndMarksFailed() async throws {
         let root = try makeTempDir()
-        let bundle = root.appendingPathComponent("Kip.app", isDirectory: true)
-        let helpers = bundle.appendingPathComponent("Contents/Helpers", isDirectory: true)
-        for kind in DaemonKind.allCases {
-            try makeExecutable(at: helpers.appendingPathComponent(kind.binaryName))
-        }
+        let bundle = try makeBundledHelpers(in: root)
 
         let probe = FakeHealthProbe()
         let launcher = FakeLauncher()
@@ -424,17 +497,34 @@ final class LocalDaemonsTests: XCTestCase {
     }
 
     @MainActor
-    func testCrashTriggersAutomaticRestartAndRecovers() async throws {
+    func testBackoffRestartCompletesWithoutSelfCancelling() async throws {
         let root = try makeTempDir()
-        let bundle = root.appendingPathComponent("Kip.app", isDirectory: true)
-        let helpers = bundle.appendingPathComponent("Contents/Helpers", isDirectory: true)
-        for kind in DaemonKind.allCases {
-            try makeExecutable(at: helpers.appendingPathComponent(kind.binaryName))
-        }
+        let bundle = try makeBundledHelpers(in: root)
 
         let probe = FakeHealthProbe()
         let launcher = FakeLauncher()
         launcher.healthProbe = probe
+
+        // On restart of planloopd, require two polls with a real Task.sleep and assert the task is NOT cancelled.
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            var restartPolls = 0
+            var sawCancellation = false
+            var inRestartPhase = false
+            func recordPoll() -> Int { lock.withLock { restartPolls += 1; return restartPolls } }
+            func markCancelled() { lock.withLock { sawCancellation = true } }
+            func enableRestartPhase() { lock.withLock { inRestartPhase = true } }
+            func isRestartPhase() -> Bool { lock.withLock { inRestartPhase } }
+        }
+        let counter = Counter()
+        probe.onProbe = { kind in
+            guard kind == .planloopd, counter.isRestartPhase() else { return nil }
+            if Task.isCancelled { counter.markCancelled() }
+            let poll = counter.recordPoll()
+            // Poll 1 is the pre-launch external check (false); poll 2 is first waitForHealth check (false); poll 3 succeeds.
+            if poll <= 2 { return false }
+            return !Task.isCancelled
+        }
 
         let manager = LocalDaemonManager(
             configuration: makeTestConfig(root: root),
@@ -446,11 +536,10 @@ final class LocalDaemonsTests: XCTestCase {
         await manager.startAll()
         XCTAssertEqual(launcher.launchCount(for: .planloopd), 1)
 
-        // Simulate unexpected crash of planloopd.
+        counter.enableRestartPhase()
         probe.setHealthy(.planloopd, false)
         launcher.latestHandle(for: .planloopd)?.simulateCrash(exitStatus: 1)
 
-        // Wait for automatic restart to complete.
         let deadline = ContinuousClock().now.advanced(by: .seconds(2))
         while ContinuousClock().now < deadline {
             if launcher.launchCount(for: .planloopd) >= 2 && manager.states[.planloopd] == .running(ownership: .managed) {
@@ -459,6 +548,7 @@ final class LocalDaemonsTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
 
+        XCTAssertFalse(counter.sawCancellation, "Restart task must not cancel itself while calling startDaemon")
         XCTAssertEqual(launcher.launchCount(for: .planloopd), 2)
         XCTAssertEqual(manager.states[.planloopd], .running(ownership: .managed))
 
@@ -466,13 +556,124 @@ final class LocalDaemonsTests: XCTestCase {
     }
 
     @MainActor
-    func testRepeatedCrashesStopAfterMaxAttempts() async throws {
+    func testLateTerminationFromSupersededLaunchDoesNotDisturbNewerLaunch() async throws {
         let root = try makeTempDir()
-        let bundle = root.appendingPathComponent("Kip.app", isDirectory: true)
-        let helpers = bundle.appendingPathComponent("Contents/Helpers", isDirectory: true)
-        for kind in DaemonKind.allCases {
-            try makeExecutable(at: helpers.appendingPathComponent(kind.binaryName))
+        let bundle = try makeBundledHelpers(in: root)
+
+        let probe = FakeHealthProbe()
+        let launcher = FakeLauncher()
+        launcher.healthProbe = probe
+        launcher.deferTerminateCallback = true
+
+        let manager = LocalDaemonManager(
+            configuration: makeTestConfig(root: root),
+            locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": ""]),
+            healthProbe: probe,
+            launcher: launcher
+        )
+
+        await manager.startAll()
+        let firstHandle = try XCTUnwrap(launcher.latestHandle(for: .planloopd))
+
+        // Restart brings up a brand new planloopd handle (launch #2).
+        await manager.stopAll()
+        probe.setHealthy(.planloopd, false)
+        await manager.startAll()
+        XCTAssertEqual(launcher.launchCount(for: .planloopd), 2)
+        XCTAssertEqual(manager.states[.planloopd], .running(ownership: .managed))
+
+        // Now deliver a stale, late termination callback from launch #1.
+        firstHandle.fireLateTerminationCallback(exitStatus: 15)
+        try await Task.sleep(for: .milliseconds(50))
+
+        // Launch #2 must remain untouched and no launch #3 should be spawned.
+        XCTAssertEqual(launcher.launchCount(for: .planloopd), 2)
+        XCTAssertEqual(manager.states[.planloopd], .running(ownership: .managed))
+
+        await manager.stopAll()
+    }
+
+    @MainActor
+    func testCrashDuringStartupBeforeHealthSucceedsTriggersRestart() async throws {
+        let root = try makeTempDir()
+        let bundle = try makeBundledHelpers(in: root)
+
+        let probe = FakeHealthProbe()
+        let launcher = FakeLauncher()
+        launcher.healthProbe = probe
+        launcher.markHealthyOnLaunch = false
+
+        // First launch of exeat crashes immediately before health; second launch succeeds.
+        launcher.onLaunchHook = { kind, handle, count in
+            if kind == .exeat && count == 1 {
+                handle.simulateCrash(exitStatus: 1)
+            } else {
+                probe.setHealthy(kind, true)
+            }
         }
+
+        let manager = LocalDaemonManager(
+            configuration: makeTestConfig(root: root),
+            locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": ""]),
+            healthProbe: probe,
+            launcher: launcher
+        )
+
+        await manager.startAll()
+
+        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
+        while ContinuousClock().now < deadline {
+            if launcher.launchCount(for: .exeat) >= 2 && manager.states[.exeat] == .running(ownership: .managed) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertEqual(launcher.launchCount(for: .exeat), 2)
+        XCTAssertEqual(manager.states[.exeat], .running(ownership: .managed))
+
+        await manager.stopAll()
+    }
+
+    @MainActor
+    func testStopAllRacingInFlightStartAllNeverSpawnsOrLeavesRunningProcess() async throws {
+        let root = try makeTempDir()
+        let bundle = try makeBundledHelpers(in: root)
+
+        let probe = FakeHealthProbe()
+        let launcher = FakeLauncher()
+        launcher.healthProbe = probe
+
+        // Pause inside musterbook preflight so stopAll() runs while startAll() is suspended.
+        let preflightEntered = expectation(description: "entered musterbook preflight")
+        launcher.onPreflightHook = {
+            preflightEntered.fulfill()
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+
+        let manager = LocalDaemonManager(
+            configuration: makeTestConfig(root: root),
+            locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": ""]),
+            healthProbe: probe,
+            launcher: launcher
+        )
+
+        let startTask = Task { await manager.startAll() }
+        await fulfillment(of: [preflightEntered], timeout: 2.0)
+
+        await manager.stopAll()
+        await startTask.value
+
+        // musterbook and planloopd must NEVER have been spawned after stopAll().
+        XCTAssertEqual(launcher.launchCount(for: .musterbook), 0)
+        XCTAssertEqual(launcher.launchCount(for: .planloopd), 0)
+        XCTAssertTrue(manager.status.isAllStopped)
+    }
+
+    @MainActor
+    func testStabilityWindowPreventsInfiniteCrashLoopAfterBriefHealth() async throws {
+        let root = try makeTempDir()
+        let bundle = try makeBundledHelpers(in: root)
 
         let probe = FakeHealthProbe()
         let launcher = FakeLauncher()
@@ -489,10 +690,12 @@ final class LocalDaemonsTests: XCTestCase {
             healthTimeout: .seconds(2),
             healthPollInterval: .milliseconds(10),
             processSettleDelay: .milliseconds(10),
+            preflightTimeout: .seconds(2),
             gracefulShutdownTimeout: .milliseconds(100),
             maxRestartAttempts: 2,
-            restartBackoffBase: .milliseconds(10),
-            maxRestartBackoff: .milliseconds(20)
+            restartBackoffBase: .milliseconds(15),
+            maxRestartBackoff: .milliseconds(30),
+            stabilityWindow: .seconds(30)
         )
 
         let manager = LocalDaemonManager(
@@ -503,25 +706,28 @@ final class LocalDaemonsTests: XCTestCase {
         )
 
         await manager.startAll()
-        // Crash immediately on every subsequent launch (simulating a crash loop).
-        launcher.markHealthyOnLaunch = false
-        probe.setHealthy(.exeat, false)
-
+        // Even though each restarted launch briefly passes health, crashing again before the 30s
+        // stabilityWindow elapses must NOT reset restartAttempts, so attempt 3 enters .failed.
         for expectedLaunches in 2...3 {
+            probe.setHealthy(.exeat, false)
             launcher.latestHandle(for: .exeat)?.simulateCrash(exitStatus: 2)
             let deadline = ContinuousClock().now.advanced(by: .seconds(2))
-            while ContinuousClock().now < deadline && launcher.launchCount(for: .exeat) < expectedLaunches {
-                try await Task.sleep(for: .milliseconds(5))
+            while ContinuousClock().now < deadline {
+                if launcher.launchCount(for: .exeat) >= expectedLaunches && manager.states[.exeat] == .running(ownership: .managed) {
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(10))
             }
+            XCTAssertEqual(launcher.launchCount(for: .exeat), expectedLaunches)
         }
 
-        // Wait a beat for the third handle to register, then crash it to exceed maxRestartAttempts (2).
-        try await Task.sleep(for: .milliseconds(5))
+        // Third crash exceeds maxRestartAttempts (2).
+        probe.setHealthy(.exeat, false)
         launcher.latestHandle(for: .exeat)?.simulateCrash(exitStatus: 2)
         let deadline = ContinuousClock().now.advanced(by: .seconds(1))
         while ContinuousClock().now < deadline {
             if case .failed = manager.states[.exeat] { break }
-            try await Task.sleep(for: .milliseconds(15))
+            try await Task.sleep(for: .milliseconds(10))
         }
 
         if case .failed(let reason) = manager.states[.exeat] {
@@ -533,21 +739,22 @@ final class LocalDaemonsTests: XCTestCase {
         await manager.stopAll()
     }
 
-    // MARK: - Isolated real-process end-to-end test (ephemeral port & temp dir)
+    // MARK: - Isolated real-process end-to-end test (Unix sockets + 401 TCP + temp dir)
 
     @MainActor
-    func testRealProcessLaunchHealthCheckAndGracefulShutdownInIsolatedTempDir() async throws {
+    func testRealProcessLaunchProbesPlanloopdUnixSocketFirstAndShutsDownGracefully() async throws {
         let shortID = String(UUID().uuidString.prefix(8))
         let root = URL(fileURLWithPath: "/tmp/kip-dt-\(shortID)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
         let bundle = root.appendingPathComponent("Kip.app", isDirectory: true)
         let helpers = bundle.appendingPathComponent("Contents/Helpers", isDirectory: true)
         let exeatState = root.appendingPathComponent("exeat", isDirectory: true)
+        let planloopSocket = root.appendingPathComponent("planloop.sock", isDirectory: false)
         let runtimeDir = root.appendingPathComponent("run", isDirectory: true)
         try FileManager.default.createDirectory(at: exeatState, withIntermediateDirectories: true)
 
-        // Pick a free ephemeral localhost port for the mock planloopd HTTP /v1/health server.
         let port = try findFreeLoopbackPort()
 
         // Mock exeat: serves HTTP 200 on Unix domain socket exeat.sock for /v1/health.
@@ -575,7 +782,7 @@ final class LocalDaemonsTests: XCTestCase {
         """#
         try makeExecutable(at: helpers.appendingPathComponent("exeat"), contents: exeatScript)
 
-        // Mock musterbook: handles `init` and sleeps on `watch` until SIGTERM.
+        // Mock musterbook: handles init and sleeps on watch until SIGTERM.
         let musterbookScript = """
         #!/bin/sh
         for arg in "$@"; do
@@ -586,19 +793,42 @@ final class LocalDaemonsTests: XCTestCase {
         """
         try makeExecutable(at: helpers.appendingPathComponent("musterbook"), contents: musterbookScript)
 
-        // Mock planloopd: serves HTTP 200 on 127.0.0.1:<port>/v1/health until SIGTERM.
+        // Mock planloopd: mirrors real planloopd by returning 200 OK on PLANLOOP_SOCKET (Unix socket)
+        // and 401 Unauthorized on unauthenticated TCP.
         let planloopScript = #"""
         #!/usr/bin/env python3
-        import http.server, os, signal, sys
+        import http.server, os, signal, socket, sys, threading
+        sock_path = os.environ["PLANLOOP_SOCKET"]
+        if os.path.exists(sock_path):
+            os.unlink(sock_path)
+        unix_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        unix_sock.bind(sock_path)
+        unix_sock.listen(5)
+        def serve_unix():
+            while True:
+                try:
+                    conn, _ = unix_sock.accept()
+                    _ = conn.recv(1024)
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}")
+                    conn.close()
+                except Exception:
+                    break
+        threading.Thread(target=serve_unix, daemon=True).start()
         host, port_s = os.environ["PLANLOOP_LISTEN"].split(":")
         class H(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                self.send_response(200)
+                self.send_response(401)
                 self.end_headers()
-                self.wfile.write(b"{\"ok\":true}")
+                self.wfile.write(b"{\"error\":\"unpaired\"}")
             def log_message(self, *args): pass
         srv = http.server.HTTPServer((host, int(port_s)), H)
-        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        def stop(_sig, _frame):
+            try: unix_sock.close()
+            except Exception: pass
+            try: os.unlink(sock_path)
+            except Exception: pass
+            sys.exit(0)
+        signal.signal(signal.SIGTERM, stop)
         srv.serve_forever()
         """#
         try makeExecutable(at: helpers.appendingPathComponent("planloopd"), contents: planloopScript)
@@ -609,7 +839,7 @@ final class LocalDaemonsTests: XCTestCase {
             musterbookHome: root.appendingPathComponent("Musterbook", isDirectory: true),
             planloopListen: "127.0.0.1:\(port)",
             planloopHealthURL: URL(string: "http://127.0.0.1:\(port)/v1/health")!,
-            planloopSocket: nil,
+            planloopSocket: planloopSocket,
             runtimeDir: runtimeDir,
             healthTimeout: .seconds(5),
             healthPollInterval: .milliseconds(50),
@@ -617,10 +847,12 @@ final class LocalDaemonsTests: XCTestCase {
             gracefulShutdownTimeout: .seconds(2)
         )
 
+        // Use an isolated FakeProcessInspector so the test never inspects or interferes with Todd's host processes.
+        let probe = LiveDaemonHealthProbe(configuration: config, processInspector: FakeProcessInspector())
         let manager = LocalDaemonManager(
             configuration: config,
             locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": "/usr/bin:/bin"]),
-            healthProbe: LiveDaemonHealthProbe(configuration: config),
+            healthProbe: probe,
             launcher: LiveDaemonProcessLauncher()
         )
 
@@ -636,7 +868,6 @@ final class LocalDaemonsTests: XCTestCase {
         XCTAssertEqual(manager.states[.musterbook], .running(ownership: .managed))
         XCTAssertEqual(manager.states[.planloopd], .running(ownership: .managed))
 
-        // PID files should exist for all three.
         for kind in DaemonKind.allCases {
             XCTAssertTrue(LiveDaemonHealthProbe.isPIDFileAlive(config.pidFileURL(for: kind)))
         }

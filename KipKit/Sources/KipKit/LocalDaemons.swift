@@ -284,10 +284,12 @@ public struct DaemonConfiguration: Sendable {
     public let healthTimeout: Duration
     public let healthPollInterval: Duration
     public let processSettleDelay: Duration
+    public let preflightTimeout: Duration
     public let gracefulShutdownTimeout: Duration
     public let maxRestartAttempts: Int
     public let restartBackoffBase: Duration
     public let maxRestartBackoff: Duration
+    public let stabilityWindow: Duration
 
     public init(
         exeatStateDir: URL,
@@ -300,10 +302,12 @@ public struct DaemonConfiguration: Sendable {
         healthTimeout: Duration = .seconds(15),
         healthPollInterval: Duration = .milliseconds(250),
         processSettleDelay: Duration = .milliseconds(250),
+        preflightTimeout: Duration = .seconds(10),
         gracefulShutdownTimeout: Duration = .seconds(5),
         maxRestartAttempts: Int = 5,
         restartBackoffBase: Duration = .seconds(1),
-        maxRestartBackoff: Duration = .seconds(30)
+        maxRestartBackoff: Duration = .seconds(30),
+        stabilityWindow: Duration = .seconds(30)
     ) {
         self.exeatStateDir = exeatStateDir
         self.exeatHealthURL = exeatHealthURL
@@ -317,10 +321,12 @@ public struct DaemonConfiguration: Sendable {
         self.healthTimeout = healthTimeout
         self.healthPollInterval = healthPollInterval
         self.processSettleDelay = processSettleDelay
+        self.preflightTimeout = preflightTimeout
         self.gracefulShutdownTimeout = gracefulShutdownTimeout
         self.maxRestartAttempts = maxRestartAttempts
         self.restartBackoffBase = restartBackoffBase
         self.maxRestartBackoff = maxRestartBackoff
+        self.stabilityWindow = stabilityWindow
     }
 
     /// Standard standalone paths on macOS, respecting standard daemon environment variables.
@@ -407,6 +413,9 @@ public struct DaemonConfiguration: Sendable {
             if env["PLANLOOP_LISTEN"] == nil || env["PLANLOOP_LISTEN"]?.isEmpty == true {
                 env["PLANLOOP_LISTEN"] = planloopListen
             }
+            if let planloopSocket, env["PLANLOOP_SOCKET"] == nil || env["PLANLOOP_SOCKET"]?.isEmpty == true {
+                env["PLANLOOP_SOCKET"] = planloopSocket.path
+            }
             env["EXEAT_STATE_DIR"] = exeatStateDir.path
             env["MUSTERBOOK_HOME"] = musterbookHome.path
         }
@@ -434,6 +443,74 @@ public struct DaemonConfiguration: Sendable {
     }
 }
 
+// MARK: - Process inspection (external daemon & PID identity validation)
+
+/// Inspects live OS processes to verify PID identity and detect externally started helpers.
+public protocol DaemonProcessInspecting: Sendable {
+    /// True when the given PID is alive AND its command line contains every expected token.
+    func isProcessMatching(pid: Int32, expectedCommandTokens: [String]) async -> Bool
+    /// True when any live process on this Mac has a command line containing every expected token.
+    func hasRunningProcess(matchingCommandTokens: [String]) async -> Bool
+}
+
+/// Production process inspector backed by /bin/ps run off the main actor (no shell).
+public struct LiveDaemonProcessInspector: DaemonProcessInspecting {
+    public init() {}
+
+    public func isProcessMatching(pid: Int32, expectedCommandTokens: [String]) async -> Bool {
+        guard pid > 0 else { return false }
+        return await Task.detached(priority: .utility) {
+            guard kill(pid, 0) == 0 || errno == EPERM else { return false }
+            guard let output = Self.runPS(arguments: ["-p", String(pid), "-o", "command="]) else {
+                return false
+            }
+            let line = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { return false }
+            return Self.commandLine(line, matches: expectedCommandTokens)
+        }.value
+    }
+
+    public func hasRunningProcess(matchingCommandTokens: [String]) async -> Bool {
+        return await Task.detached(priority: .utility) {
+            guard let output = Self.runPS(arguments: ["-eo", "command="]) else {
+                return false
+            }
+            for rawLine in output.split(whereSeparator: \.isNewline) {
+                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if Self.commandLine(line, matches: matchingCommandTokens) {
+                    return true
+                }
+            }
+            return false
+        }.value
+    }
+
+    /// Matches tokens against a command line by checking executable basename or arguments.
+    public static func commandLine(_ line: String, matches tokens: [String]) -> Bool {
+        guard !line.isEmpty, !tokens.isEmpty else { return false }
+        let lower = line.lowercased()
+        return tokens.allSatisfy { lower.contains($0.lowercased()) }
+    }
+
+    private static func runPS(arguments: [String]) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/ps")
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}
+
 // MARK: - Health probing
 
 /// Checks whether a local helper is already running and healthy.
@@ -441,13 +518,18 @@ public protocol DaemonHealthProbing: Sendable {
     func isHealthy(_ kind: DaemonKind) async -> Bool
 }
 
-/// Real health probe using Unix sockets, localhost HTTP /v1/health, and PID files.
+/// Real health probe using Unix sockets (off main actor, SO_NOSIGPIPE), localhost HTTP, and process inspection.
 public struct LiveDaemonHealthProbe: DaemonHealthProbing {
     public let configuration: DaemonConfiguration
     private let session: URLSession
+    private let processInspector: any DaemonProcessInspecting
 
-    public init(configuration: DaemonConfiguration) {
+    public init(
+        configuration: DaemonConfiguration,
+        processInspector: any DaemonProcessInspecting = LiveDaemonProcessInspector()
+    ) {
         self.configuration = configuration
+        self.processInspector = processInspector
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 1.5
         sessionConfig.timeoutIntervalForResource = 2.0
@@ -457,49 +539,73 @@ public struct LiveDaemonHealthProbe: DaemonHealthProbing {
     public func isHealthy(_ kind: DaemonKind) async -> Bool {
         switch kind {
         case .exeat:
-            if Self.probeUnixSocketHealth(path: configuration.exeatSocketURL.path) {
+            if await Self.probeUnixSocketHealthAsync(path: configuration.exeatSocketURL.path) {
                 return true
             }
             if let url = configuration.exeatHealthURL {
-                return await probeHTTPHealth(url: url)
+                return await probeHTTPHealth(url: url, acceptPlanloopUnauthorized: false)
             }
             return false
 
         case .planloopd:
-            if await probeHTTPHealth(url: configuration.planloopHealthURL) {
-                return true
-            }
+            // Probe the local Unix domain socket FIRST: planloopd serves /v1/health with 200 OK
+            // without bearer auth on its Unix socket, whereas its TCP listener requires a token.
             if let socket = configuration.planloopSocket,
-               Self.probeUnixSocketHealth(path: socket.path) {
+               await Self.probeUnixSocketHealthAsync(path: socket.path) {
                 return true
             }
-            return false
+            return await probeHTTPHealth(url: configuration.planloopHealthURL, acceptPlanloopUnauthorized: true)
 
         case .musterbook:
-            return Self.isPIDFileAlive(configuration.pidFileURL(for: .musterbook))
+            // First validate our own PID file (rejecting stale/reused PIDs belonging to another process).
+            if let pid = Self.readPID(from: configuration.pidFileURL(for: .musterbook)) {
+                if await processInspector.isProcessMatching(pid: pid, expectedCommandTokens: ["musterbook", "watch"]) {
+                    return true
+                }
+            }
+            // Also detect an externally started musterbook watch with no Kip PID file.
+            return await processInspector.hasRunningProcess(matchingCommandTokens: ["musterbook", "watch"])
         }
     }
 
-    private func probeHTTPHealth(url: URL) async -> Bool {
+    private func probeHTTPHealth(url: URL, acceptPlanloopUnauthorized: Bool) async -> Bool {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 1.5
         do {
             let (_, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { return false }
-            return (200..<300).contains(http.statusCode)
+            if (200..<300).contains(http.statusCode) { return true }
+            if acceptPlanloopUnauthorized && http.statusCode == 401 {
+                let challenge = http.value(forHTTPHeaderField: "WWW-Authenticate")?.lowercased() ?? ""
+                if challenge.contains("planloop") {
+                    return true
+                }
+            }
+            return false
         } catch {
             return false
         }
     }
 
+    /// Runs the blocking Unix socket health check off the main actor.
+    public static func probeUnixSocketHealthAsync(path: String) async -> Bool {
+        await Task.detached(priority: .utility) {
+            Self.probeUnixSocketHealth(path: path)
+        }.value
+    }
+
     /// Sends a minimal HTTP/1.1 GET /v1/health over a local Unix domain socket.
+    /// Sets SO_NOSIGPIPE so a peer closing between connect() and send() never kills the process.
     public static func probeUnixSocketHealth(path: String) -> Bool {
         guard FileManager.default.fileExists(atPath: path) else { return false }
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
+
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
         var timeout = timeval(tv_sec: 1, tv_usec: 0)
         withUnsafePointer(to: &timeout) { ptr in
@@ -537,13 +643,19 @@ public struct LiveDaemonHealthProbe: DaemonHealthProbing {
         return response.hasPrefix("HTTP/1.1 200") || response.hasPrefix("HTTP/1.0 200")
     }
 
-    /// True when the PID file contains a positive PID whose process is currently alive.
-    public static func isPIDFileAlive(_ url: URL) -> Bool {
+    /// Reads a positive PID from a PID file, or nil if missing/invalid.
+    public static func readPID(from url: URL) -> Int32? {
         guard let text = try? String(contentsOf: url, encoding: .utf8),
               let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)),
               pid > 0 else {
-            return false
+            return nil
         }
+        return pid
+    }
+
+    /// True when the PID file contains a positive PID whose process is currently alive.
+    public static func isPIDFileAlive(_ url: URL) -> Bool {
+        guard let pid = readPID(from: url) else { return false }
         if kill(pid, 0) == 0 { return true }
         return errno == EPERM
     }
@@ -555,6 +667,7 @@ public struct LiveDaemonHealthProbe: DaemonHealthProbing {
 public protocol DaemonProcessHandle: AnyObject, Sendable {
     var processIdentifier: Int32 { get }
     var isRunning: Bool { get }
+    var exitCode: Int32? { get }
     func terminate()
     func forceKill()
 }
@@ -564,7 +677,8 @@ public protocol DaemonProcessLaunching: Sendable {
     func runPreflight(
         executable: URL,
         arguments: [String],
-        environment: [String: String]
+        environment: [String: String],
+        timeout: Duration
     ) async throws
 
     func launch(
@@ -589,6 +703,7 @@ public final class LiveDaemonProcessHandle: DaemonProcessHandle, @unchecked Send
 
     public var processIdentifier: Int32 { process.processIdentifier }
     public var isRunning: Bool { process.isRunning }
+    public var exitCode: Int32? { process.isRunning ? nil : process.terminationStatus }
 
     public func terminate() {
         if process.isRunning {
@@ -615,31 +730,68 @@ public struct LiveDaemonProcessLauncher: DaemonProcessLaunching {
     public func runPreflight(
         executable: URL,
         arguments: [String],
-        environment: [String: String]
+        environment: [String: String],
+        timeout: Duration
     ) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let process = Process()
-            process.executableURL = executable
-            process.arguments = arguments
-            process.environment = environment
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            process.terminationHandler = { proc in
-                if proc.terminationStatus == 0 {
-                    continuation.resume()
-                } else {
-                    continuation.resume(throwing: NSError(
-                        domain: "KipLocalDaemons",
-                        code: Int(proc.terminationStatus),
-                        userInfo: [NSLocalizedDescriptionKey: "\(executable.lastPathComponent) init exited with status \(proc.terminationStatus)"]
-                    ))
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.environment = environment
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+
+        final class OnceBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<Void, Error>?
+            func set(_ c: CheckedContinuation<Void, Error>) { lock.withLock { continuation = c } }
+            func resume(with result: Result<Void, Error>) {
+                let cont: CheckedContinuation<Void, Error>? = lock.withLock {
+                    defer { continuation = nil }
+                    return continuation
+                }
+                cont?.resume(with: result)
+            }
+        }
+
+        let box = OnceBox()
+        let timeoutTask = Task {
+            try? await Task.sleep(for: timeout)
+            if !Task.isCancelled && process.isRunning {
+                process.terminate()
+                box.resume(with: .failure(NSError(
+                    domain: "KipLocalDaemons",
+                    code: -2,
+                    userInfo: [NSLocalizedDescriptionKey: "\(executable.lastPathComponent) preflight timed out"]
+                )))
+            }
+        }
+        defer { timeoutTask.cancel() }
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                box.set(continuation)
+                process.terminationHandler = { proc in
+                    if proc.terminationStatus == 0 {
+                        box.resume(with: .success(()))
+                    } else {
+                        box.resume(with: .failure(NSError(
+                            domain: "KipLocalDaemons",
+                            code: Int(proc.terminationStatus),
+                            userInfo: [NSLocalizedDescriptionKey: "\(executable.lastPathComponent) init exited with status \(proc.terminationStatus)"]
+                        )))
+                    }
+                }
+                do {
+                    try process.run()
+                } catch {
+                    box.resume(with: .failure(error))
                 }
             }
-            do {
-                try process.run()
-            } catch {
-                continuation.resume(throwing: error)
+        } onCancel: {
+            if process.isRunning {
+                process.terminate()
             }
+            box.resume(with: .failure(CancellationError()))
         }
     }
 
@@ -658,7 +810,12 @@ public struct LiveDaemonProcessLauncher: DaemonProcessLaunching {
             fm.createFile(atPath: logFile.path, contents: nil)
         }
         let logHandle = try FileHandle(forWritingTo: logFile)
-        try logHandle.seekToEnd()
+        do {
+            try logHandle.seekToEnd()
+        } catch {
+            try? logHandle.close()
+            throw error
+        }
 
         let process = Process()
         process.executableURL = executable
@@ -673,7 +830,12 @@ public struct LiveDaemonProcessLauncher: DaemonProcessLaunching {
             onTerminate(proc.terminationStatus)
         }
 
-        try process.run()
+        do {
+            try process.run()
+        } catch {
+            handle.closeLog()
+            throw error
+        }
         return handle
     }
 }
@@ -697,12 +859,18 @@ public final class LocalDaemonManager {
     private let healthProbe: any DaemonHealthProbing
     private let launcher: any DaemonProcessLaunching
 
-    private var handles: [DaemonKind: any DaemonProcessHandle] = [:]
-    private var restartTasks: [DaemonKind: Task<Void, Never>] = [:]
+    private struct ManagedLaunch {
+        let id: UUID
+        let handle: any DaemonProcessHandle
+        let generation: UInt64
+    }
+
+    private var activeLaunches: [DaemonKind: ManagedLaunch] = [:]
+    private var restartTasks: [DaemonKind: (id: UUID, task: Task<Void, Never>)] = [:]
+    private var stabilityTasks: [DaemonKind: Task<Void, Never>] = [:]
     private var restartAttempts: [DaemonKind: Int] = [:]
+    private var lifecycleGeneration: UInt64 = 0
     private var isActive = false
-    private var isShuttingDown = false
-    private var isStartingAll = false
 
     public init(
         configuration: DaemonConfiguration = .standard(),
@@ -720,14 +888,10 @@ public final class LocalDaemonManager {
     /// Starts all three helpers in dependency order (exeat -> musterbook -> planloopd).
     /// Safe to call repeatedly; already-running helpers are adopted without spawning duplicates.
     public func startAll() async {
-        guard !isStartingAll else { return }
-        isStartingAll = true
-        isShuttingDown = false
+        lifecycleGeneration &+= 1
+        let generation = lifecycleGeneration
         isActive = true
-        defer {
-            isStartingAll = false
-            lastUpdated = Date()
-        }
+        defer { lastUpdated = Date() }
 
         try? FileManager.default.createDirectory(at: configuration.runtimeDir, withIntermediateDirectories: true)
 
@@ -735,35 +899,40 @@ public final class LocalDaemonManager {
         let augmentedPath = locator.augmentedPath(for: resolved)
 
         for kind in DaemonKind.allCases {
-            if isShuttingDown { break }
-            await startDaemon(kind, resolvedBinaries: resolved, augmentedPath: augmentedPath)
+            guard isCurrentGeneration(generation) else { break }
+            await startDaemon(
+                kind,
+                generation: generation,
+                resolvedBinaries: resolved,
+                augmentedPath: augmentedPath
+            )
         }
     }
 
     /// Stops all Kip-managed helpers gracefully in reverse order (planloopd -> musterbook -> exeat).
     /// Externally running helpers are left untouched.
     public func stopAll() async {
-        isShuttingDown = true
+        lifecycleGeneration &+= 1
         isActive = false
-        cancelAllRestartTasks()
+        cancelAllBackgroundTasks()
 
         for kind in DaemonKind.shutdownOrder {
             await stopManagedDaemon(kind)
         }
 
         restartAttempts.removeAll()
-        isShuttingDown = false
         lastUpdated = Date()
     }
 
     /// Synchronous best-effort shutdown for NSApplication.willTerminateNotification.
     public func stopAllSynchronously() {
-        isShuttingDown = true
+        lifecycleGeneration &+= 1
         isActive = false
-        cancelAllRestartTasks()
+        cancelAllBackgroundTasks()
 
         for kind in DaemonKind.shutdownOrder {
-            guard let handle = handles.removeValue(forKey: kind) else { continue }
+            guard let launch = activeLaunches.removeValue(forKey: kind) else { continue }
+            let handle = launch.handle
             handle.terminate()
             let deadline = Date().addingTimeInterval(0.5)
             while handle.isRunning && Date() < deadline {
@@ -788,7 +957,7 @@ public final class LocalDaemonManager {
     /// Refreshes status by probing health of each helper without spawning new processes.
     public func refreshStatus() async {
         for kind in DaemonKind.allCases {
-            if let handle = handles[kind], handle.isRunning {
+            if let launch = activeLaunches[kind], launch.handle.isRunning {
                 let healthy: Bool
                 if kind == .musterbook {
                     healthy = true
@@ -811,6 +980,10 @@ public final class LocalDaemonManager {
 
     // MARK: - Internal lifecycle
 
+    private func isCurrentGeneration(_ generation: UInt64) -> Bool {
+        isActive && lifecycleGeneration == generation
+    }
+
     private func resolveAllBinaries() -> [DaemonKind: URL] {
         var result: [DaemonKind: URL] = [:]
         for kind in DaemonKind.allCases {
@@ -823,22 +996,37 @@ public final class LocalDaemonManager {
 
     private func startDaemon(
         _ kind: DaemonKind,
+        generation: UInt64,
         resolvedBinaries: [DaemonKind: URL],
-        augmentedPath: String
+        augmentedPath: String,
+        fromRestartTaskID: UUID? = nil
     ) async {
-        restartTasks[kind]?.cancel()
-        restartTasks[kind] = nil
+        guard isCurrentGeneration(generation) else { return }
 
-        if let existing = handles[kind], existing.isRunning {
+        // Never cancel the restart task currently executing this call; only cancel other pending tasks.
+        if let existing = restartTasks[kind] {
+            if let fromRestartTaskID, existing.id == fromRestartTaskID {
+                restartTasks[kind] = nil
+            } else {
+                existing.task.cancel()
+                restartTasks[kind] = nil
+            }
+        }
+        stabilityTasks[kind]?.cancel()
+        stabilityTasks[kind] = nil
+
+        if let existing = activeLaunches[kind], existing.handle.isRunning {
             states[kind] = .running(ownership: .managed)
             return
         }
 
         if await healthProbe.isHealthy(kind) {
+            guard isCurrentGeneration(generation) else { return }
             states[kind] = .running(ownership: .external)
             restartAttempts[kind] = 0
             return
         }
+        guard isCurrentGeneration(generation) else { return }
 
         guard let executable = resolvedBinaries[kind] ?? locator.locate(kind) else {
             states[kind] = .unavailable("\(kind.binaryName) was not found on this Mac.")
@@ -857,12 +1045,15 @@ public final class LocalDaemonManager {
             _ = try? await launcher.runPreflight(
                 executable: executable,
                 arguments: preflightArgs,
-                environment: env
+                environment: env,
+                timeout: configuration.preflightTimeout
             )
+            guard isCurrentGeneration(generation) else { return }
         }
 
         let logFile = configuration.logFileURL(for: kind)
         let args = configuration.launchArguments(for: kind)
+        let launchID = UUID()
 
         do {
             let handle = try launcher.launch(
@@ -873,70 +1064,126 @@ public final class LocalDaemonManager {
                 logFile: logFile
             ) { [weak self] exitStatus in
                 Task { @MainActor [weak self] in
-                    self?.handleProcessTermination(kind: kind, exitStatus: exitStatus)
+                    self?.handleProcessTermination(kind: kind, launchID: launchID, exitStatus: exitStatus)
                 }
             }
-            handles[kind] = handle
+
+            guard isCurrentGeneration(generation) else {
+                handle.terminate()
+                if handle.isRunning { handle.forceKill() }
+                return
+            }
+
+            activeLaunches[kind] = ManagedLaunch(id: launchID, handle: handle, generation: generation)
             writePIDFile(handle.processIdentifier, for: kind)
 
-            let becameHealthy = await waitForHealth(kind: kind, handle: handle)
-            if isShuttingDown { return }
+            let becameHealthy = await waitForHealth(kind: kind, launchID: launchID, generation: generation, handle: handle)
+
+            // If stopAll() or a newer startAll() ran while we waited, terminate this handle cleanly.
+            guard isCurrentGeneration(generation) else {
+                if activeLaunches[kind]?.id == launchID {
+                    activeLaunches[kind] = nil
+                    handle.terminate()
+                    if handle.isRunning { handle.forceKill() }
+                    removePIDFile(for: kind)
+                }
+                return
+            }
+
+            // If termination already fired and handled this launchID, do not overwrite its state.
+            guard activeLaunches[kind]?.id == launchID else { return }
 
             if becameHealthy {
                 states[kind] = .running(ownership: .managed)
-                restartAttempts[kind] = 0
+                scheduleStabilityReset(for: kind, launchID: launchID, generation: generation)
             } else if !handle.isRunning {
-                handles[kind] = nil
-                removePIDFile(for: kind)
-                if case .restarting = states[kind] {
-                    // Termination handler already scheduled a restart.
-                } else if case .failed = states[kind] {
-                    // Already marked failed.
-                } else {
-                    states[kind] = .failed("Exited before becoming ready.")
-                }
+                // Process exited during startup before the async termination callback ran on MainActor.
+                handleProcessTermination(kind: kind, launchID: launchID, exitStatus: handle.exitCode ?? 1)
             } else {
-                await stopManagedDaemon(kind)
-                states[kind] = .failed("Did not respond in time.")
+                await stopManagedDaemon(kind, expectedLaunchID: launchID)
+                if isCurrentGeneration(generation) {
+                    states[kind] = .failed("Did not respond in time.")
+                }
             }
         } catch {
+            guard isCurrentGeneration(generation) else { return }
             states[kind] = .failed(error.localizedDescription)
         }
     }
 
-    private func waitForHealth(kind: DaemonKind, handle: any DaemonProcessHandle) async -> Bool {
+    private func waitForHealth(
+        kind: DaemonKind,
+        launchID: UUID,
+        generation: UInt64,
+        handle: any DaemonProcessHandle
+    ) async -> Bool {
         if kind == .musterbook {
             try? await Task.sleep(for: configuration.processSettleDelay)
-            return handle.isRunning && !isShuttingDown
+            guard isCurrentGeneration(generation), activeLaunches[kind]?.id == launchID else { return false }
+            return handle.isRunning
         }
 
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: configuration.healthTimeout)
         while clock.now < deadline {
-            if isShuttingDown || !handle.isRunning {
+            if !isCurrentGeneration(generation) || activeLaunches[kind]?.id != launchID || !handle.isRunning {
                 return false
             }
             if await healthProbe.isHealthy(kind) {
-                return true
+                guard isCurrentGeneration(generation), activeLaunches[kind]?.id == launchID else { return false }
+                return handle.isRunning
             }
             try? await Task.sleep(for: configuration.healthPollInterval)
         }
-        guard handle.isRunning else { return false }
+        guard isCurrentGeneration(generation), activeLaunches[kind]?.id == launchID, handle.isRunning else {
+            return false
+        }
         return await healthProbe.isHealthy(kind)
     }
 
-    private func stopManagedDaemon(_ kind: DaemonKind) async {
-        restartTasks[kind]?.cancel()
-        restartTasks[kind] = nil
-
-        guard let handle = handles.removeValue(forKey: kind) else {
-            if case .running(.external) = states[kind] {
+    private func scheduleStabilityReset(for kind: DaemonKind, launchID: UUID, generation: UInt64) {
+        stabilityTasks[kind]?.cancel()
+        guard (restartAttempts[kind] ?? 0) > 0 else {
+            stabilityTasks[kind] = nil
+            return
+        }
+        let window = configuration.stabilityWindow
+        stabilityTasks[kind] = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: window)
+            } catch {
                 return
             }
-            states[kind] = .stopped
+            guard let self,
+                  self.isCurrentGeneration(generation),
+                  let current = self.activeLaunches[kind],
+                  current.id == launchID,
+                  current.handle.isRunning else { return }
+            self.restartAttempts[kind] = 0
+        }
+    }
+
+    private func stopManagedDaemon(_ kind: DaemonKind, expectedLaunchID: UUID? = nil) async {
+        if let existing = restartTasks.removeValue(forKey: kind) {
+            existing.task.cancel()
+        }
+        stabilityTasks.removeValue(forKey: kind)?.cancel()
+
+        guard let current = activeLaunches[kind] else {
+            if expectedLaunchID == nil {
+                if case .running(.external) = states[kind] {
+                    return
+                }
+                states[kind] = .stopped
+            }
+            return
+        }
+        if let expectedLaunchID, current.id != expectedLaunchID {
             return
         }
 
+        activeLaunches.removeValue(forKey: kind)
+        let handle = current.handle
         handle.terminate()
 
         let clock = ContinuousClock()
@@ -949,15 +1196,20 @@ public final class LocalDaemonManager {
         }
 
         removePIDFile(for: kind)
-        states[kind] = .stopped
+        if expectedLaunchID == nil {
+            states[kind] = .stopped
+        }
     }
 
-    private func handleProcessTermination(kind: DaemonKind, exitStatus: Int32) {
-        guard handles[kind] != nil else { return }
-        handles[kind] = nil
+    private func handleProcessTermination(kind: DaemonKind, launchID: UUID, exitStatus: Int32) {
+        // Ignore late exit callbacks from superseded or already-stopped launches.
+        guard let current = activeLaunches[kind], current.id == launchID else { return }
+        let generation = current.generation
+        activeLaunches.removeValue(forKey: kind)
+        stabilityTasks.removeValue(forKey: kind)?.cancel()
         removePIDFile(for: kind)
 
-        guard isActive && !isShuttingDown else {
+        guard isCurrentGeneration(generation) else {
             states[kind] = .stopped
             return
         }
@@ -975,26 +1227,40 @@ public final class LocalDaemonManager {
         lastUpdated = Date()
 
         let delay = configuration.restartDelay(forAttempt: nextAttempt)
-        restartTasks[kind]?.cancel()
-        restartTasks[kind] = Task { @MainActor [weak self] in
+        let taskID = UUID()
+        if let existing = restartTasks[kind] {
+            existing.task.cancel()
+        }
+        let task = Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(for: delay)
             } catch {
                 return
             }
-            guard let self, self.isActive, !self.isShuttingDown else { return }
+            guard let self, self.isCurrentGeneration(generation) else { return }
             let resolved = self.resolveAllBinaries()
             let augmentedPath = self.locator.augmentedPath(for: resolved)
-            await self.startDaemon(kind, resolvedBinaries: resolved, augmentedPath: augmentedPath)
+            await self.startDaemon(
+                kind,
+                generation: generation,
+                resolvedBinaries: resolved,
+                augmentedPath: augmentedPath,
+                fromRestartTaskID: taskID
+            )
             self.lastUpdated = Date()
         }
+        restartTasks[kind] = (id: taskID, task: task)
     }
 
-    private func cancelAllRestartTasks() {
-        for task in restartTasks.values {
-            task.cancel()
+    private func cancelAllBackgroundTasks() {
+        for entry in restartTasks.values {
+            entry.task.cancel()
         }
         restartTasks.removeAll()
+        for task in stabilityTasks.values {
+            task.cancel()
+        }
+        stabilityTasks.removeAll()
     }
 
     private func writePIDFile(_ pid: Int32, for kind: DaemonKind) {
