@@ -10,3 +10,5 @@ Config/Signing.local.xcconfig
 Kip.xcodeproj/
 # Made by scripts/build-libtailscale.sh.
 Vendor/Libtailscale.xcframework/
+__pycache__/
+*.pyc
