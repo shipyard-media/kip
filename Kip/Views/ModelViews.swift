@@ -10,42 +10,16 @@ struct ModelMenu: View {
 
     var body: some View {
         if let current = store.model(for: conv) {
-            Menu {
-                if let fallback = store.defaultModel {
-                    Button {
-                        Task { await store.setModel(nil, for: conv) }
-                    } label: {
-                        ModelMenuItemLabel(
-                            title: String(localized: "Use Default (\(fallback.name))"),
-                            subtitle: nil,
-                            selected: store.ownModel(of: conv) == nil
-                        )
-                    }
-                }
-                ForEach(store.modelList.groups) { group in
-                    Section(group.title) {
-                        ForEach(group.models) { model in
-                            Button {
-                                guard model.available else { return }
-                                Task { await store.setModel(model.alias, for: conv) }
-                            } label: {
-                                ModelMenuItemLabel(
-                                    title: model.name,
-                                    subtitle: model.available ? model.provider : model.unavailableReason,
-                                    selected: store.ownModel(of: conv)?.alias == model.alias
-                                )
-                            }
-                            .disabled(!model.available)
-                        }
-                    }
-                }
+            ModelPickerButton(models: store.modelList.models, selectedAlias: store.ownModel(of: conv)?.alias,
+                              fallback: store.defaultModel, conversation: true,
+                              demoScreen: conv == "conv_demo_weather" ? DemoScreen(environment: ProcessInfo.processInfo.environment) : nil) { alias in
+                Task { await store.setModel(alias, for: conv) }
             } label: {
                 label(current)
             }
-            .menuIndicator(.hidden)
             .fixedSize()
             .accessibilityLabel("Model")
-            .accessibilityValue(current.name)
+            .accessibilityValue(current.displayName)
             .accessibilityHint("Picks the model for this conversation.")
             .help("The model for this conversation")
         }
@@ -54,11 +28,11 @@ struct ModelMenu: View {
     @ViewBuilder
     private func label(_ model: AgentModel) -> some View {
         #if os(macOS)
-        Label(model.name, systemImage: "cpu")
+        Label(model.displayName, systemImage: "cpu")
             .labelStyle(.titleAndIcon)
         #else
         HStack(spacing: 3) {
-            Text(model.name)
+            Text(model.displayName)
             Image(systemName: "chevron.down")
                 .font(.caption2.weight(.semibold))
                 .imageScale(.small)
@@ -67,38 +41,6 @@ struct ModelMenu: View {
         .foregroundStyle(.secondary)
         .contentShape(Rectangle())
         #endif
-    }
-}
-
-/// A menu item showing a model's name, subtitle (provider or unavailable reason), and checkmark
-/// when selected.
-private struct ModelMenuItemLabel: View {
-    let title: String
-    let subtitle: String?
-    let selected: Bool
-
-    var body: some View {
-        if selected {
-            Label {
-                text
-            } icon: {
-                Image(systemName: "checkmark")
-            }
-        } else {
-            text
-        }
-    }
-
-    @ViewBuilder
-    private var text: some View {
-        if let subtitle, !subtitle.isEmpty {
-            VStack(alignment: .leading) {
-                Text(title)
-                Text(subtitle)
-            }
-        } else {
-            Text(title)
-        }
     }
 }
 
@@ -225,7 +167,7 @@ struct ModelOfferCard: View {
 
     private var subtitle: String {
         if let current = store.model(for: offer.conv), current.alias != offer.alias {
-            return String(localized: "It answers from your next message. This conversation uses \(current.name) now.")
+            return String(localized: "It answers from your next message. This conversation uses \(current.displayName) now.")
         }
         return String(localized: "It answers from your next message.")
     }
@@ -238,146 +180,28 @@ struct DefaultModelSection: View {
     var body: some View {
         if store.canChooseModels {
             Section {
-                #if os(macOS)
                 LabeledContent("Default Model") {
-                    Menu {
-                        ForEach(store.modelList.groups) { group in
-                            Section(group.title) {
-                                ForEach(group.models) { model in
-                                    Button {
-                                        guard model.available else { return }
-                                        Task { await store.setDefaultModel(model.alias) }
-                                    } label: {
-                                        ModelMenuItemLabel(
-                                            title: model.name,
-                                            subtitle: model.available ? model.provider : model.unavailableReason,
-                                            selected: store.defaultModel?.alias == model.alias
-                                        )
-                                    }
-                                    .disabled(!model.available)
-                                }
-                            }
-                        }
+                    ModelPickerButton(models: store.modelList.models, selectedAlias: store.defaultModel?.alias) { alias in
+                        if let alias { Task { await store.setDefaultModel(alias) } }
                     } label: {
-                        Text(store.defaultModel?.name ?? String(localized: "Choose a Model"))
+                        HStack(spacing: 4) {
+                            Text(store.defaultModel?.displayName ?? String(localized: "Choose a Model"))
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }
                     }
                     .accessibilityLabel("Default Model")
-                    .accessibilityValue(store.defaultModel?.name ?? "")
+                    .accessibilityValue(store.defaultModel?.displayName ?? "")
                 }
-
-                if let current = store.defaultModel, !current.available, let reason = current.unavailableReason {
+                if let reason = store.defaultModel?.unavailableReason {
                     Label(reason, systemImage: "exclamationmark.triangle")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-
-                let unavailable = store.modelList.models.filter { !$0.available }
-                if !unavailable.isEmpty {
-                    DisclosureGroup("Unavailable Models (\(unavailable.count))") {
-                        ForEach(unavailable) { model in
-                            UnavailableModelRow(model: model)
-                        }
-                    }
-                }
-                #else
-                NavigationLink {
-                    DefaultModelListView()
-                } label: {
-                    LabeledContent("Default Model") {
-                        Text(store.defaultModel?.name ?? String(localized: "Choose"))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                #endif
             } header: {
                 Text("Model")
             } footer: {
                 Text("New conversations start with this model. To use another model in one conversation, tap the model's name under its title.")
             }
         }
-    }
-}
-
-/// Full grouped picker shown from iOS Settings › General › Default Model.
-private struct DefaultModelListView: View {
-    @Environment(ChatStore.self) private var store
-
-    var body: some View {
-        Form {
-            ForEach(store.modelList.groups) { group in
-                Section(group.title) {
-                    ForEach(group.models) { model in
-                        if model.available {
-                            Button {
-                                Task { await store.setDefaultModel(model.alias) }
-                            } label: {
-                                HStack(alignment: .center, spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(model.name)
-                                            .foregroundStyle(.primary)
-                                        if let provider = model.provider, !provider.isEmpty {
-                                            Text(provider)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    if store.defaultModel?.alias == model.alias {
-                                        Image(systemName: "checkmark")
-                                            .fontWeight(.semibold)
-                                            .foregroundStyle(.tint)
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(store.defaultModel?.alias == model.alias ? .isSelected : [])
-                        } else {
-                            UnavailableModelRow(
-                                model: model,
-                                selected: store.defaultModel?.alias == model.alias
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        .navigationTitle("Default Model")
-    }
-}
-
-/// A dimmed, non-selectable row explaining why a model isn't available right now.
-private struct UnavailableModelRow: View {
-    let model: AgentModel
-    var selected: Bool = false
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(model.name)
-                        .foregroundStyle(.secondary)
-                    if let provider = model.provider, !provider.isEmpty {
-                        Text(provider)
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                if let reason = model.unavailableReason {
-                    Text(reason)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer()
-            if selected {
-                Image(systemName: "checkmark")
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Unavailable")
     }
 }
