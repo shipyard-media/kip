@@ -22,15 +22,22 @@ struct WorkLine: View {
 
     var body: some View {
         let steps = self.steps
+        // Nothing to show yet (Kip has just started and hasn't done anything): the line isn't a
+        // button. It used to be a disabled button, and a disabled button fades its whole label,
+        // which made the boat beside "Kip is on it" look dim, most of all in dark mode.
+        let canExpand = !(steps.isEmpty && records.isEmpty)
         VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.snappy) { expanded.toggle() }
-            } label: {
+            if canExpand {
+                Button {
+                    withAnimation(.snappy) { expanded.toggle() }
+                } label: {
+                    summary(steps)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(expanded ? Text("Hides the steps") : Text("Shows each step"))
+            } else {
                 summary(steps)
             }
-            .buttonStyle(.plain)
-            .disabled(steps.isEmpty && records.isEmpty)
-            .accessibilityHint(expanded ? Text("Hides the steps") : Text("Shows each step"))
 
             if expanded {
                 StepList(steps: steps, records: records)
