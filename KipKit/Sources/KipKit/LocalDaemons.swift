@@ -485,11 +485,18 @@ public struct LiveDaemonProcessInspector: DaemonProcessInspecting {
         }.value
     }
 
-    /// Matches tokens against a command line by checking executable basename or arguments.
+    /// Matches a command line on whole whitespace-separated tokens: the executable's file name
+    /// must equal the first token (e.g. "musterbook"), and each remaining token must appear as a
+    /// whole argument (e.g. "watch"). Plain substring matching would wrongly match unrelated
+    /// commands such as "less /tmp/musterbook/watch.log".
     public static func commandLine(_ line: String, matches tokens: [String]) -> Bool {
         guard !line.isEmpty, !tokens.isEmpty else { return false }
-        let lower = line.lowercased()
-        return tokens.allSatisfy { lower.contains($0.lowercased()) }
+        let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        guard let executable = parts.first else { return false }
+        let executableName = (executable as NSString).lastPathComponent.lowercased()
+        guard executableName == tokens[0].lowercased() else { return false }
+        let arguments = Set(parts.dropFirst().map { $0.lowercased() })
+        return tokens.dropFirst().allSatisfy { arguments.contains($0.lowercased()) }
     }
 
     private static func runPS(arguments: [String]) -> String? {
@@ -743,10 +750,26 @@ public struct LiveDaemonProcessLauncher: DaemonProcessLaunching {
         final class OnceBox: @unchecked Sendable {
             private let lock = NSLock()
             private var continuation: CheckedContinuation<Void, Error>?
-            func set(_ c: CheckedContinuation<Void, Error>) { lock.withLock { continuation = c } }
+            /// A result that arrived before the continuation was stored (e.g. cancellation).
+            private var earlyResult: Result<Void, Error>?
+            private var finished = false
+            func set(_ c: CheckedContinuation<Void, Error>) {
+                let early: Result<Void, Error>? = lock.withLock {
+                    defer { earlyResult = nil }
+                    return earlyResult
+                }
+                if let early {
+                    c.resume(with: early)
+                } else {
+                    lock.withLock { continuation = c }
+                }
+            }
             func resume(with result: Result<Void, Error>) {
                 let cont: CheckedContinuation<Void, Error>? = lock.withLock {
+                    guard !finished else { return nil }
+                    finished = true
                     defer { continuation = nil }
+                    if continuation == nil { earlyResult = result }
                     return continuation
                 }
                 cont?.resume(with: result)
@@ -770,6 +793,12 @@ public struct LiveDaemonProcessLauncher: DaemonProcessLaunching {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 box.set(continuation)
+                // If the task was already cancelled before the continuation was stored, the
+                // cancellation handler ran with nothing to resume; don't start the process and hang.
+                if Task.isCancelled {
+                    box.resume(with: .failure(CancellationError()))
+                    return
+                }
                 process.terminationHandler = { proc in
                     if proc.terminationStatus == 0 {
                         box.resume(with: .success(()))
@@ -785,6 +814,11 @@ public struct LiveDaemonProcessLauncher: DaemonProcessLaunching {
                     try process.run()
                 } catch {
                     box.resume(with: .failure(error))
+                    return
+                }
+                // Cancelled while launching: stop it so termination resumes promptly.
+                if Task.isCancelled, process.isRunning {
+                    process.terminate()
                 }
             }
         } onCancel: {
@@ -863,6 +897,8 @@ public final class LocalDaemonManager {
         let id: UUID
         let handle: any DaemonProcessHandle
         let generation: UInt64
+        /// True while this launch is being stopped on purpose; its exit must not trigger a restart.
+        var stopping: Bool = false
     }
 
     private var activeLaunches: [DaemonKind: ManagedLaunch] = [:]
@@ -871,6 +907,14 @@ public final class LocalDaemonManager {
     private var restartAttempts: [DaemonKind: Int] = [:]
     private var lifecycleGeneration: UInt64 = 0
     private var isActive = false
+    /// Terminal: set by stopAllSynchronously() on quit. Nothing starts afterwards.
+    private var isTerminating = false
+    /// Kinds whose startDaemon is currently in progress, so concurrent starts never spawn duplicates.
+    private var startsInProgress: Set<DaemonKind> = []
+    private var startWaiters: [DaemonKind: [CheckedContinuation<Void, Never>]] = [:]
+    /// Number of stopAll() calls still waiting for helpers to exit.
+    private var stopsInFlight = 0
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init(
         configuration: DaemonConfiguration = .standard(),
@@ -888,9 +932,22 @@ public final class LocalDaemonManager {
     /// Starts all three helpers in dependency order (exeat -> musterbook -> planloopd).
     /// Safe to call repeatedly; already-running helpers are adopted without spawning duplicates.
     public func startAll() async {
-        lifecycleGeneration &+= 1
+        // A start requested while stopAll() is still waiting for helpers to exit runs after the
+        // stop finishes, so the stop can't adopt-then-kill or clobber the new launches.
+        while stopsInFlight > 0 {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                stopWaiters.append(cont)
+            }
+        }
+        guard !isTerminating else { return }
+        // Only bump the generation on a stopped -> active transition. Repeated or concurrent
+        // startAll() calls while already active keep the current generation, so existing launches
+        // stay supervised and an earlier in-flight start never sees itself as stale.
+        if !isActive {
+            lifecycleGeneration &+= 1
+            isActive = true
+        }
         let generation = lifecycleGeneration
-        isActive = true
         defer { lastUpdated = Date() }
 
         try? FileManager.default.createDirectory(at: configuration.runtimeDir, withIntermediateDirectories: true)
@@ -912,6 +969,7 @@ public final class LocalDaemonManager {
     /// Stops all Kip-managed helpers gracefully in reverse order (planloopd -> musterbook -> exeat).
     /// Externally running helpers are left untouched.
     public func stopAll() async {
+        stopsInFlight += 1
         lifecycleGeneration &+= 1
         isActive = false
         cancelAllBackgroundTasks()
@@ -922,10 +980,20 @@ public final class LocalDaemonManager {
 
         restartAttempts.removeAll()
         lastUpdated = Date()
+        stopsInFlight -= 1
+        if stopsInFlight == 0 {
+            let waiters = stopWaiters
+            stopWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+        }
     }
 
     /// Synchronous best-effort shutdown for NSApplication.willTerminateNotification.
     public func stopAllSynchronously() {
+        isTerminating = true
+        let quitWaiters = stopWaiters
+        stopWaiters.removeAll()
+        for waiter in quitWaiters { waiter.resume() }
         lifecycleGeneration &+= 1
         isActive = false
         cancelAllBackgroundTasks()
@@ -933,6 +1001,7 @@ public final class LocalDaemonManager {
         for kind in DaemonKind.shutdownOrder {
             guard let launch = activeLaunches.removeValue(forKey: kind) else { continue }
             let handle = launch.handle
+            // Also covers launches still exiting from an in-progress stopManagedDaemon.
             handle.terminate()
             let deadline = Date().addingTimeInterval(0.5)
             while handle.isRunning && Date() < deadline {
@@ -950,7 +1019,13 @@ public final class LocalDaemonManager {
 
     /// Restarts Kip-managed helpers and re-probes any external ones.
     public func restartAll() async {
+        guard !isTerminating else { return }
+        let generationBeforeStop = lifecycleGeneration
         await stopAll()
+        // If quit (stopAllSynchronously) or another stop/start happened while stopping, don't
+        // spawn helpers again.
+        guard !isTerminating else { return }
+        guard !isActive, lifecycleGeneration == generationBeforeStop &+ 1 else { return }
         await startAll()
     }
 
@@ -994,6 +1069,30 @@ public final class LocalDaemonManager {
         return result
     }
 
+    private func beginStart(_ kind: DaemonKind) async {
+        while startsInProgress.contains(kind) {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                startWaiters[kind, default: []].append(cont)
+            }
+        }
+        startsInProgress.insert(kind)
+    }
+
+    private func endStart(_ kind: DaemonKind) {
+        startsInProgress.remove(kind)
+        let waiters = startWaiters.removeValue(forKey: kind) ?? []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Waits (bounded) until a launch that is being stopped has finished exiting.
+    private func waitForStoppingLaunchToExit(_ kind: DaemonKind, launchID: UUID) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: configuration.gracefulShutdownTimeout + .seconds(1))
+        while clock.now < deadline, let current = activeLaunches[kind], current.id == launchID {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     private func startDaemon(
         _ kind: DaemonKind,
         generation: UInt64,
@@ -1002,6 +1101,15 @@ public final class LocalDaemonManager {
         fromRestartTaskID: UUID? = nil
     ) async {
         guard isCurrentGeneration(generation) else { return }
+        await beginStart(kind)
+        defer { endStart(kind) }
+        guard isCurrentGeneration(generation) else { return }
+
+        // A previous launch may still be exiting from a stop; wait for it before starting anew.
+        if let existing = activeLaunches[kind], existing.stopping {
+            await waitForStoppingLaunchToExit(kind, launchID: existing.id)
+            guard isCurrentGeneration(generation) else { return }
+        }
 
         // Never cancel the restart task currently executing this call; only cancel other pending tasks.
         if let existing = restartTasks[kind] {
@@ -1068,24 +1176,22 @@ public final class LocalDaemonManager {
                 }
             }
 
-            guard isCurrentGeneration(generation) else {
-                handle.terminate()
-                if handle.isRunning { handle.forceKill() }
-                return
-            }
-
             activeLaunches[kind] = ManagedLaunch(id: launchID, handle: handle, generation: generation)
             writePIDFile(handle.processIdentifier, for: kind)
+
+            guard isCurrentGeneration(generation) else {
+                // A stop raced the spawn: keep it tracked (as stopping) until it exits, so quit
+                // can still force-kill it.
+                await stopManagedDaemon(kind, expectedLaunchID: launchID)
+                return
+            }
 
             let becameHealthy = await waitForHealth(kind: kind, launchID: launchID, generation: generation, handle: handle)
 
             // If stopAll() or a newer startAll() ran while we waited, terminate this handle cleanly.
             guard isCurrentGeneration(generation) else {
                 if activeLaunches[kind]?.id == launchID {
-                    activeLaunches[kind] = nil
-                    handle.terminate()
-                    if handle.isRunning { handle.forceKill() }
-                    removePIDFile(for: kind)
+                    await stopManagedDaemon(kind, expectedLaunchID: launchID)
                 }
                 return
             }
@@ -1169,7 +1275,7 @@ public final class LocalDaemonManager {
         }
         stabilityTasks.removeValue(forKey: kind)?.cancel()
 
-        guard let current = activeLaunches[kind] else {
+        guard var current = activeLaunches[kind] else {
             if expectedLaunchID == nil {
                 if case .running(.external) = states[kind] {
                     return
@@ -1182,9 +1288,16 @@ public final class LocalDaemonManager {
             return
         }
 
-        activeLaunches.removeValue(forKey: kind)
+        // Keep the exiting launch tracked until it has actually exited, so quit
+        // (stopAllSynchronously) can still force-kill it and its exit callback is recognized.
+        let alreadyStopping = current.stopping
+        current.stopping = true
+        activeLaunches[kind] = current
         let handle = current.handle
-        handle.terminate()
+        let pid = handle.processIdentifier
+        if !alreadyStopping {
+            handle.terminate()
+        }
 
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: configuration.gracefulShutdownTimeout)
@@ -1193,10 +1306,19 @@ public final class LocalDaemonManager {
         }
         if handle.isRunning {
             handle.forceKill()
+            let killDeadline = clock.now.advanced(by: .seconds(1))
+            while handle.isRunning && clock.now < killDeadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
         }
 
-        removePIDFile(for: kind)
-        if expectedLaunchID == nil {
+        // Only clean up if this launch is still the tracked one; a newer launch (or quit)
+        // may have replaced or removed it meanwhile.
+        guard activeLaunches[kind]?.id == current.id else { return }
+        activeLaunches.removeValue(forKey: kind)
+        removePIDFile(for: kind, ownedBy: pid)
+        if expectedLaunchID == nil || !isActive {
+            if case .running(.external) = states[kind] { return }
             states[kind] = .stopped
         }
     }
@@ -1204,10 +1326,14 @@ public final class LocalDaemonManager {
     private func handleProcessTermination(kind: DaemonKind, launchID: UUID, exitStatus: Int32) {
         // Ignore late exit callbacks from superseded or already-stopped launches.
         guard let current = activeLaunches[kind], current.id == launchID else { return }
+        if current.stopping {
+            // Being stopped on purpose; stopManagedDaemon (or quit) finishes cleanup.
+            return
+        }
         let generation = current.generation
         activeLaunches.removeValue(forKey: kind)
         stabilityTasks.removeValue(forKey: kind)?.cancel()
-        removePIDFile(for: kind)
+        removePIDFile(for: kind, ownedBy: current.handle.processIdentifier)
 
         guard isCurrentGeneration(generation) else {
             states[kind] = .stopped
@@ -1270,8 +1396,13 @@ public final class LocalDaemonManager {
         try? "\(pid)\n".write(to: url, atomically: true, encoding: .utf8)
     }
 
-    private func removePIDFile(for kind: DaemonKind) {
-        try? FileManager.default.removeItem(at: configuration.pidFileURL(for: kind))
+    private func removePIDFile(for kind: DaemonKind, ownedBy pid: Int32? = nil) {
+        let url = configuration.pidFileURL(for: kind)
+        if let pid, let recorded = LiveDaemonHealthProbe.readPID(from: url), recorded != pid {
+            // A newer launch wrote this PID file; leave it alone.
+            return
+        }
+        try? FileManager.default.removeItem(at: url)
     }
 }
 

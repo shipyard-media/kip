@@ -879,6 +879,273 @@ final class LocalDaemonsTests: XCTestCase {
         }
     }
 
+
+    // MARK: - Review 6427286607 regression tests
+
+    @MainActor
+    func testRepeatedStartAllKeepsCrashSupervision() async throws {
+        let root = try makeTempDir()
+        let bundle = try makeBundledHelpers(in: root)
+        let probe = FakeHealthProbe()
+        let launcher = FakeLauncher()
+        launcher.healthProbe = probe
+
+        let manager = LocalDaemonManager(
+            configuration: makeTestConfig(root: root),
+            locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": ""]),
+            healthProbe: probe,
+            launcher: launcher
+        )
+
+        await manager.startAll()
+        // Repeated starts (e.g. Settings "Start Services", a second window) must not spawn duplicates.
+        await manager.startAll()
+        await manager.startAll()
+        for kind in DaemonKind.allCases {
+            XCTAssertEqual(launcher.launchCount(for: kind), 1)
+        }
+        XCTAssertTrue(manager.status.isHealthy)
+
+        // A crash after repeated starts must still be restarted.
+        probe.setHealthy(.planloopd, false)
+        launcher.latestHandle(for: .planloopd)?.simulateCrash(exitStatus: 1)
+        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
+        while ContinuousClock().now < deadline {
+            if launcher.launchCount(for: .planloopd) >= 2 && manager.states[.planloopd] == .running(ownership: .managed) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(launcher.launchCount(for: .planloopd), 2)
+        XCTAssertEqual(manager.states[.planloopd], .running(ownership: .managed))
+
+        await manager.stopAll()
+    }
+
+    @MainActor
+    func testConcurrentStartAllDoesNotDuplicateOrKillRunningHelpers() async throws {
+        let root = try makeTempDir()
+        let bundle = try makeBundledHelpers(in: root)
+        let probe = FakeHealthProbe()
+        let launcher = FakeLauncher()
+        launcher.healthProbe = probe
+
+        // Hold the first startAll inside musterbook preflight while a second startAll runs.
+        let entered = expectation(description: "preflight entered")
+        entered.assertForOverFulfill = false
+        launcher.onPreflightHook = {
+            entered.fulfill()
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+
+        let manager = LocalDaemonManager(
+            configuration: makeTestConfig(root: root),
+            locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": ""]),
+            healthProbe: probe,
+            launcher: launcher
+        )
+
+        let first = Task { await manager.startAll() }
+        await fulfillment(of: [entered], timeout: 2.0)
+        await manager.startAll()
+        await first.value
+        try await Task.sleep(for: .milliseconds(100))
+
+        for kind in DaemonKind.allCases {
+            XCTAssertEqual(launcher.launchCount(for: kind), 1, "\(kind) should be launched exactly once")
+            XCTAssertFalse(launcher.latestHandle(for: kind)?.wasTerminated ?? true, "\(kind) must not be killed by an overlapping start")
+            XCTAssertEqual(manager.states[kind], .running(ownership: .managed))
+        }
+
+        // Supervision still works after concurrent starts.
+        probe.setHealthy(.exeat, false)
+        launcher.latestHandle(for: .exeat)?.simulateCrash(exitStatus: 1)
+        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
+        while ContinuousClock().now < deadline {
+            if launcher.launchCount(for: .exeat) >= 2 && manager.states[.exeat] == .running(ownership: .managed) { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(launcher.launchCount(for: .exeat), 2)
+        XCTAssertEqual(manager.states[.exeat], .running(ownership: .managed))
+
+        await manager.stopAll()
+    }
+
+    @MainActor
+    func testRestartAllDoesNotStartAgainAfterQuit() async throws {
+        let root = try makeTempDir()
+        let bundle = try makeBundledHelpers(in: root)
+        let probe = FakeHealthProbe()
+        let launcher = FakeLauncher()
+        launcher.healthProbe = probe
+
+        let manager = LocalDaemonManager(
+            configuration: makeTestConfig(root: root),
+            locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": ""]),
+            healthProbe: probe,
+            launcher: launcher
+        )
+
+        await manager.startAll()
+        for kind in DaemonKind.allCases {
+            launcher.latestHandle(for: kind)?.ignoreSIGTERM = true
+        }
+        let before = Dictionary(uniqueKeysWithValues: DaemonKind.allCases.map { ($0, launcher.launchCount(for: $0)) })
+
+        // Restart is suspended inside stopAll waiting for helpers that ignore SIGTERM.
+        let restart = Task { await manager.restartAll() }
+        try await Task.sleep(for: .milliseconds(40))
+        // App quit while restartAll is stopping.
+        manager.stopAllSynchronously()
+        await restart.value
+        try await Task.sleep(for: .milliseconds(50))
+
+        for kind in DaemonKind.allCases {
+            XCTAssertEqual(launcher.launchCount(for: kind), before[kind], "\(kind) must not be spawned during quit")
+            XCTAssertFalse(launcher.latestHandle(for: kind)?.isRunning ?? false)
+        }
+        await manager.startAll()
+        for kind in DaemonKind.allCases {
+            XCTAssertEqual(launcher.launchCount(for: kind), before[kind], "startAll after quit must be a no-op")
+        }
+    }
+
+    @MainActor
+    func testQuitForceKillsLaunchStillExitingFromStop() async throws {
+        let root = try makeTempDir()
+        let bundle = try makeBundledHelpers(in: root)
+        let probe = FakeHealthProbe()
+        let launcher = FakeLauncher()
+        launcher.healthProbe = probe
+
+        var cfg = makeTestConfig(root: root)
+        cfg = DaemonConfiguration(
+            exeatStateDir: cfg.exeatStateDir,
+            exeatHealthURL: nil,
+            musterbookHome: cfg.musterbookHome,
+            planloopListen: cfg.planloopListen,
+            planloopHealthURL: cfg.planloopHealthURL,
+            planloopSocket: nil,
+            runtimeDir: cfg.runtimeDir,
+            healthTimeout: .milliseconds(300),
+            healthPollInterval: .milliseconds(15),
+            processSettleDelay: .milliseconds(15),
+            gracefulShutdownTimeout: .seconds(3)
+        )
+
+        let manager = LocalDaemonManager(
+            configuration: cfg,
+            locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": ""]),
+            healthProbe: probe,
+            launcher: launcher
+        )
+
+        await manager.startAll()
+        for kind in DaemonKind.allCases {
+            launcher.latestHandle(for: kind)?.ignoreSIGTERM = true
+        }
+        let handles = Dictionary(uniqueKeysWithValues: DaemonKind.allCases.map { ($0, launcher.latestHandle(for: $0)!) })
+
+        let stop = Task { await manager.stopAll() }
+        try await Task.sleep(for: .milliseconds(60))
+        // Helpers are still exiting (ignoring SIGTERM) and must still be tracked.
+        for kind in DaemonKind.allCases {
+            XCTAssertTrue(handles[kind]!.isRunning)
+        }
+        manager.stopAllSynchronously()
+        for kind in DaemonKind.allCases {
+            XCTAssertTrue(handles[kind]!.wasForceKilled, "quit must force-kill \(kind) while it is still exiting")
+            XCTAssertFalse(handles[kind]!.isRunning)
+        }
+        await stop.value
+    }
+
+    @MainActor
+    func testStartDuringStopWaitsAndKeepsNewLaunchPIDFileAndState() async throws {
+        let root = try makeTempDir()
+        let bundle = try makeBundledHelpers(in: root)
+        let probe = FakeHealthProbe()
+        let launcher = FakeLauncher()
+        launcher.healthProbe = probe
+
+        let base = makeTestConfig(root: root)
+        let cfg = DaemonConfiguration(
+            exeatStateDir: base.exeatStateDir,
+            exeatHealthURL: nil,
+            musterbookHome: base.musterbookHome,
+            planloopListen: base.planloopListen,
+            planloopHealthURL: base.planloopHealthURL,
+            planloopSocket: nil,
+            runtimeDir: base.runtimeDir,
+            healthTimeout: .milliseconds(300),
+            healthPollInterval: .milliseconds(15),
+            processSettleDelay: .milliseconds(15),
+            gracefulShutdownTimeout: .milliseconds(600)
+        )
+
+        let manager = LocalDaemonManager(
+            configuration: cfg,
+            locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": ""]),
+            healthProbe: probe,
+            launcher: launcher
+        )
+
+        await manager.startAll()
+        for kind in DaemonKind.allCases {
+            launcher.latestHandle(for: kind)?.ignoreSIGTERM = true
+        }
+        let oldHandles = Dictionary(uniqueKeysWithValues: DaemonKind.allCases.map { ($0, launcher.latestHandle(for: $0)!) })
+
+        let stop = Task { await manager.stopAll() }
+        try await Task.sleep(for: .milliseconds(50))
+        // The old helpers are exiting, so health probes no longer see them.
+        for kind in DaemonKind.allCases { probe.setHealthy(kind, false) }
+        // Start again while the old helpers are still exiting.
+        let start = Task { await manager.startAll() }
+        await stop.value
+        await start.value
+        try await Task.sleep(for: .milliseconds(100))
+
+        for kind in DaemonKind.allCases {
+            XCTAssertFalse(oldHandles[kind]!.isRunning, "old \(kind) should have exited")
+            XCTAssertEqual(launcher.launchCount(for: kind), 2, "\(kind) should be relaunched once after stop")
+            XCTAssertEqual(manager.states[kind], .running(ownership: .managed), "\(kind) state must not be clobbered by the old stop")
+            let pidFile = cfg.pidFileURL(for: kind)
+            let recorded = LiveDaemonHealthProbe.readPID(from: pidFile)
+            XCTAssertEqual(recorded, launcher.latestHandle(for: kind)?.processIdentifier, "\(kind) PID file must belong to the new launch")
+        }
+
+        await manager.stopAll()
+    }
+
+    func testMusterbookCommandMatchingUsesWholeTokens() {
+        XCTAssertTrue(LiveDaemonProcessInspector.commandLine("/opt/homebrew/bin/musterbook watch", matches: ["musterbook", "watch"]))
+        XCTAssertTrue(LiveDaemonProcessInspector.commandLine("musterbook --root /Users/example/Musterbook watch", matches: ["musterbook", "watch"]))
+        XCTAssertFalse(LiveDaemonProcessInspector.commandLine("less /tmp/musterbook/watch.log", matches: ["musterbook", "watch"]))
+        XCTAssertFalse(LiveDaemonProcessInspector.commandLine("vim musterbook-watch.md", matches: ["musterbook", "watch"]))
+        XCTAssertFalse(LiveDaemonProcessInspector.commandLine("/opt/homebrew/bin/musterbook mcp", matches: ["musterbook", "watch"]))
+        XCTAssertFalse(LiveDaemonProcessInspector.commandLine("musterbook watchful", matches: ["musterbook", "watch"]))
+    }
+
+    func testPreflightCancelledBeforeStartDoesNotHang() async throws {
+        let root = try makeTempDir()
+        let script = root.appendingPathComponent("slow-init")
+        try makeExecutable(at: script, contents: "#!/bin/sh\nsleep 5\n")
+        let launcher = LiveDaemonProcessLauncher()
+        let task = Task {
+            // Make sure the task is cancelled before runPreflight stores its continuation.
+            while !Task.isCancelled { await Task.yield() }
+            try await launcher.runPreflight(executable: script, arguments: [], environment: [:], timeout: .seconds(10))
+        }
+        task.cancel()
+        let finished = expectation(description: "preflight returned")
+        Task {
+            _ = try? await task.value
+            finished.fulfill()
+        }
+        await fulfillment(of: [finished], timeout: 3.0)
+    }
+
     private func findFreeLoopbackPort() throws -> UInt16 {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw NSError(domain: "Test", code: 1) }
