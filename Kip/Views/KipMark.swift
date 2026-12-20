@@ -81,10 +81,16 @@ struct KipMark: View {
             }
     }
 
+    /// True once the transparent working clip has drawn a frame.
+    @State private var workingClipReady = false
+
     /// The boat with no tile behind it: the transparent still, with the transparent working
-    /// clip over it while Kip works (unless Reduce Motion is on).
+    /// clip over it while Kip works (unless Reduce Motion is on). The clip is transparent, so
+    /// the still is hidden once the clip has drawn its first frame; until then, and whenever
+    /// the clip isn't playing, the still shows, so there's never a blank or doubled boat.
     private var bareBoat: some View {
-        Group {
+        let showsWorkingClip = !reduceMotion && mood == .working && KipClip.url(.workingAlpha) != nil
+        return Group {
             if let still = KipAlphaArt.still {
                 Image(decorative: still, scale: 1)
                     .resizable()
@@ -94,11 +100,15 @@ struct KipMark: View {
                 Color.clear
             }
         }
+        .opacity(showsWorkingClip && workingClipReady ? 0 : 1)
         .overlay {
-            if !reduceMotion, mood == .working, let url = KipClip.url(.workingAlpha) {
-                LoopingVideo(url: url)
+            if showsWorkingClip, let url = KipClip.url(.workingAlpha) {
+                LoopingVideo(url: url) { ready in workingClipReady = ready }
                     .id(url)
             }
+        }
+        .onChange(of: showsWorkingClip) { _, shows in
+            if !shows { workingClipReady = false }
         }
     }
 
@@ -145,21 +155,29 @@ enum KipAlphaArt {
 /// A short clip playing on a loop, silently, with no controls: for the boat.
 struct LoopingVideo: View {
     let url: URL
+    /// Told when the clip's layer starts or stops showing frames, if anyone needs to know.
+    var onReadyForDisplay: ((Bool) -> Void)? = nil
 
     var body: some View {
-        PlayerLayerView(url: url)
+        PlayerLayerView(url: url, onReadyForDisplay: onReadyForDisplay)
     }
 }
 
 #if os(macOS)
 private struct PlayerLayerView: NSViewRepresentable {
     let url: URL
+    var onReadyForDisplay: ((Bool) -> Void)?
 
     func makeNSView(context: Context) -> PlayerHostView {
-        PlayerHostView(url: url)
+        let view = PlayerHostView(url: url)
+        view.onReadyForDisplay = onReadyForDisplay
+        view.watchReadyForDisplay()
+        return view
     }
 
-    func updateNSView(_ view: PlayerHostView, context: Context) {}
+    func updateNSView(_ view: PlayerHostView, context: Context) {
+        view.onReadyForDisplay = onReadyForDisplay
+    }
 
     static func dismantleNSView(_ view: PlayerHostView, coordinator: ()) {
         view.stop()
@@ -168,6 +186,21 @@ private struct PlayerLayerView: NSViewRepresentable {
 
 final class PlayerHostView: NSView {
     private let looper: Looper
+    var onReadyForDisplay: ((Bool) -> Void)?
+    private var readyObservation: NSKeyValueObservation?
+
+    func watchReadyForDisplay() {
+        guard onReadyForDisplay != nil, let layer = layer as? AVPlayerLayer else { return }
+        readyObservation = layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+            self?.reportReady(layer.isReadyForDisplay)
+        }
+    }
+
+    /// Reports on the next main-queue turn, so it never changes SwiftUI state mid-update.
+    func reportReady(_ ready: Bool) {
+        guard let callback = onReadyForDisplay else { return }
+        DispatchQueue.main.async { callback(ready) }
+    }
 
     init(url: URL) {
         looper = Looper(url: url)
@@ -187,12 +220,18 @@ final class PlayerHostView: NSView {
 #else
 private struct PlayerLayerView: UIViewRepresentable {
     let url: URL
+    var onReadyForDisplay: ((Bool) -> Void)?
 
     func makeUIView(context: Context) -> PlayerHostView {
-        PlayerHostView(url: url)
+        let view = PlayerHostView(url: url)
+        view.onReadyForDisplay = onReadyForDisplay
+        view.watchReadyForDisplay()
+        return view
     }
 
-    func updateUIView(_ view: PlayerHostView, context: Context) {}
+    func updateUIView(_ view: PlayerHostView, context: Context) {
+        view.onReadyForDisplay = onReadyForDisplay
+    }
 
     static func dismantleUIView(_ view: PlayerHostView, coordinator: ()) {
         view.stop()
@@ -201,6 +240,21 @@ private struct PlayerLayerView: UIViewRepresentable {
 
 final class PlayerHostView: UIView {
     private var looper: Looper?
+    var onReadyForDisplay: ((Bool) -> Void)?
+    private var readyObservation: NSKeyValueObservation?
+
+    func watchReadyForDisplay() {
+        guard onReadyForDisplay != nil, let layer = layer as? AVPlayerLayer else { return }
+        readyObservation = layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+            self?.reportReady(layer.isReadyForDisplay)
+        }
+    }
+
+    /// Reports on the next main-queue turn, so it never changes SwiftUI state mid-update.
+    func reportReady(_ ready: Bool) {
+        guard let callback = onReadyForDisplay else { return }
+        DispatchQueue.main.async { callback(ready) }
+    }
 
     override class var layerClass: AnyClass { AVPlayerLayer.self }
 
