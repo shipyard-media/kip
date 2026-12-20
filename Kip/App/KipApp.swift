@@ -14,6 +14,8 @@ struct KipApp: App {
     #if os(macOS)
     /// Opens pages the agent made, out of sight, so it knows they work before showing them.
     @State private var pageChecker = PageChecker()
+    /// Starts and supervises Kip's local helpers (exeat, musterbook, planloopd) on this Mac.
+    @State private var localServices = LocalServicesController()
     #endif
     @Environment(\.scenePhase) private var scenePhase
 
@@ -25,6 +27,9 @@ struct KipApp: App {
                 .environment(network)
                 .environment(dictation)
                 .environment(notifications)
+                #if os(macOS)
+                .environment(localServices)
+                #endif
                 .task {
                     // Before any clip plays, so Kip never pauses music playing in other apps.
                     AudioSessionSetup.mixWithOthers()
@@ -38,6 +43,12 @@ struct KipApp: App {
                     store.start()
                     #if os(macOS)
                     pageChecker.start(with: store)
+                    Task {
+                        await localServices.start()
+                        if localServices.status.isHealthy {
+                            await store.refreshHealth()
+                        }
+                    }
                     #endif
                 }
                 #if os(macOS)
@@ -54,6 +65,9 @@ struct KipApp: App {
                     if phase == .active {
                         network.wake()
                         Task {
+                            #if os(macOS)
+                            await localServices.refresh()
+                            #endif
                             await notifications.refresh()
                             await store.refreshSchedule()
                             notifications.sync(from: store)
@@ -103,6 +117,7 @@ struct KipApp: App {
                 .environment(network)
                 .environment(dictation)
                 .environment(notifications)
+                .environment(localServices)
         }
         #endif
     }

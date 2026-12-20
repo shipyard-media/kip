@@ -74,9 +74,8 @@ targets:
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
         # The Go runtime inside the Tailscale library needs these.
         OTHER_LDFLAGS: ["$(inherited)", "-lresolv", "-framework", "Security", "-framework", "CoreFoundation", "-framework", "SystemConfiguration"]
-        # The Mac app is sandboxed: outgoing connections, listening for Kip's private network
-        # (its own loopback proxy, and phones reaching the agent through it), and reading the
-        # files you choose to send.
+        # macOS entitlements: App Sandbox is disabled so Kip can start and supervise local
+        # helper daemons (exeat, musterbook, planloopd) at their standalone user paths.
         CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: Kip/Resources/Kip.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -93,6 +92,11 @@ targets:
         script: '"${SRCROOT}/scripts/stamp-build-info.sh"'
         inputFiles:
           - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)
+        basedOnDependencyAnalysis: false
+      # Copies prebuilt local helper binaries (exeat, musterbook, planloopd) into
+      # Kip.app/Contents/Helpers when present on macOS builds; no-op otherwise.
+      - name: Bundle local helpers
+        script: '"${SRCROOT}/scripts/bundle-daemons.sh"'
         basedOnDependencyAnalysis: false
     scheme:
       testTargets: [KipUITests]
