@@ -199,7 +199,7 @@ final class ModelChoiceTests: XCTestCase {
     }
 
     func testAgentClientSendsAliasesVerbatimOnAllEndpoints() async throws {
-        final class CaptureProtocol: URLProtocol, @unchecked Sendable {
+        final class CaptureProtocol: URLProtocol {
             static let lock = NSLock()
             nonisolated(unsafe) static var captured: [(method: String, path: String, body: [String: Any])] = []
 
@@ -294,33 +294,33 @@ final class ChatStoreModelTests: XCTestCase {
         let store = await demoStore()
         XCTAssertTrue(store.canChooseModels)
         XCTAssertEqual(store.modelList.groups.map(\.kind), [.subscription, .api, .local])
-        XCTAssertEqual(store.defaultModel?.name, "Claude Haiku 4.5")
+        XCTAssertEqual(store.defaultModel?.name, "Claude Haiku 5.5")
         // The demo's "brew" conversation keeps Opus; the weather one follows the default.
-        XCTAssertEqual(store.model(for: "conv_demo_brew")?.name, "Claude Opus 4.5")
+        XCTAssertEqual(store.model(for: "conv_demo_brew")?.name, "Claude Opus 5.5")
         XCTAssertNil(store.ownModel(of: "conv_demo_weather"))
-        XCTAssertEqual(store.model(for: "conv_demo_weather")?.name, "Claude Haiku 4.5")
+        XCTAssertEqual(store.model(for: "conv_demo_weather")?.name, "Claude Haiku 5.5")
 
         await store.setModel("xai/grok-4", for: "conv_demo_weather")
         XCTAssertEqual(store.model(for: "conv_demo_weather")?.name, "Grok 4")
-        await store.setModel("agent/claude", for: "conv_demo_weather")
-        XCTAssertEqual(store.model(for: "conv_demo_weather")?.name, "Claude")
+        await store.setModel("agent/claude/claude-sonnet-5-5", for: "conv_demo_weather")
+        XCTAssertEqual(store.model(for: "conv_demo_weather")?.name, "Claude Sonnet 5.5")
         await store.setModel(nil, for: "conv_demo_weather")
         XCTAssertNil(store.ownModel(of: "conv_demo_weather"))
 
         await store.setDefaultModel("opus")
-        XCTAssertEqual(store.model(for: "conv_demo_weather")?.name, "Claude Opus 4.5")
+        XCTAssertEqual(store.model(for: "conv_demo_weather")?.name, "Claude Opus 5.5")
         XCTAssertNil(store.alert)
     }
 
     func testUnavailableModelsCannotBeSelected() async {
         let store = await demoStore()
-        await store.setDefaultModel("agent/codex")
+        await store.setDefaultModel("local")
         XCTAssertEqual(store.defaultModel?.alias, "haiku")
 
         await store.setModel("local", for: "conv_demo_weather")
         XCTAssertNil(store.ownModel(of: "conv_demo_weather"))
 
-        await store.setModel("agent/codex", for: nil)
+        await store.setModel("local", for: nil)
         XCTAssertNil(store.newMessageModel)
     }
 
@@ -335,7 +335,7 @@ final class ChatStoreModelTests: XCTestCase {
 
     func testSwitchCardComesOnceAndGoesWhenTapped() async {
         let store = await demoStore()
-        let offer = ModelOffer(conv: "conv_demo_weather", run: "r", id: "tc_1", alias: "opus", name: "Claude Opus 4.5")
+        let offer = ModelOffer(conv: "conv_demo_weather", run: "r", id: "tc_1", alias: "opus", name: "Claude Opus 5.5")
         store.apply(.modelOffer(offer))
         store.apply(.modelOffer(offer))
         XCTAssertEqual(store.modelOffers(in: "conv_demo_weather").map(\.id), ["tc_1"])
@@ -361,5 +361,169 @@ final class ChatStoreModelTests: XCTestCase {
         XCTAssertNotNil(conv)
         XCTAssertEqual(store.ownModel(of: conv)?.alias, "xai/grok-4")
         XCTAssertNil(store.newMessageModel)
+    }
+}
+
+extension ModelChoiceTests {
+    func testSubscriptionModelsAndLegacyGroupFallback() throws {
+        let json = #"""
+        {
+          "subscription_agents": [
+            {"id":"claude","group":"Claude Code","description":"Your subscription","models":[
+              {"alias":"agent/claude/opus","model":"opus","name":"Claude Opus"},
+              {"alias":"agent/claude/sonnet","model":"sonnet","name":"Claude Sonnet","agent_default":true}
+            ]},
+            {"agent":"codex"}
+          ],
+          "aliases":[
+            {"alias":"agent/claude/sonnet","model":"sonnet","name":"Claude Sonnet","group":" Claude Code ","agent_default":true},
+            {"alias":"agent/codex"}, {"alias":"agent/grok"}, {"alias":"agent/agy"},
+            {"alias":"agent/antigravity"}, {"alias":"agent/claude","group":" "},
+            {"alias":"local/model","group":"On this Mac"}
+          ]
+        }
+        """#
+        let list = try JSONDecoder().decode(ModelList.self, from: Data(json.utf8))
+        XCTAssertEqual(list.models.map(\.groupLabel), ["Claude Code", "Codex", "Grok Build", "Antigravity", "Antigravity", "Claude Code", "On This Mac"])
+        XCTAssertEqual(list.models.filter(\.agentDefault).map(\.alias), ["agent/claude/sonnet"])
+        XCTAssertEqual(list.model("agent/codex")?.displayName, "Codex")
+        let summary = try XCTUnwrap(list.subscriptionAgents.first)
+        XCTAssertEqual(summary.group, "Claude Code")
+        XCTAssertEqual(summary.description, "Your subscription")
+        XCTAssertEqual(summary.models.map(\.modelID), ["opus", "sonnet"])
+        XCTAssertEqual(summary.models.map(\.agentDefault), [false, true])
+        XCTAssertEqual(summary.models.last?.id, "agent/claude/sonnet")
+        XCTAssertEqual(list.subscriptionAgents.last?.models, [])
+    }
+
+    func testVariantFilteringUsesEveryFieldAndPreservesLookup() {
+        let models = [
+            AgentModel(alias: "one:BATCH", name: "One"),
+            AgentModel(alias: "two", modelID: "deepseek-v4.1-flash-1214:Tee", name: "Two"),
+            AgentModel(alias: "three", name: "Grok 4.7:Batch"),
+            AgentModel(alias: "four", name: "Four"),
+        ]
+        let list = ModelList(models: models, defaultAlias: "one:BATCH")
+        let catalog = ModelPickerCatalog(models: models, selectedAlias: list.defaultAlias)
+        XCTAssertEqual(list.defaultModel, models.first)
+        XCTAssertEqual(catalog.primarySections.flatMap(\.models), [models[3]])
+        XCTAssertTrue(catalog.olderSections.isEmpty)
+        XCTAssertTrue(catalog.matching("batch").isEmpty)
+    }
+
+    func testDuplicatesByNameOrIDAcrossAPIProviders() {
+        let models = [
+            AgentModel(alias: "agent/claude/opus", name: "Claude Opus 5.5"),
+            AgentModel(alias: "anthropic/opus", modelID: "claude-opus-5-5", name: "Claude Opus 5.5"),
+            AgentModel(alias: "openai/astra", name: "GPT Astra"),
+            AgentModel(alias: "xai/grok", modelID: "grok-5", name: "Grok 5"),
+            AgentModel(alias: "openrouter/opus", modelID: "anthropic/claude-opus-5.5", name: "Opus"),
+            AgentModel(alias: "openrouter/astra", name: "gpt-astra"),
+            AgentModel(alias: "openrouter/grok", modelID: "x-ai/grok-5", name: "Grok"),
+            AgentModel(alias: "openrouter/unique", name: "Unique"),
+        ]
+        let catalog = ModelPickerCatalog(models: models)
+        XCTAssertEqual(catalog.primarySections.flatMap(\.models), Array(models.prefix(4)) + [models[7]])
+        let selected = ModelPickerCatalog(models: models, selectedAlias: "openrouter/astra")
+        XCTAssertEqual(selected.matching("astra").flatMap(\.models), [models[2], models[5]])
+    }
+
+    func testLegacyAndSnapshotBucketingWithSelectionAndAllOlderSafeguards() {
+        let legacyVersions = ["4.5", "4-5", "4.6", "4-6", "4.7", "4-7", "4.8", "4-8", "3.5", "3-5", "3.7", "3-7", "2.5", "2.0"]
+        let older = legacyVersions.map { AgentModel(alias: "version-" + $0, name: "Model " + $0) } + [
+            AgentModel(alias: "a", modelID: "opus-20250514", name: "Snapshot"),
+            AgentModel(alias: "b-2025-10-01", name: "Snapshot"),
+            AgentModel(alias: "c", name: "Flash-1214"),
+            AgentModel(alias: "d-0919", name: "Flash"),
+        ]
+        let primary = ["Claude 5.5", "Claude 5-5", "GPT 6.2", "Grok 4", "Gemini 4 Neon"].map { AgentModel(alias: $0, name: $0) }
+        let catalog = ModelPickerCatalog(models: older + primary)
+        XCTAssertEqual(catalog.primarySections.flatMap(\.models), primary)
+        XCTAssertEqual(catalog.olderSections.flatMap(\.models), older)
+        XCTAssertEqual(catalog.matching("2025").flatMap(\.models).map(\.alias), ["a", "b-2025-10-01"])
+        let selected = ModelPickerCatalog(models: older + primary, selectedAlias: "a")
+        XCTAssertEqual(selected.primarySections.flatMap(\.models).count, primary.count + 1)
+        XCTAssertFalse(selected.olderSections.flatMap(\.models).contains { $0.alias == "a" })
+        let allOlder = ModelPickerCatalog(models: older)
+        XCTAssertEqual(allOlder.primarySections.flatMap(\.models), older)
+        XCTAssertTrue(allOlder.olderSections.isEmpty)
+    }
+
+    func testProviderOrderingAndMultiFieldSearch() {
+        let subscriptions = ["Other", "Antigravity", "Grok Build", "Codex", "Claude Code"].map {
+            AgentModel(alias: "agent/" + $0, name: $0, group: $0)
+        }
+        let providers = ["Other API", "groq", "google", "xai", "openai", "anthropic", "openrouter"].map {
+            AgentModel(alias: $0, name: $0, provider: $0)
+        }
+        let older = AgentModel(alias: "personal", modelID: "special-20250514", name: "Long Name 4.5", provider: "My account", group: "Anthropic")
+        let catalog = ModelPickerCatalog(models: [older, AgentModel(alias: "local", name: "Coder")] + providers + subscriptions)
+        XCTAssertEqual(catalog.primarySections.map(\.title), [
+            "Claude Code", "Codex", "Grok Build", "Antigravity", "Other", "Anthropic", "OpenAI", "xAI",
+            "Gemini", "Groq", "Other API", "OpenRouter", "On This Mac",
+        ])
+        XCTAssertEqual(catalog.matching(" NAME   PeRs SPEC anthro ACCOUNT 4.5 ").flatMap(\.models), [older])
+        XCTAssertTrue(catalog.matching("special codex").isEmpty)
+    }
+
+    func testUnavailableDirectCopyKeepsTheUsableOpenRouterCopy() {
+        let direct = AgentModel(alias: "anthropic/sonnet", modelID: "claude-sonnet-5-5", name: "Claude Sonnet 5.5",
+                                provider: "Anthropic", available: false, why: "Add an Anthropic key on your Mac.")
+        let router = AgentModel(alias: "openrouter/anthropic/claude-sonnet-5.5", modelID: "anthropic/claude-sonnet-5.5",
+                                name: "Claude Sonnet 5.5", provider: "OpenRouter")
+        let catalog = ModelPickerCatalog(models: [direct, router])
+        let shown = catalog.primarySections.flatMap(\.models)
+        XCTAssertTrue(shown.contains(router), "the usable OpenRouter copy stays when the direct provider is inactive")
+        XCTAssertTrue(shown.contains(direct), "the inactive direct copy stays, dimmed")
+        XCTAssertEqual(catalog.matching("sonnet").flatMap(\.models), [direct, router])
+
+        // With the direct copy usable, the OpenRouter duplicate is still hidden.
+        let activeDirect = AgentModel(alias: "anthropic/sonnet", modelID: "claude-sonnet-5-5", name: "Claude Sonnet 5.5",
+                                      provider: "Anthropic")
+        XCTAssertEqual(ModelPickerCatalog(models: [activeDirect, router]).primarySections.flatMap(\.models), [activeDirect])
+    }
+
+    func testAllOlderSafeguardCountsOnlyAvailableModels() {
+        let olderUsable = AgentModel(alias: "anthropic/opus-4-5", modelID: "claude-opus-4-5", name: "Claude Opus 4.5",
+                                     provider: "Anthropic")
+        let newerUnavailable = AgentModel(alias: "anthropic/opus-5-5", modelID: "claude-opus-5-5", name: "Claude Opus 5.5",
+                                          provider: "Anthropic", available: false)
+        let catalog = ModelPickerCatalog(models: [olderUsable, newerUnavailable])
+        XCTAssertTrue(catalog.primarySections.flatMap(\.models).contains(olderUsable),
+                      "a usable older model stays up front when the only newer model is unavailable")
+        XCTAssertFalse(catalog.olderSections.flatMap(\.models).contains(olderUsable))
+
+        // A usable newer model still tucks the older one away.
+        let newerUsable = AgentModel(alias: "anthropic/opus-5-5", modelID: "claude-opus-5-5", name: "Claude Opus 5.5",
+                                     provider: "Anthropic")
+        let tucked = ModelPickerCatalog(models: [olderUsable, newerUsable])
+        XCTAssertEqual(tucked.primarySections.flatMap(\.models), [newerUsable])
+        XCTAssertEqual(tucked.olderSections.flatMap(\.models), [olderUsable])
+    }
+
+    func testMalformedNestedSubscriptionModelDoesNotDropTheAgents() throws {
+        let json = #"""
+        {
+          "subscription_agents": [
+            {"id":"claude","group":"Claude Code","models":[
+              {"alias":"agent/claude/opus","model":"opus","name":"Claude Opus 5.5"},
+              {"name":"No alias or model"},
+              "not an object",
+              {"model":"claude-sonnet-5-5","agent_default":true},
+              {"alias":"agent/claude/haiku"}
+            ]},
+            {"id":"codex","models":{"unexpected":"shape"}}
+          ],
+          "aliases":[]
+        }
+        """#
+        let list = try JSONDecoder().decode(ModelList.self, from: Data(json.utf8))
+        XCTAssertEqual(list.subscriptionAgents.map(\.id), ["claude", "codex"])
+        let claude = try XCTUnwrap(list.subscriptionAgents.first)
+        XCTAssertEqual(claude.models.map(\.alias), ["agent/claude/opus", "claude-sonnet-5-5", "agent/claude/haiku"])
+        XCTAssertEqual(claude.models[1].name, "claude-sonnet-5-5")
+        XCTAssertTrue(claude.models[1].agentDefault)
+        XCTAssertEqual(claude.models[2].modelID, "agent/claude/haiku")
+        XCTAssertEqual(list.subscriptionAgents.last?.models, [])
     }
 }

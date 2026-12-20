@@ -87,6 +87,51 @@ public struct ModelEgress: Decodable, Hashable, Sendable {
     }
 }
 
+/// One named model offered by a subscription.
+public struct SubscriptionAgentModel: Decodable, Identifiable, Hashable, Sendable {
+    public var alias: String
+    public var modelID: String
+    public var name: String
+    public var agentDefault: Bool
+    public var id: String { alias }
+
+    enum CodingKeys: String, CodingKey {
+        case alias, name
+        case modelID = "model"
+        case agentDefault = "agent_default"
+    }
+
+    public init(alias: String, modelID: String, name: String, agentDefault: Bool = false) {
+        self.alias = alias
+        self.modelID = modelID
+        self.name = name
+        self.agentDefault = agentDefault
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // Lenient: a row missing its alias falls back to its model id, and vice versa.
+        let rawAlias = try? c.decodeIfPresent(String.self, forKey: .alias)
+        let rawModel = try? c.decodeIfPresent(String.self, forKey: .modelID)
+        guard let id = rawAlias ?? rawModel, !id.isEmpty else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "subscription model without alias or model"))
+        }
+        alias = id
+        modelID = rawModel ?? id
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? rawModel ?? id
+        agentDefault = (try? c.decodeIfPresent(Bool.self, forKey: .agentDefault)) ?? false
+    }
+}
+
+/// One element of a JSON array, decoded on its own so a bad entry can be skipped.
+private struct LenientElement<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws {
+        value = try? T(from: decoder)
+    }
+}
+
 /// Summary of a signed-in subscription coding agent from GET /v1/models.
 public struct SubscriptionAgentSummary: Decodable, Identifiable, Hashable, Sendable {
     public var id: String
@@ -97,8 +142,12 @@ public struct SubscriptionAgentSummary: Decodable, Identifiable, Hashable, Senda
     public var alias: String?
     public var why: String?
 
+    public var group: String?
+    public var description: String?
+    public var models: [SubscriptionAgentModel]
+
     enum CodingKeys: String, CodingKey {
-        case id, agent, name, available, auth, alias, why
+        case id, agent, name, available, auth, alias, why, group, description, models
         case providerName = "provider_name"
     }
 
@@ -109,7 +158,10 @@ public struct SubscriptionAgentSummary: Decodable, Identifiable, Hashable, Senda
         available: Bool = true,
         auth: String? = nil,
         alias: String? = nil,
-        why: String? = nil
+        why: String? = nil,
+        group: String? = nil,
+        description: String? = nil,
+        models: [SubscriptionAgentModel] = []
     ) {
         self.id = id
         self.name = name
@@ -117,11 +169,19 @@ public struct SubscriptionAgentSummary: Decodable, Identifiable, Hashable, Senda
         self.available = available
         self.auth = auth
         self.alias = alias
+        self.group = group
+        self.description = description
+        self.models = models
         self.why = why
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        group = try c.decodeIfPresent(String.self, forKey: .group)
+        description = try c.decodeIfPresent(String.self, forKey: .description)
+        // Skip malformed nested entries instead of failing the whole subscription list.
+        models = ((try? c.decodeIfPresent([LenientElement<SubscriptionAgentModel>].self, forKey: .models)) ?? nil)?
+            .compactMap(\.value) ?? []
         let decodedAgent = try c.decodeIfPresent(String.self, forKey: .agent)
         let decodedName = try c.decodeIfPresent(String.self, forKey: .name)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? decodedAgent ?? decodedName ?? ""
@@ -160,10 +220,13 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
     /// Subscription agent slug (agent), e.g. "claude" or "codex".
     public var agent: String?
     public var auth: String?
+    public var group: String?
+    public var agentDefault: Bool
     public var baseURL: String?
 
     enum CodingKeys: String, CodingKey {
-        case alias, available, why, kind, source, via, agent, auth
+        case agentDefault = "agent_default"
+        case alias, available, why, kind, source, via, agent, auth, group
         case modelID = "model"
         case name
         case provider = "provider_name"
@@ -184,7 +247,9 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
         providerSlug: String? = nil,
         agent: String? = nil,
         auth: String? = nil,
-        baseURL: String? = nil
+        baseURL: String? = nil,
+        group: String? = nil,
+        agentDefault: Bool = false
     ) {
         self.alias = alias
         self.modelID = modelID
@@ -197,6 +262,8 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
         self.providerSlug = providerSlug
         self.agent = agent
         self.auth = auth
+        self.group = group
+        self.agentDefault = agentDefault
         self.baseURL = baseURL
         self.kind = kind ?? Self.inferKind(
             alias: alias,
@@ -221,6 +288,8 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
         providerSlug = try c.decodeIfPresent(String.self, forKey: .providerSlug)
         agent = try c.decodeIfPresent(String.self, forKey: .agent)
         auth = try c.decodeIfPresent(String.self, forKey: .auth)
+        group = try c.decodeIfPresent(String.self, forKey: .group)
+        agentDefault = try c.decodeIfPresent(Bool.self, forKey: .agentDefault) ?? false
         baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL)
 
         if let rawSource = try c.decodeIfPresent(String.self, forKey: .source) {
@@ -243,6 +312,49 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
                 baseURL: baseURL
             )
         }
+    }
+
+    public var groupLabel: String {
+        if let group = group?.trimmingCharacters(in: .whitespacesAndNewlines), !group.isEmpty {
+            return group.lowercased() == "on this mac" ? "On This Mac" : group
+        }
+        if kind == .local { return "On This Mac" }
+        let provider = provider?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if kind == .subscription {
+            let slug = alias.lowercased().split(separator: "/").dropFirst().first.map(String.init)
+            for value in [agent, slug, providerSlug, provider].compactMap({ $0?.lowercased() }) {
+                switch value {
+                case "claude", "claude subscription", "claude code", "claude-code": return "Claude Code"
+                case "codex", "codex subscription": return "Codex"
+                case "grok", "grok build", "grok-build", "grok subscription": return "Grok Build"
+                case "agy", "antigravity": return "Antigravity"
+                default: continue
+                }
+            }
+        } else {
+            let prefix = alias.split(separator: "/").first.map(String.init)
+            for value in [providerSlug, provider, prefix].compactMap({ $0?.lowercased() }) {
+                switch value {
+                case "anthropic": return "Anthropic"
+                case "openrouter": return "OpenRouter"
+                case "openai": return "OpenAI"
+                case "xai": return "xAI"
+                case "gemini", "google": return "Gemini"
+                case "groq": return "Groq"
+                default: continue
+                }
+            }
+        }
+        if let provider, !provider.isEmpty { return provider }
+        return kind.title
+    }
+
+    /// A legacy row may supply only its wire alias.
+    public var displayName: String {
+        guard name == alias || name == modelID || name.isEmpty else { return name }
+        if kind == .subscription && alias.split(separator: "/").count == 2 { return groupLabel }
+        let identifier = (modelID ?? alias).components(separatedBy: "/").last ?? alias
+        return identifier.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ").capitalized
     }
 
     /// Plain-words explanation shown when this model is unavailable, with internal jargon removed.
@@ -367,5 +479,90 @@ public struct ModelOffer: Identifiable, Hashable, Sendable {
         self.id = id
         self.alias = alias
         self.name = name
+    }
+}
+
+public struct ModelPickerSection: Identifiable, Sendable {
+    public let kind: ModelKind
+    public let title: String
+    public let models: [AgentModel]
+    public var id: String { kind.rawValue + "/" + title }
+}
+
+/// A presentation of the selectable catalog. The original alias list remains available for lookup.
+public struct ModelPickerCatalog: Sendable {
+    public let primarySections: [ModelPickerSection]
+    public let olderSections: [ModelPickerSection]
+    private let sections: [ModelPickerSection]
+
+    public init(models: [AgentModel], selectedAlias: String? = nil) {
+        let chat = models.filter { model in
+            ![model.alias, model.modelID ?? "", model.name].contains {
+                $0.localizedCaseInsensitiveContains(":batch") || $0.localizedCaseInsensitiveContains(":tee")
+            }
+        }
+        // Only a usable direct copy may hide the OpenRouter copy of the same model.
+        let direct = chat.filter { $0.kind == .api && $0.groupLabel != "OpenRouter" && $0.available }
+        let directNames = Set(direct.map { Self.normalize($0.name) }).subtracting([""])
+        let directIDs = Set(direct.compactMap { $0.modelID.map(Self.normalize) }).subtracting([""])
+        let visible = chat.filter { model in
+            guard model.kind == .api, model.groupLabel == "OpenRouter", model.alias != selectedAlias else { return true }
+            return !directNames.contains(Self.normalize(model.name)) &&
+                !directIDs.contains(Self.normalize(model.modelID ?? ""))
+        }
+        sections = Self.group(visible)
+        let older = Set(visible.filter(Self.isOlder).map(\.alias))
+        // Decide "all older" from the models people can actually pick, so a newer but
+        // unavailable row doesn't push every usable model under "Older models".
+        let usable = visible.filter(\.available)
+        let considered = usable.isEmpty ? visible : usable
+        if considered.allSatisfy({ older.contains($0.alias) }) {
+            primarySections = sections
+            olderSections = []
+        } else {
+            primarySections = Self.group(visible.filter { !older.contains($0.alias) || $0.alias == selectedAlias })
+            olderSections = Self.group(visible.filter { older.contains($0.alias) && $0.alias != selectedAlias })
+        }
+    }
+
+    public func matching(_ query: String) -> [ModelPickerSection] {
+        let tokens = query.lowercased().split(whereSeparator: \.isWhitespace)
+        guard !tokens.isEmpty else { return primarySections }
+        return sections.compactMap { section in
+            let matches = section.models.filter { model in
+                let fields = [model.name, model.alias, model.modelID, model.groupLabel, model.provider, model.providerSlug]
+                    .compactMap { $0?.lowercased() }
+                return tokens.allSatisfy { token in fields.contains { $0.contains(token) } }
+            }
+            return matches.isEmpty ? nil : ModelPickerSection(kind: section.kind, title: section.title, models: matches)
+        }
+    }
+
+    private static func normalize(_ value: String) -> String {
+        (value.split(separator: "/").last ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    // Version boundaries keep e.g. 4.50 from matching 4.5. A four-digit snapshot must look like MMDD.
+    private static let olderVersion = #/(?:^|[^0-9])(?:4[.-][5-8]|3[.-][57]|2[.-][05])(?![0-9])/#
+    private static let snapshot = #/[-\s](?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}|(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01]))\b/#
+
+    private static func isOlder(_ model: AgentModel) -> Bool {
+        [model.modelID, model.alias, model.name].compactMap { $0 }.contains {
+            $0.contains(olderVersion) || $0.contains(snapshot)
+        }
+    }
+
+    private static func group(_ models: [AgentModel]) -> [ModelPickerSection] {
+        ModelKind.displayOrder.flatMap { kind in
+            let groups = Dictionary(grouping: models.filter { $0.kind == kind }, by: \.groupLabel)
+            let preferred = kind == .subscription ? ["Claude Code", "Codex", "Grok Build", "Antigravity"] :
+                ["Anthropic", "OpenAI", "xAI", "Gemini", "Groq"]
+            func rank(_ title: String) -> Int {
+                if kind == .api && title == "OpenRouter" { return preferred.count + 1 }
+                return preferred.firstIndex(of: title) ?? preferred.count
+            }
+            return groups.map { ModelPickerSection(kind: kind, title: $0.key, models: $0.value) }
+                .sorted { (rank($0.title), $0.title.lowercased(), $0.title) < (rank($1.title), $1.title.lowercased(), $1.title) }
+        }
     }
 }

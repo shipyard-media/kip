@@ -79,103 +79,44 @@ public struct DemoAgent: AgentService {
     }
 
     public func models() async throws -> ModelList {
-        ModelList(
-            models: [
-                AgentModel(
-                    alias: "agent/claude",
-                    modelID: "claude",
-                    name: "Claude",
-                    provider: "Claude Subscription",
-                    available: true,
-                    kind: .subscription,
-                    source: .subscription,
-                    via: "exeat-agent",
-                    agent: "claude",
-                    auth: "subscription"
-                ),
-                AgentModel(
-                    alias: "agent/codex",
-                    modelID: "codex",
-                    name: "Codex",
-                    provider: "Codex Subscription",
-                    available: false,
-                    why: "Sign in on your Mac to use Codex.",
-                    kind: .subscription,
-                    source: .subscription,
-                    via: "exeat-agent",
-                    agent: "codex",
-                    auth: "subscription"
-                ),
-                AgentModel(
-                    alias: "haiku",
-                    modelID: "claude-haiku-4-5",
-                    name: "Claude Haiku 4.5",
-                    provider: "Anthropic",
-                    available: true,
-                    kind: .api,
-                    source: .config,
-                    via: "exeat",
-                    providerSlug: "anthropic"
-                ),
-                AgentModel(
-                    alias: "opus",
-                    modelID: "claude-opus-4-5",
-                    name: "Claude Opus 4.5",
-                    provider: "Anthropic",
-                    available: true,
-                    kind: .api,
-                    source: .config,
-                    via: "exeat",
-                    providerSlug: "anthropic"
-                ),
-                AgentModel(
-                    alias: "xai/grok-4",
-                    modelID: "grok-4",
-                    name: "Grok 4",
-                    provider: "xAI",
-                    available: true,
-                    kind: .api,
-                    source: .discovered,
-                    via: "exeat",
-                    providerSlug: "xai"
-                ),
-                AgentModel(
-                    alias: "local",
-                    modelID: "qwen3:14b",
-                    name: "qwen3:14b",
-                    provider: "On this Mac",
-                    available: false,
-                    why: "Start your local model server on your Mac to use this model.",
-                    kind: .local,
-                    source: .config,
-                    baseURL: "http://127.0.0.1:11434/v1"
-                ),
+        func subscription(_ agent: String, _ id: String, _ name: String, default isDefault: Bool = false) -> AgentModel {
+            AgentModel(alias: "agent/\(agent)/\(id)", modelID: id, name: name, kind: .subscription,
+                       source: .subscription, agent: agent, agentDefault: isDefault)
+        }
+
+        let subscriptions = [
+            subscription("claude", "claude-opus-5-5", "Claude Opus 5.5"),
+            subscription("claude", "claude-sonnet-5-5", "Claude Sonnet 5.5", default: true),
+            subscription("claude", "claude-haiku-5-5", "Claude Haiku 5.5"),
+            subscription("codex", "gpt-6.2-astra", "GPT-6.2-Astra", default: true),
+            subscription("grok", "grok-5", "Grok 5", default: true),
+        ]
+        let summaries = ["claude", "codex", "grok"].compactMap { agent -> SubscriptionAgentSummary? in
+            let rows = subscriptions.filter { $0.agent == agent }
+            guard let first = rows.first else { return nil }
+            return SubscriptionAgentSummary(id: agent, name: first.groupLabel, auth: "subscription",
+                                            group: first.groupLabel, models: rows.map {
+                SubscriptionAgentModel(alias: $0.alias, modelID: $0.modelID ?? $0.alias, name: $0.name, agentDefault: $0.agentDefault)
+            })
+        }
+        return ModelList(
+            models: subscriptions + [
+                AgentModel(alias: "opus", modelID: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "Anthropic"),
+                AgentModel(alias: "sonnet", modelID: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "Anthropic"),
+                AgentModel(alias: "haiku", modelID: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "Anthropic"),
+                AgentModel(alias: "opus-4-5", modelID: "claude-opus-4-5", name: "Claude Opus 4.5", provider: "Anthropic"),
+                AgentModel(alias: "sonnet:batch", modelID: "claude-sonnet-5.5:batch", name: "Claude Sonnet Batch", provider: "Anthropic"),
+                AgentModel(alias: "openrouter/sonnet", modelID: "anthropic/claude-sonnet-5.5", name: "Claude Sonnet 5.5", provider: "OpenRouter"),
+                AgentModel(alias: "openrouter/deepseek", modelID: "deepseek/deepseek-v4.1", name: "DeepSeek V4.1", provider: "OpenRouter"),
+                AgentModel(alias: "openrouter/deepseek:tee", modelID: "deepseek-v4.1-flash-1214:tee", name: "DeepSeek Flash", provider: "OpenRouter"),
+                AgentModel(alias: "xai/grok-4", modelID: "grok-4", name: "Grok 4", provider: "xAI"),
+                AgentModel(alias: "local", modelID: "qwen3-coder:30b", name: "Qwen3 Coder 30B", available: false,
+                           why: "Start your local model server on your Mac to use this model.", kind: .local),
             ],
             defaultAlias: "haiku",
             configDefaultAlias: "haiku",
-            egress: ModelEgress(
-                providers: ["anthropic", "xai"],
-                models: ["xai": ["grok-4"]]
-            ),
-            subscriptionAgents: [
-                SubscriptionAgentSummary(
-                    id: "claude",
-                    name: "Claude",
-                    providerName: "Claude Subscription",
-                    available: true,
-                    auth: "subscription",
-                    alias: "agent/claude"
-                ),
-                SubscriptionAgentSummary(
-                    id: "codex",
-                    name: "Codex",
-                    providerName: "Codex Subscription",
-                    available: false,
-                    auth: "none",
-                    alias: "agent/codex",
-                    why: "Sign in on your Mac to use Codex."
-                ),
-            ]
+            egress: ModelEgress(providers: ["anthropic", "openrouter", "xai"], models: ["xai": ["grok-4"]]),
+            subscriptionAgents: summaries
         )
     }
 
