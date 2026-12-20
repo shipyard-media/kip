@@ -1,3 +1,6 @@
+> [!WARNING]
+> **Kip is in early development and very unstable, and probably will be for the rest of the month.** Expect breaking changes, bugs, and rough edges.
+
 # Kip
 
 Kip is the native Mac, iPhone and iPad app for messaging your own agent, which runs on your Mac. It's built on top of [planloop](https://github.com/shipyard-media/planloop), [exeat](https://github.com/shipyard-media/exeat), [musterbook](https://github.com/shipyard-media/musterbook) and [cronloop](https://github.com/shipyard-media/cronloop).
