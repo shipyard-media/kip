@@ -94,6 +94,11 @@ targets:
         inputFiles:
           - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)
         basedOnDependencyAnalysis: false
+      # Copies prebuilt local helper binaries (exeat, musterbook, planloopd) into
+      # Kip.app/Contents/Helpers when present on macOS builds; no-op otherwise.
+      - name: Bundle local helpers
+        script: '"${SRCROOT}/scripts/bundle-daemons.sh"'
+        basedOnDependencyAnalysis: false
     scheme:
       testTargets: [KipUITests]
   KipUITests:

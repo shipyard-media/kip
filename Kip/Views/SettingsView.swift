@@ -91,6 +91,7 @@ struct SettingsView: View {
                 Form {
                     YourNameSection()
                     yourMac
+                    LocalServicesSection()
                     DefaultModelSection()
                     PrivateNetworkSection()
                     DictationSection()
@@ -137,6 +138,7 @@ struct SettingsView: View {
         } else {
             Form {
                 pairing
+                LocalServicesSection()
                 PrivateNetworkSection()
                 DictationSection()
             }
