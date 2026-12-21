@@ -1179,7 +1179,10 @@ public final class LocalDaemonManager {
         let logFile = configuration.logFileURL(for: kind)
         var exeatPolicy: URL?
         if kind == .exeat {
-            exeatPolicy = ExeatPlanloopPolicy.preparePolicy(stateDir: configuration.exeatStateDir)
+            exeatPolicy = ExeatPlanloopPolicy.preparePolicy(
+                stateDir: configuration.exeatStateDir,
+                validator: ExeatPlanloopPolicy.exeatPolicyValidator(executable: executable)
+            )
         }
         let args = configuration.launchArguments(for: kind, exeatPolicy: exeatPolicy)
         let launchID = UUID()

@@ -1268,16 +1268,17 @@ final class LocalDaemonsTests: XCTestCase {
     func testExistingManagedPolicyIsNeverOverwritten() throws {
         let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
         try writePolicy(Self.stockExeatClaudePolicy, stateDir: state)
-        let custom = "# my own planloop policy\n" + ExeatPlanloopPolicy.makePlanloopReady(Self.stockExeatClaudePolicy)
+        let ready = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady(Self.stockExeatClaudePolicy))
+        let custom = "# my own planloop policy\n" + ready
         let managed = try writePolicy(custom, stateDir: state, name: "planloop.yaml")
         let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
         XCTAssertEqual(chosen.standardizedFileURL, managed.standardizedFileURL)
         XCTAssertEqual(try String(contentsOf: managed, encoding: .utf8), custom)
     }
 
-    func testExistingClientsSectionGetsPlanloopdWithoutDroppingOtherClients() {
+    func testExistingClientsSectionGetsPlanloopdWithoutDroppingOtherClients() throws {
         let base = Self.stockExeatClaudePolicy + "\nclients:\n  other:\n    providers: [openai]\n"
-        let text = ExeatPlanloopPolicy.makePlanloopReady(base)
+        let text = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady(base))
         XCTAssertTrue(text.contains("  other:\n    providers: [openai]"))
         XCTAssertTrue(ExeatPlanloopPolicy.hasPlanloopdClient(text), text)
     }
@@ -1341,11 +1342,14 @@ final class LocalDaemonsTests: XCTestCase {
         try fm.createDirectory(at: state, withIntermediateDirectories: true)
         addTeardownBlock { try? fm.removeItem(at: root) }
 
+        // Never inherit provider API keys, so this test can never make an outbound model call.
+        let scrubbed = Self.environmentWithoutProviderKeys(env)
+
         func run(_ args: [String]) throws -> (Int32, String) {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: exeat)
             p.arguments = args
-            var e = env
+            var e = scrubbed
             e["EXEAT_STATE_DIR"] = state.path
             e["HOME"] = root.path
             p.environment = e
@@ -1372,7 +1376,7 @@ final class LocalDaemonsTests: XCTestCase {
         let daemon = Process()
         daemon.executableURL = URL(fileURLWithPath: exeat)
         daemon.arguments = ["daemon", "--state", state.path, "--policy", policy.path, "--api", "127.0.0.1:\(port)", "--backend", "docker"]
-        var e = env
+        var e = scrubbed
         e["EXEAT_STATE_DIR"] = state.path
         e["HOME"] = root.path
         daemon.environment = e
@@ -1413,6 +1417,22 @@ final class LocalDaemonsTests: XCTestCase {
             body: body
         ), "no egress response")
         XCTAssertFalse(response.contains("client_not_allowed"), response)
+    }
+
+
+    /// Copy of the environment with provider credentials removed (any *_API_KEY, *_TOKEN,
+    /// *_SECRET, and the known provider key names).
+    static func environmentWithoutProviderKeys(_ env: [String: String]) -> [String: String] {
+        let explicit: Set<String> = [
+            "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY",
+            "XAI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+            "GH_TOKEN", "GITHUB_TOKEN",
+        ]
+        return env.filter { key, _ in
+            let upper = key.uppercased()
+            if explicit.contains(upper) { return false }
+            return !(upper.hasSuffix("_API_KEY") || upper.hasSuffix("_TOKEN") || upper.hasSuffix("_SECRET") || upper.hasSuffix("_KEY"))
+        }
     }
 
     private static func unixSocketGET(path: String, requestPath: String) -> Data? {
@@ -1460,6 +1480,344 @@ final class LocalDaemonsTests: XCTestCase {
             return result.subdata(in: range.upperBound..<result.count)
         }
         return result
+    }
+
+
+    // MARK: - Review 6433504815 (skipperd alias, YAML shapes, validation, fail closed)
+
+    private static let skipperdClients = "clients:\n  skipperd:\n    providers: [anthropic]\n    models: [\"claude-haiku-*\"]\n    daily_token_cap: 1000\n"
+
+    /// The Claude policy the bundled exeat 0.1.0 writes with init, subscription entries included.
+    private static let exeatInitClaudePolicy = """
+    # Policy for Claude Code. Your real credential stays on the host.
+    #
+    # Two ways to sign Claude Code in, most preferred first:
+    #   claude-subscription  your Claude Pro/Max login. `exeat login claude` runs
+    #                        `claude setup-token` and stores the one-year token in
+    #                        ~/.exeat/secrets.env as CLAUDE_CODE_OAUTH_TOKEN.
+    #   anthropic            an API key, ANTHROPIC_API_KEY in the same file.
+    version: 1
+    default: deny
+    agents:
+      tools:
+        image: exeat-tools:local
+        command: ["sleep", "infinity"]
+        exec: true
+      claude:
+        image: exeat-claude:local
+        command: ["claude"]
+        auth: ["claude-subscription", "anthropic"]
+    secrets:
+      - id: claude-subscription
+        kind: claude-subscription
+        env: CLAUDE_CODE_OAUTH_TOKEN
+        header: authorization
+        prefix: "Bearer "
+        hosts: ["api.anthropic.com"]
+        optional: true
+      - id: anthropic
+        kind: api-key
+        env: ANTHROPIC_API_KEY
+        header: x-api-key
+        hosts: ["api.anthropic.com"]
+        optional: true
+    hosts:
+      - host: api.anthropic.com
+        action: allow
+        secrets: ["claude-subscription", "anthropic"]
+        methods: ["GET", "POST", "HEAD"]
+
+    """
+
+    /// Legacy policy with secrets written as unindented sequence items ("- id:" at column 0).
+    private static let unindentedSecretsPolicy = """
+    version: 1
+    default: deny
+    agents:
+      claude:
+        image: exeat-claude:local
+        command: ["claude"]
+    secrets:
+    - id: anthropic
+      env: ANTHROPIC_API_KEY
+      header: x-api-key
+      hosts: [api.anthropic.com]
+      optional: true
+    hosts: []
+
+    """
+
+    /// Rewrites 2-space nesting to 4-space nesting, keeping "- " as one level (valid YAML).
+    private static func fourSpaceIndented(_ s: String) -> String {
+        s.components(separatedBy: "\n").map { line -> String in
+            var rest = Substring(line)
+            var level = 0
+            while rest.hasPrefix("  ") { level += 1; rest = rest.dropFirst(2) }
+            if rest.hasPrefix("- ") {
+                return String(repeating: "    ", count: level) + "-   " + rest.dropFirst(2)
+            }
+            return String(repeating: "    ", count: level) + rest
+        }.joined(separator: "\n")
+    }
+
+    private static func crlf(_ s: String) -> String {
+        s.replacingOccurrences(of: "\n", with: "\r\n")
+    }
+
+    private static func quotedTopLevelKeys(_ s: String) -> String {
+        s.replacingOccurrences(of: "\nagents:", with: "\n\"agents\":")
+            .replacingOccurrences(of: "\nsecrets:", with: "\n'secrets':")
+            + "\"clients\": {}\n"
+    }
+
+    private static func inlineComments(_ s: String) -> String {
+        s.replacingOccurrences(of: "- id: anthropic", with: "- id: anthropic # mine") + "clients: {} # comment\n"
+    }
+
+    private func yamlShapes() -> [(String, String)] {
+        [
+            ("stock", Self.stockExeatClaudePolicy),
+            ("legacy", Self.legacyClaudePolicy),
+            ("four-space indent", Self.fourSpaceIndented(Self.legacyClaudePolicy)),
+            ("four-space indent stock", Self.fourSpaceIndented(Self.stockExeatClaudePolicy)),
+            ("unindented secrets", Self.unindentedSecretsPolicy),
+            ("CRLF", Self.crlf(Self.legacyClaudePolicy)),
+            ("CRLF stock", Self.crlf(Self.stockExeatClaudePolicy)),
+            ("quoted top-level keys", Self.quotedTopLevelKeys(Self.legacyClaudePolicy)),
+            ("inline comments", Self.inlineComments(Self.legacyClaudePolicy)),
+            ("inline comment on empty clients", Self.stockExeatClaudePolicy + "clients: {} # comment\n"),
+            ("document end marker", Self.legacyClaudePolicy + "...\n"),
+            ("document end marker stock", Self.stockExeatClaudePolicy + "\n...\n"),
+            ("secret id with comment matching egress id", Self.legacyClaudePolicy.replacingOccurrences(of: "hosts: []", with: "") + ""),
+        ]
+    }
+
+    func testSkipperdAliasCountsAsPlanloopdClient() {
+        let withTools = Self.stockExeatClaudePolicy + Self.skipperdClients
+        XCTAssertTrue(ExeatPlanloopPolicy.hasPlanloopdClient(withTools))
+        XCTAssertTrue(ExeatPlanloopPolicy.isPlanloopReady(withTools))
+
+        let quotedAlias = Self.stockExeatClaudePolicy + "clients:\n  \"skipperd\":\n    providers: [anthropic]\n"
+        XCTAssertTrue(ExeatPlanloopPolicy.hasPlanloopdClient(quotedAlias))
+
+        let withoutTools = Self.legacyClaudePolicy + Self.skipperdClients
+        XCTAssertTrue(ExeatPlanloopPolicy.hasPlanloopdClient(withoutTools))
+        XCTAssertFalse(ExeatPlanloopPolicy.isPlanloopReady(withoutTools))
+    }
+
+    func testSkipperdClaudePolicyWithToolsIsUsedAsIs() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        let text = Self.stockExeatClaudePolicy + Self.skipperdClients
+        let claude = try writePolicy(text, stateDir: state)
+        let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+        XCTAssertEqual(chosen.standardizedFileURL, claude.standardizedFileURL)
+        XCTAssertEqual(try String(contentsOf: claude, encoding: .utf8), text)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ExeatPlanloopPolicy.managedPolicyURL(stateDir: state).path))
+    }
+
+    func testSkipperdClaudePolicyWithoutToolsKeepsSkipperdRestrictions() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        let text = Self.legacyClaudePolicy + Self.skipperdClients
+        try writePolicy(text, stateDir: state)
+        let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+        XCTAssertEqual(chosen.lastPathComponent, "planloop.yaml")
+        let out = try String(contentsOf: chosen, encoding: .utf8)
+        XCTAssertTrue(ExeatPlanloopPolicy.hasToolsAgent(out), out)
+        XCTAssertTrue(out.contains("  skipperd:\n    providers: [anthropic]\n    models: [\"claude-haiku-*\"]\n    daily_token_cap: 1000"), out)
+        XCTAssertFalse(ExeatPlanloopPolicy.childKeys(of: "clients", in: out).contains("planloopd"), "must not add a broader planloopd entry: \(out)")
+    }
+
+    func testGeneratedPolicyHandlesEveryYAMLShape() throws {
+        for (name, input) in yamlShapes() {
+            let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+            try writePolicy(input, stateDir: state)
+            let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state), name)
+            XCTAssertEqual(chosen.lastPathComponent, "planloop.yaml", name)
+            let out = try String(contentsOf: chosen, encoding: .utf8)
+            XCTAssertTrue(ExeatPlanloopPolicy.isPlanloopReady(out), "\(name): \(out)")
+            XCTAssertTrue(ExeatPlanloopPolicy.structurallySound(out), "\(name): \(out)")
+            let clients = ExeatPlanloopPolicy.childKeys(of: "clients", in: out)
+            XCTAssertTrue(clients.contains("planloopd"), "\(name): \(out)")
+            for id in ["anthropic", "openai", "xai", "groq", "openrouter", "gemini"] {
+                XCTAssertTrue(ExeatPlanloopPolicy.secretIDs(in: out).contains(id), "\(name): missing \(id)")
+            }
+            // No duplicate secret ids.
+            let ids = out.components(separatedBy: "\n").compactMap { line -> String? in
+                var t = line.trimmingCharacters(in: .whitespaces)
+                if t.hasPrefix("- ") { t = String(t.dropFirst(2)) }
+                guard t.hasPrefix("id:") else { return nil }
+                return t.dropFirst(3).components(separatedBy: "#")[0].trimmingCharacters(in: .whitespaces)
+            }
+            XCTAssertEqual(ids.count, Set(ids).count, "\(name): duplicate secret ids \(ids)")
+            XCTAssertEqual(try String(contentsOf: ExeatPlanloopPolicy.defaultPolicyURL(stateDir: state), encoding: .utf8), input, "\(name): claude.yaml changed")
+            if name.hasPrefix("CRLF") {
+                XCTAssertTrue(out.contains("\r\n"), "CRLF preserved")
+                let lfOnly = Array(out.unicodeScalars).enumerated().contains { i, s in
+                    s == "\n" && (i == 0 || Array(out.unicodeScalars)[i - 1] != "\r")
+                }
+                XCTAssertFalse(lfOnly, "no bare LF in CRLF output")
+            }
+            if name.hasPrefix("document end") {
+                let lines = out.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n").filter { !$0.isEmpty }
+                XCTAssertEqual(lines.last, "...", "\(name): end marker stays last")
+            }
+            let leftovers = try FileManager.default.contentsOfDirectory(atPath: chosen.deletingLastPathComponent().path).sorted()
+            XCTAssertEqual(leftovers, ["claude.yaml", "planloop.yaml"], "\(name): temp files left behind")
+        }
+    }
+
+    func testInlineCommentOnSecretIDDoesNotDuplicateIt() throws {
+        let input = Self.stockExeatClaudePolicy
+            .replacingOccurrences(of: "  - id: anthropic\n", with: "  - id: anthropic # mine\n")
+            .replacingOccurrences(of: "hosts:\n", with: "  - id: openai # also mine\n    env: OPENAI_API_KEY\n    header: authorization\n    hosts: [api.openai.com]\n    optional: true\nhosts:\n")
+        let out = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady(input))
+        XCTAssertEqual(out.components(separatedBy: "- id: openai").count - 1, 1, out)
+        XCTAssertTrue(out.contains("- id: openai # also mine"), out)
+        XCTAssertEqual(out.components(separatedBy: "- id: anthropic").count - 1, 1, out)
+    }
+
+    func testFlowStyleClientsAreNotRewrittenAndNothingIsLinked() throws {
+        let input = Self.stockExeatClaudePolicy + "clients: {other: {providers: [openai]}}\n"
+        XCTAssertNil(ExeatPlanloopPolicy.makePlanloopReady(input))
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try writePolicy(input, stateDir: state)
+        XCTAssertNil(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ExeatPlanloopPolicy.managedPolicyURL(stateDir: state).path))
+    }
+
+    func testUnreadableClaudePolicyFailsClosed() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        let dir = ExeatPlanloopPolicy.policiesDirectory(stateDir: state)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Not valid UTF-8.
+        try Data([0xff, 0xfe, 0x76, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e]).write(to: ExeatPlanloopPolicy.defaultPolicyURL(stateDir: state))
+        XCTAssertNil(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ExeatPlanloopPolicy.managedPolicyURL(stateDir: state).path))
+
+        // Exists but unreadable (a directory in its place).
+        let state2 = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try FileManager.default.createDirectory(at: ExeatPlanloopPolicy.defaultPolicyURL(stateDir: state2), withIntermediateDirectories: true)
+        XCTAssertNil(ExeatPlanloopPolicy.preparePolicy(stateDir: state2))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ExeatPlanloopPolicy.managedPolicyURL(stateDir: state2).path))
+    }
+
+    func testFailingValidationPreventsLinkingPlanloopPolicy() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try writePolicy(Self.stockExeatClaudePolicy, stateDir: state)
+        var checked: [String] = []
+        let chosen = ExeatPlanloopPolicy.preparePolicy(stateDir: state, validator: { url in
+            checked.append(url.lastPathComponent)
+            return false
+        })
+        XCTAssertNil(chosen)
+        XCTAssertEqual(checked.count, 1)
+        XCTAssertTrue(checked[0].hasPrefix(".planloop.yaml."), "validates the temp candidate, got \(checked)")
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: ExeatPlanloopPolicy.policiesDirectory(stateDir: state).path)
+        XCTAssertEqual(leftovers, ["claude.yaml"], "nothing linked and no temp file left")
+
+        // Passing validation links the file, and the validator saw the candidate contents.
+        var sawReady = false
+        let ok = ExeatPlanloopPolicy.preparePolicy(stateDir: state, validator: { url in
+            let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            sawReady = ExeatPlanloopPolicy.isPlanloopReady(text)
+            return true
+        })
+        XCTAssertEqual(ok?.lastPathComponent, "planloop.yaml")
+        XCTAssertTrue(sawReady)
+    }
+
+    func testExistingManagedPolicyRejectedByValidatorIsNotPassed() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try writePolicy(Self.stockExeatClaudePolicy, stateDir: state)
+        let broken = "clients: [\n"
+        let managed = try writePolicy(broken, stateDir: state, name: "planloop.yaml")
+        XCTAssertNil(ExeatPlanloopPolicy.preparePolicy(stateDir: state, validator: { _ in false }))
+        XCTAssertEqual(try String(contentsOf: managed, encoding: .utf8), broken, "never overwritten")
+        XCTAssertEqual(ExeatPlanloopPolicy.preparePolicy(stateDir: state, validator: { _ in true })?.standardizedFileURL, managed.standardizedFileURL)
+    }
+
+    /// Finds a real exeat binary for tests, if one is available.
+    private func realExeatBinary() -> String? {
+        let fm = FileManager.default
+        let env = ProcessInfo.processInfo.environment
+        var candidates: [String] = []
+        if let override = env["KIP_TEST_EXEAT_BIN"] { candidates.append(override) }
+        candidates += ["/opt/homebrew/bin/exeat", "/usr/local/bin/exeat"]
+        return candidates.first(where: { fm.isExecutableFile(atPath: $0) })
+    }
+
+    func testRealExeatPolicyCheckAcceptsEveryGeneratedShape() throws {
+        guard let exeat = realExeatBinary() else {
+            throw XCTSkip("No real exeat binary available; set KIP_TEST_EXEAT_BIN.")
+        }
+        let validator = ExeatPlanloopPolicy.exeatPolicyValidator(executable: URL(fileURLWithPath: exeat))
+        for (name, input) in yamlShapes() {
+            let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+            try writePolicy(input, stateDir: state)
+            let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state, validator: validator), name)
+            XCTAssertEqual(chosen.lastPathComponent, "planloop.yaml", name)
+            XCTAssertTrue(validator(chosen), "\(name): exeat policy check rejected the generated policy")
+        }
+        // skipperd without tools: generated file keeps skipperd and passes the check.
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try writePolicy(Self.legacyClaudePolicy + Self.skipperdClients, stateDir: state)
+        let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state, validator: validator))
+        XCTAssertTrue(validator(chosen))
+
+        // The real check rejects a malformed candidate, so it is never linked.
+        let bad = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try writePolicy(Self.stockExeatClaudePolicy, stateDir: bad)
+        let managed = try writePolicy("clients: [\n", stateDir: bad, name: "planloop.yaml")
+        XCTAssertFalse(validator(managed))
+        XCTAssertNil(ExeatPlanloopPolicy.preparePolicy(stateDir: bad, validator: validator))
+    }
+
+
+    // MARK: - No consumer subscription tokens in policies Kip writes
+
+    func testStockAndGeneratedPoliciesNeverReferenceClaudeSubscription() throws {
+        for forbidden in ["claude-subscription", "CLAUDE_CODE_OAUTH_TOKEN"] {
+            XCTAssertFalse(ExeatPlanloopPolicy.stockClaudePolicy.contains(forbidden), "stockClaudePolicy contains \(forbidden)")
+        }
+        XCTAssertTrue(ExeatPlanloopPolicy.stockClaudePolicy.contains("auth: [\"anthropic\"]"))
+        XCTAssertTrue(ExeatPlanloopPolicy.stockClaudePolicy.contains("secrets: [\"anthropic\"]"))
+
+        let minimal = """
+        version: 1
+        default: deny
+        agents:
+          claude:
+            image: exeat-claude:local
+            command: ["claude"]
+        hosts: []
+
+        """
+        let bases: [(String, String?)] = [("no claude.yaml", nil), ("stock", Self.stockExeatClaudePolicy), ("minimal", minimal), ("legacy", Self.legacyClaudePolicy), ("shipped by exeat init", Self.exeatInitClaudePolicy)]
+        for (name, base) in bases {
+            let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+            if let base { try writePolicy(base, stateDir: state) }
+            let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state), name)
+            XCTAssertEqual(chosen.lastPathComponent, "planloop.yaml", name)
+            let out = try String(contentsOf: chosen, encoding: .utf8)
+            for forbidden in ["claude-subscription", "CLAUDE_CODE_OAUTH_TOKEN"] {
+                XCTAssertFalse(out.contains(forbidden), "\(name): generated policy contains \(forbidden)")
+            }
+            XCTAssertTrue(ExeatPlanloopPolicy.secretIDs(in: out).contains("anthropic"), "\(name): anthropic API key binding missing")
+            XCTAssertTrue(out.contains("env: ANTHROPIC_API_KEY"), name)
+            XCTAssertFalse(out.contains("setup-token"), "\(name): generated policy mentions setup-token")
+            if let base { XCTAssertEqual(try String(contentsOf: ExeatPlanloopPolicy.defaultPolicyURL(stateDir: state), encoding: .utf8), base, "\(name): claude.yaml changed") }
+        }
+    }
+
+    func testEnvironmentScrubRemovesProviderKeys() {
+        let env = [
+            "PATH": "/usr/bin", "HOME": "/Users/example",
+            "ANTHROPIC_API_KEY": "x", "OPENAI_API_KEY": "x", "XAI_API_KEY": "x", "GROQ_API_KEY": "x",
+            "OPENROUTER_API_KEY": "x", "GEMINI_API_KEY": "x", "GOOGLE_API_KEY": "x",
+            "CLAUDE_CODE_OAUTH_TOKEN": "x", "GH_TOKEN": "x", "SOME_SECRET": "x",
+        ]
+        let out = Self.environmentWithoutProviderKeys(env)
+        XCTAssertEqual(out, ["PATH": "/usr/bin", "HOME": "/Users/example"])
     }
 
 #endif
