@@ -63,7 +63,8 @@ public enum ExeatPlanloopPolicy {
         let managedURL = managedPolicyURL(stateDir: stateDir)
 
         var defaultText: String?
-        if fileManager.fileExists(atPath: defaultURL.path) {
+        // attributesOfItem uses lstat, so a dangling symlink counts as an existing file.
+        if (try? fileManager.attributesOfItem(atPath: defaultURL.path)) != nil {
             guard let data = try? Data(contentsOf: defaultURL),
                   let text = String(data: data, encoding: .utf8) else {
                 // Exists but unreadable or not UTF-8: never replace it with the stock policy.
@@ -86,11 +87,12 @@ public enum ExeatPlanloopPolicy {
 
         let base = defaultText ?? stockClaudePolicy
         guard let ready = makePlanloopReady(base) else { return nil }
+        guard case .stripped(let stripped) = Self.stripClaudeSubscription(ready) else { return nil }
         let basis = defaultText == nil ? "the policy the sandbox ships" : "policies/\(defaultPolicyFileName)"
         let newline = ready.contains("\r\n") ? "\r\n" : "\n"
         let text = managedHeader + newline
             + "# Based on \(basis), which is left unchanged." + newline
-            + Self.removingClaudeSubscription(ready)
+            + stripped
         guard isPlanloopReady(text), structurallySound(text) else { return nil }
 
         let policies = policiesDirectory(stateDir: stateDir)
@@ -509,77 +511,446 @@ public enum ExeatPlanloopPolicy {
         }
     }
 
-    /// Removes the Claude subscription sign-in from a policy Kip writes: the
-    /// claude-subscription secret entry, its place in agents.claude.auth and in the
-    /// api.anthropic.com host rule, and comment lines that mention it. Claude then uses
+    // MARK: Removing the Claude subscription sign-in
+
+    enum SubscriptionStripResult {
+        case stripped(String)
+        /// The policy cannot be rewritten safely; nothing should be written.
+        case refused
+    }
+
+    /// Removes the Claude subscription sign-in from a policy Kip writes, so Claude uses
     /// ANTHROPIC_API_KEY only. The person's own claude.yaml is never changed.
-    static func removingClaudeSubscription(_ yaml: String) -> String {
+    ///
+    /// A secret counts as a subscription secret when its id is claude-subscription, its kind is
+    /// claude-subscription, or its env or also_env names CLAUDE_CODE_OAUTH_TOKEN, whatever the
+    /// key order or list style. Those secrets are removed, and so is every reference to their
+    /// ids in auth/secrets lists (flow or block style) and scalar secret: keys.
+    ///
+    /// An action: allow host on api.anthropic.com whose credentials were all removed is bound to
+    /// the anthropic API key instead (adding that secret entry if needed). Any other allow host
+    /// left with no credentials, or any shape that cannot be rewritten safely, is refused.
+    static func stripClaudeSubscription(_ yaml: String) -> SubscriptionStripResult {
         var doc = Document(yaml)
-        let newline = doc.crlf ? "\r\n" : "\n"
         var lines = doc.lines
 
-        func indentOf(_ l: String) -> Int { Document.indent(of: l) }
-        func trimmed(_ l: String) -> String { l.trimmingCharacters(in: .whitespaces) }
-        func isComment(_ l: String) -> Bool { trimmed(l).hasPrefix("#") }
+        func trimmed(_ i: Int) -> String { lines[i].trimmingCharacters(in: .whitespaces) }
+        func indent(_ i: Int) -> Int { Document.indent(of: lines[i]) }
+        func blank(_ i: Int) -> Bool { trimmed(i).isEmpty }
+        func comment(_ i: Int) -> Bool { trimmed(i).hasPrefix("#") }
+        func skippable(_ i: Int) -> Bool { blank(i) || comment(i) }
+        func isItem(_ i: Int) -> Bool { Document.isSequenceItem(trimmed(i)) }
 
-        // 1. Drop the "- id: claude-subscription" list item, with its continuation lines and
-        //    the comment lines directly above it.
-        var index = 0
-        while index < lines.count {
-            let t = trimmed(lines[index])
-            var body = t
-            if body.hasPrefix("- ") { body = String(body.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
-            let isItem = t.hasPrefix("- ")
-            if isItem, let (key, value) = Document.splitKey(body), key == "id",
-               Document.unquote(Document.stripComment(value)) == "claude-subscription" {
-                let itemIndent = indentOf(lines[index])
-                var end = index + 1
-                while end < lines.count {
-                    let c = trimmed(lines[end])
-                    if c.isEmpty { break }
-                    if indentOf(lines[end]) > itemIndent && !c.hasPrefix("- ") { end += 1; continue }
-                    if indentOf(lines[end]) > itemIndent && c.hasPrefix("- ") { end += 1; continue }
-                    break
+        // Top-level secrets section: find subscription secrets.
+        var removedIDs: Set<String> = ["claude-subscription"]
+        var removeRanges: [Range<Int>] = []
+
+        if let secrets = doc.section("secrets") {
+            if secrets.value.hasPrefix("[") { return .refused } // flow-style secret definitions
+            if let itemIndent = doc.childIndent(of: secrets) {
+                let body = Array(secrets.body)
+                var starts: [Int] = body.filter { isItem($0) && indent($0) == itemIndent }
+                starts.append(secrets.body.upperBound)
+                if starts.count > 1 {
+                    for k in 0..<(starts.count - 1) {
+                        let start = starts[k]
+                        var end = starts[k + 1]
+                        // Leave trailing blank lines and comments (which may introduce the next item) in place.
+                        while end > start + 1, skippable(end - 1) { end -= 1 }
+                        var fields: [String: String] = [:]
+                        var alsoEnv: [String] = []
+                        var j = start
+                        var firstBody = trimmed(start)
+                        firstBody = firstBody == "-" ? "" : String(firstBody.dropFirst(1)).trimmingCharacters(in: .whitespaces)
+                        var pendingAlsoEnvBlock = false
+                        func take(_ content: String) -> Bool {
+                            guard let (key, value) = Document.splitKey(content) else { return false }
+                            let v = Document.unquote(Document.stripComment(value))
+                            fields[key] = v
+                            if key == "also_env" {
+                                let raw = Document.stripComment(value)
+                                if raw.hasPrefix("[") {
+                                    alsoEnv += raw.dropFirst().prefix(while: { $0 != "]" }).split(separator: ",").map { Document.unquote(String($0)) }
+                                    pendingAlsoEnvBlock = false
+                                } else {
+                                    pendingAlsoEnvBlock = raw.isEmpty
+                                }
+                            } else {
+                                pendingAlsoEnvBlock = false
+                            }
+                            return true
+                        }
+                        if !firstBody.isEmpty, !take(firstBody) { return .refused }
+                        j = start + 1
+                        while j < end {
+                            let c = trimmed(j)
+                            if skippable(j) { j += 1; continue }
+                            if pendingAlsoEnvBlock, isItem(j) {
+                                alsoEnv.append(Document.unquote(Document.stripComment(String(c.dropFirst()).trimmingCharacters(in: .whitespaces))))
+                                j += 1
+                                continue
+                            }
+                            if isItem(j) { return .refused } // nested list we don't understand
+                            if c.hasPrefix("{") || firstBody.hasPrefix("{") { return .refused }
+                            _ = take(c)
+                            j += 1
+                        }
+                        let id = fields["id"] ?? ""
+                        let isSubscription = id == "claude-subscription"
+                            || fields["kind"] == "claude-subscription"
+                            || fields["env"] == "CLAUDE_CODE_OAUTH_TOKEN"
+                            || alsoEnv.contains("CLAUDE_CODE_OAUTH_TOKEN")
+                        if isSubscription {
+                            guard !id.isEmpty else { return .refused }
+                            removedIDs.insert(id)
+                            var rangeStart = start
+                            // Drop comment lines directly above the item at the item indent.
+                            while rangeStart > secrets.body.lowerBound, comment(rangeStart - 1), indent(rangeStart - 1) >= itemIndent { rangeStart -= 1 }
+                            removeRanges.append(rangeStart..<end)
+                        }
+                    }
                 }
-                var start = index
-                while start > 0, isComment(lines[start - 1]), indentOf(lines[start - 1]) >= itemIndent { start -= 1 }
-                lines.removeSubrange(start..<end)
-                index = start
+            }
+        }
+        for range in removeRanges.reversed() { lines.removeSubrange(range) }
+
+        // References.
+        var hostsNeedingAnthropic = false
+        var refused = false
+
+        func splitFlowItems(_ inner: String) -> [String] {
+            var items: [String] = []
+            var current = ""
+            var quote: Character?
+            for ch in inner {
+                if let q = quote {
+                    current.append(ch)
+                    if ch == q { quote = nil }
+                } else if ch == "\"" || ch == "'" {
+                    quote = ch
+                    current.append(ch)
+                } else if ch == "," {
+                    items.append(current)
+                    current = ""
+                } else {
+                    current.append(ch)
+                }
+            }
+            items.append(current)
+            return items
+        }
+
+        /// Finds the closing bracket of a flow list starting at lines[start][open], respecting
+        /// quotes and comments. Returns (line, index) of the closing bracket.
+        func findClose(start: Int, open: String.Index) -> (Int, String.Index)? {
+            var li = start
+            var idx = lines[start].index(after: open)
+            var quote: Character?
+            while li < lines.count {
+                let line = lines[li]
+                var inComment = false
+                var prev: Character = " "
+                while idx < line.endIndex {
+                    let ch = line[idx]
+                    if let q = quote {
+                        if ch == q { quote = nil }
+                    } else if inComment {
+                        // skip to end of line
+                    } else if ch == "\"" || ch == "'" {
+                        quote = ch
+                    } else if ch == "#", prev == " " || prev == "\t" || idx == line.startIndex {
+                        inComment = true
+                    } else if ch == "]" {
+                        return (li, idx)
+                    } else if ch == "[" {
+                        return nil // nested flow collection: don't rewrite
+                    }
+                    prev = ch
+                    idx = line.index(after: idx)
+                }
+                li += 1
+                if li < lines.count { idx = lines[li].startIndex }
+            }
+            return nil
+        }
+
+        // Enclosing host item for a line: walk back to the sequence item that starts it, then
+        // read host/action and credential keys.
+        struct HostInfo { let host: String; let action: String; let start: Int; let end: Int }
+        func hostInfo(containing li: Int) -> HostInfo? {
+            guard let hosts = Document(lines.joined(separator: "\n")).section("hosts"), hosts.body.contains(li) || hosts.header == li else { return nil }
+            guard let itemIndent = Document(lines.joined(separator: "\n")).childIndent(of: hosts) else { return nil }
+            var start = li
+            while start >= hosts.body.lowerBound, !(isItem(start) && indent(start) == itemIndent) { start -= 1 }
+            guard start >= hosts.body.lowerBound else { return nil }
+            var end = start + 1
+            while end < hosts.body.upperBound, !(isItem(end) && indent(end) == itemIndent) { end += 1 }
+            var host = ""
+            var action = ""
+            for j in start..<end {
+                var c = trimmed(j)
+                if skippable(j) { continue }
+                if j == start { c = c == "-" ? "" : String(c.dropFirst(1)).trimmingCharacters(in: .whitespaces) }
+                if let (k, v) = Document.splitKey(c) {
+                    if k == "host" { host = Document.unquote(Document.stripComment(v)) }
+                    if k == "action" { action = Document.unquote(Document.stripComment(v)) }
+                }
+            }
+            return HostInfo(host: host, action: action, start: start, end: end)
+        }
+
+        /// Handles a credential list/scalar that lost all entries.
+        func handleEmptied(line li: Int) {
+            guard let info = hostInfo(containing: li) else { refused = true; return }
+            if info.action != "allow" { return }
+            if info.host == "api.anthropic.com" {
+                hostsNeedingAnthropic = true
+                return
+            }
+            refused = true
+        }
+
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            let t = trimmed(i)
+            if comment(i) || t.isEmpty { i += 1; continue }
+            var body = t
+            let dash = isItem(i)
+            if dash { body = body == "-" ? "" : String(body.dropFirst(1)).trimmingCharacters(in: .whitespaces) }
+            guard let (key, rawValue) = Document.splitKey(body) else { i += 1; continue }
+            let value = Document.stripComment(rawValue)
+
+            if key == "secret" {
+                let v = Document.unquote(value)
+                if removedIDs.contains(v) {
+                    // Scalar credential removed.
+                    let prefixEnd = line.range(of: "secret:")!.upperBound
+                    if let info = hostInfo(containing: i), info.action == "allow", info.host == "api.anthropic.com" {
+                        lines[i] = String(line[..<prefixEnd]) + " anthropic"
+                        hostsNeedingAnthropic = true
+                    } else if let info = hostInfo(containing: i), info.action != "allow" {
+                        lines[i] = String(line[..<prefixEnd])
+                    } else {
+                        refused = true
+                    }
+                }
+                i += 1
                 continue
             }
-            index += 1
+
+            guard key == "secrets" || key == "auth" else { i += 1; continue }
+
+            if value.hasPrefix("[") {
+                guard let open = line.firstIndex(of: "["), let (closeLine, closeIdx) = findClose(start: i, open: open) else {
+                    refused = true
+                    i += 1
+                    continue
+                }
+                // Gather inner text across lines.
+                var inner = ""
+                if closeLine == i {
+                    inner = String(line[line.index(after: open)..<closeIdx])
+                } else {
+                    inner = String(line[line.index(after: open)...]) + "\n"
+                    for j in (i + 1)..<closeLine { inner += lines[j] + "\n" }
+                    inner += String(lines[closeLine][..<closeIdx])
+                }
+                // Drop comments inside the flow list before splitting.
+                let cleaned = inner.components(separatedBy: "\n").map { l -> String in
+                    var out = ""
+                    var quote: Character?
+                    var prev: Character = " "
+                    for ch in l {
+                        if let q = quote { if ch == q { quote = nil } }
+                        else if ch == "\"" || ch == "'" { quote = ch }
+                        else if ch == "#", prev == " " || prev == "\t" || out.isEmpty { break }
+                        out.append(ch)
+                        prev = ch
+                    }
+                    return out
+                }.joined(separator: " ")
+                let items = splitFlowItems(cleaned).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                let kept = items.filter { !removedIDs.contains(Document.unquote($0)) }
+                if kept.count != items.count {
+                    let rendered = "[" + kept.joined(separator: ", ") + "]"
+                    let head = String(line[..<open])
+                    let tail = String(lines[closeLine][lines[closeLine].index(after: closeIdx)...])
+                    lines.replaceSubrange(i...closeLine, with: [head + rendered + tail])
+                    if kept.isEmpty, key == "secrets" {
+                        handleEmptied(line: i)
+                        if hostsNeedingAnthropic, let info = hostInfo(containing: i), info.host == "api.anthropic.com" {
+                            let h = lines[i]
+                            if let o = h.firstIndex(of: "[") {
+                                lines[i] = String(h[..<o]) + "[\"anthropic\"]" + String(h[h.index(after: h.firstIndex(of: "]")!)...])
+                            }
+                        }
+                    }
+                }
+                i += 1
+                continue
+            }
+
+            if value.isEmpty {
+                // Block-style list under this key.
+                let keyIndent = indent(i)
+                var j = i + 1
+                var itemLines: [Int] = []
+                var listIndent: Int?
+                while j < lines.count {
+                    if skippable(j) { j += 1; continue }
+                    let ind = indent(j)
+                    if ind < keyIndent || (ind == keyIndent && !isItem(j)) { break }
+                    if isItem(j) {
+                        if listIndent == nil { listIndent = ind }
+                        if ind == listIndent { itemLines.append(j) }
+                    }
+                    j += 1
+                }
+                let listEnd = j
+                var removedAny = false
+                var remaining = 0
+                var removals: [Int] = []
+                for li in itemLines {
+                    let v = Document.unquote(Document.stripComment(String(trimmed(li).dropFirst()).trimmingCharacters(in: .whitespaces)))
+                    if removedIDs.contains(v) { removals.append(li); removedAny = true } else { remaining += 1 }
+                }
+                for li in removals.reversed() { lines.remove(at: li) }
+                if removedAny, remaining == 0, key == "secrets" {
+                    // The list is now empty: replace with an inline empty list on the key line.
+                    var k = i + 1
+                    while k < lines.count, k < listEnd - removals.count, skippable(k) { k += 1 }
+                    let emptiedAt = i
+                    handleEmptied(line: emptiedAt)
+                    let keyLine = lines[i]
+                    if let colon = keyLine.range(of: "secrets:") {
+                        let bindAnthropic = hostsNeedingAnthropic && hostInfo(containing: i)?.host == "api.anthropic.com"
+                        lines[i] = String(keyLine[..<colon.upperBound]) + (bindAnthropic ? " [\"anthropic\"]" : " []")
+                    }
+                    // Remove leftover blank/comment lines that belonged to the removed items only if nothing remains.
+                    _ = listEnd
+                }
+                i += 1
+                continue
+            }
+
+            i += 1
         }
 
-        // 2. Drop "claude-subscription" from inline lists (auth: [...], secrets: [...]).
-        for i in lines.indices {
-            let l = lines[i]
-            guard !isComment(l), l.contains("claude-subscription"), let open = l.firstIndex(of: "["), let close = l.lastIndex(of: "]"), open < close else { continue }
-            let items = l[l.index(after: open)..<close].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            let kept = items.filter { Document.unquote($0) != "claude-subscription" }
-            guard kept.count != items.count else { continue }
-            lines[i] = String(l[..<open]) + "[" + kept.joined(separator: ", ") + "]" + String(l[l.index(after: close)...])
+        if refused { return .refused }
+
+        // Make sure the anthropic API-key secret exists when a host was bound to it.
+        if hostsNeedingAnthropic {
+            doc.lines = lines
+            let current = doc.text
+            if !secretIDs(in: current).contains("anthropic") {
+                guard let anthropic = egressSecrets.first(where: { $0.id == "anthropic" }) else { return .refused }
+                guard doc.insert(anthropic.yaml, under: "secrets") else { return .refused }
+            }
+            lines = doc.lines
         }
 
-        // 3. Drop comment lines that mention the subscription sign-in or its token variable,
-        //    plus comment continuation lines that belong to them.
+        // Comment lines that mention the subscription sign-in or its token variable.
         var out: [String] = []
         var droppingContinuation = false
         var droppedIndent = 0
         for l in lines {
-            if isComment(l), l.contains("claude-subscription") || l.contains("CLAUDE_CODE_OAUTH_TOKEN") || l.contains("setup-token") {
+            let t = l.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("#"), removedIDs.contains(where: { t.contains($0) }) || t.contains("CLAUDE_CODE_OAUTH_TOKEN") || t.contains("setup-token") || t.contains("claude-subscription") {
                 droppingContinuation = true
-                droppedIndent = indentOf(l)
+                droppedIndent = Document.indent(of: l)
                 continue
             }
-            if droppingContinuation, isComment(l), indentOf(l) > droppedIndent {
-                continue
-            }
+            if droppingContinuation, t.hasPrefix("#"), Document.indent(of: l) > droppedIndent { continue }
             droppingContinuation = false
             out.append(l)
         }
         doc.lines = out
-        _ = newline
-        return doc.text
+        let result = doc.text
+        guard subscriptionFree(result, removedIDs: removedIDs) else { return .refused }
+        return .stripped(result)
+    }
+
+    /// Final fail-closed guard: no subscription secret, token variable, removed custom id, or
+    /// action: allow host with an empty credential list.
+    static func subscriptionFree(_ yaml: String, removedIDs: Set<String> = ["claude-subscription"]) -> Bool {
+        if yaml.contains("claude-subscription") || yaml.contains("CLAUDE_CODE_OAUTH_TOKEN") { return false }
+        let doc = Document(yaml)
+        let lines = doc.lines
+        for id in removedIDs where id != "claude-subscription" {
+            for (i, l) in lines.enumerated() {
+                let t = l.trimmingCharacters(in: .whitespaces)
+                if t.hasPrefix("#") { continue }
+                if containsToken(t, id) { _ = i; return false }
+            }
+        }
+        // action: allow hosts with empty secrets.
+        if let hosts = doc.section("hosts"), !hosts.value.hasPrefix("[") {
+            let body = Array(hosts.body)
+            var current: [Int] = []
+            var groups: [[Int]] = []
+            let itemIndent = doc.childIndent(of: hosts)
+            for i in body {
+                let t = doc.content(i)
+                if t.isEmpty || t.hasPrefix("#") { continue }
+                if Document.isSequenceItem(t), Document.indent(of: lines[i]) == itemIndent {
+                    if !current.isEmpty { groups.append(current) }
+                    current = [i]
+                } else if !current.isEmpty {
+                    current.append(i)
+                }
+            }
+            if !current.isEmpty { groups.append(current) }
+            for g in groups {
+                var action = ""
+                var emptySecrets = false
+                var sawCredentialKey = false
+                for (n, i) in g.enumerated() {
+                    var c = doc.content(i)
+                    if n == 0 { c = c == "-" ? "" : String(c.dropFirst(1)).trimmingCharacters(in: .whitespaces) }
+                    guard let (k, v) = Document.splitKey(c) else { continue }
+                    let value = Document.stripComment(v)
+                    if k == "action" { action = Document.unquote(value) }
+                    if k == "secrets" {
+                        sawCredentialKey = true
+                        if value.replacingOccurrences(of: " ", with: "") == "[]" { emptySecrets = true }
+                        if value.isEmpty {
+                            // block list? empty if no items follow before next key
+                            var hasItem = false
+                            for j in (i + 1)..<lines.count {
+                                let ct = doc.content(j)
+                                if ct.isEmpty || ct.hasPrefix("#") { continue }
+                                if Document.indent(of: lines[j]) < Document.indent(of: lines[i]) || (Document.indent(of: lines[j]) == Document.indent(of: lines[i]) && !Document.isSequenceItem(ct)) { break }
+                                if Document.isSequenceItem(ct) { hasItem = true; break }
+                            }
+                            if !hasItem { emptySecrets = true }
+                        }
+                    }
+                    if k == "secret" {
+                        sawCredentialKey = true
+                        if value.isEmpty { emptySecrets = true }
+                    }
+                }
+                _ = sawCredentialKey
+                if action == "allow", emptySecrets { return false }
+            }
+        }
+        return true
+    }
+
+    static func containsToken(_ text: String, _ token: String) -> Bool {
+        var search = text.startIndex
+        while let r = text.range(of: token, range: search..<text.endIndex) {
+            let beforeOK = r.lowerBound == text.startIndex || !isTokenChar(text[text.index(before: r.lowerBound)])
+            let afterOK = r.upperBound == text.endIndex || !isTokenChar(text[r.upperBound])
+            if beforeOK && afterOK { return true }
+            search = r.upperBound
+        }
+        return false
+    }
+
+    static func isTokenChar(_ c: Character) -> Bool {
+        c.isLetter || c.isNumber || c == "-" || c == "_" || c == "."
     }
 
     // MARK: Blocks (exeat policy schema, docs/API.md "Policy")

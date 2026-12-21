@@ -39,7 +39,7 @@ public struct SignInMethod: Decodable, Sendable, Equatable, Identifiable {
     public enum Kind: String, Sendable {
         /// An API key, pasted.
         case key
-        /// A token the person makes on their account and pastes, such as `claude setup-token`.
+        /// A token the person makes on their account and pastes, such as a Codex access token.
         case token
         /// A sign-in your Mac starts: open a web page, enter a code.
         case account

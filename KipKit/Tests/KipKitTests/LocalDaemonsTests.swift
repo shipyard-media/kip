@@ -1820,5 +1820,184 @@ final class LocalDaemonsTests: XCTestCase {
         XCTAssertEqual(out, ["PATH": "/usr/bin", "HOME": "/Users/example"])
     }
 
+
+    // MARK: - Review 6433855161 (subscription stripping, fail closed, dangling symlink)
+
+    /// Builds a claude.yaml with the tools agent, optional auth, secrets, and hosts.
+    private static func subscriptionPolicy(auth: String = "[\"anthropic\"]", secrets: String, hosts: String) -> String {
+        """
+        version: 1
+        default: deny
+        agents:
+          tools:
+            image: exeat-tools:local
+            command: ["sleep", "infinity"]
+            exec: true
+          claude:
+            image: exeat-claude:local
+            command: ["claude"]
+            auth: \(auth)
+        secrets:
+        \(secrets)
+        hosts:
+        \(hosts)
+
+        """
+    }
+
+    private static let anthropicSecretItem = "  - id: anthropic\n    env: ANTHROPIC_API_KEY\n    header: x-api-key\n    hosts: [\"api.anthropic.com\"]"
+
+    /// Generates planloop.yaml from input and returns its text, or nil when Kip refused.
+    private func generatedPolicy(from input: String) throws -> String? {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try writePolicy(input, stateDir: state)
+        guard let chosen = ExeatPlanloopPolicy.preparePolicy(stateDir: state) else { return nil }
+        guard chosen.lastPathComponent == "planloop.yaml" else { return "<claude.yaml>" }
+        return try String(contentsOf: chosen, encoding: .utf8)
+    }
+
+    private func assertNoSubscription(_ out: String, _ name: String, removedIDs: [String] = [], file: StaticString = #filePath, line: UInt = #line) {
+        for forbidden in ["claude-subscription", "CLAUDE_CODE_OAUTH_TOKEN", "setup-token"] + removedIDs {
+            XCTAssertFalse(out.contains(forbidden), "\(name): contains \(forbidden)\n\(out)", file: file, line: line)
+        }
+        XCTAssertFalse(out.replacingOccurrences(of: " ", with: "").contains("secrets:[]"), "\(name): empty secrets list\n\(out)", file: file, line: line)
+        XCTAssertTrue(ExeatPlanloopPolicy.subscriptionFree(out), "\(name): guard failed\n\(out)", file: file, line: line)
+    }
+
+    func testAnthropicHostWithOnlySubscriptionSecretIsBoundToAnthropicAPIKey() throws {
+        for list in ["[\"claude-subscription\"]", "['claude-subscription']"] {
+            let input = Self.subscriptionPolicy(
+                secrets: "  - id: claude-subscription\n    kind: claude-subscription\n    env: CLAUDE_CODE_OAUTH_TOKEN\n    header: authorization\n" + Self.anthropicSecretItem,
+                hosts: "  - host: api.anthropic.com\n    action: allow\n    secrets: \(list)"
+            )
+            let out = try XCTUnwrap(generatedPolicy(from: input), list)
+            assertNoSubscription(out, list)
+            XCTAssertTrue(out.contains("secrets: [\"anthropic\"]"), out)
+        }
+        // No anthropic secret defined at all: it is added.
+        let input = Self.subscriptionPolicy(
+            secrets: "  - id: claude-subscription\n    kind: claude-subscription\n    env: CLAUDE_CODE_OAUTH_TOKEN\n    header: authorization",
+            hosts: "  - host: api.anthropic.com\n    action: allow\n    secrets: [\"claude-subscription\"]"
+        )
+        let out = try XCTUnwrap(generatedPolicy(from: input))
+        assertNoSubscription(out, "no anthropic secret")
+        XCTAssertTrue(out.contains("secrets: [\"anthropic\"]"), out)
+        XCTAssertTrue(ExeatPlanloopPolicy.secretIDs(in: out).contains("anthropic"), out)
+        XCTAssertTrue(out.contains("env: ANTHROPIC_API_KEY"), out)
+    }
+
+    func testOtherAllowHostLeftWithoutCredentialsIsRefused() throws {
+        let input = Self.subscriptionPolicy(
+            secrets: "  - id: claude-subscription\n    kind: claude-subscription\n    env: CLAUDE_CODE_OAUTH_TOKEN\n    header: authorization\n" + Self.anthropicSecretItem,
+            hosts: "  - host: api.anthropic.com\n    action: allow\n    secrets: [\"anthropic\"]\n  - host: example.com\n    action: allow\n    secrets: [\"claude-subscription\"]"
+        )
+        XCTAssertNil(try generatedPolicy(from: input))
+        let scalar = Self.subscriptionPolicy(
+            secrets: "  - id: claude-subscription\n    kind: claude-subscription\n    env: CLAUDE_CODE_OAUTH_TOKEN\n    header: authorization\n" + Self.anthropicSecretItem,
+            hosts: "  - host: example.com\n    action: allow\n    secret: claude-subscription"
+        )
+        XCTAssertNil(try generatedPolicy(from: scalar))
+    }
+
+    func testSubscriptionSecretDetectedInEverySpelling() throws {
+        let host = "  - host: api.anthropic.com\n    action: allow\n    secrets: [\"claude-subscription\", \"anthropic\"]"
+        let shapes: [(String, String)] = [
+            ("reversed keys", "  - kind: claude-subscription\n    id: claude-subscription\n    env: CLAUDE_CODE_OAUTH_TOKEN\n    header: authorization\n" + Self.anthropicSecretItem),
+            ("bare dash", "  -\n    id: claude-subscription\n    kind: claude-subscription\n    env: CLAUDE_CODE_OAUTH_TOKEN\n    header: authorization\n" + Self.anthropicSecretItem),
+            ("blank line inside item", "  - id: claude-subscription\n\n    kind: claude-subscription\n    env: CLAUDE_CODE_OAUTH_TOKEN\n\n" + Self.anthropicSecretItem),
+            ("kind only", "  - id: claude-subscription\n    kind: claude-subscription\n" + Self.anthropicSecretItem),
+        ]
+        for (name, secrets) in shapes {
+            let out = try XCTUnwrap(generatedPolicy(from: Self.subscriptionPolicy(secrets: secrets, hosts: host)), name)
+            assertNoSubscription(out, name)
+            XCTAssertTrue(out.contains("secrets: [\"anthropic\"]"), "\(name): \(out)")
+            XCTAssertTrue(ExeatPlanloopPolicy.secretIDs(in: out).contains("anthropic"), "\(name): \(out)")
+        }
+    }
+
+    func testCustomIDSubscriptionSecretsAndTheirReferencesAreRemoved() throws {
+        let secrets = "  - id: my-claude-oauth\n    kind: claude-subscription\n    env: SOME_TOKEN\n    header: authorization\n"
+            + "  - id: other-oauth\n    env: SOMETHING\n    also_env: [\"CLAUDE_CODE_OAUTH_TOKEN\"]\n    header: authorization\n"
+            + "  - id: third-oauth\n    env: X\n    also_env:\n      - CLAUDE_CODE_OAUTH_TOKEN\n    header: authorization\n"
+            + Self.anthropicSecretItem
+        let hosts = "  - host: api.anthropic.com\n    action: allow\n    secrets:\n      - my-claude-oauth\n      - other-oauth\n      - third-oauth\n      - anthropic"
+        let input = Self.subscriptionPolicy(auth: "[\"my-claude-oauth\", \"anthropic\"]", secrets: secrets, hosts: hosts)
+        let out = try XCTUnwrap(generatedPolicy(from: input))
+        assertNoSubscription(out, "custom ids", removedIDs: ["my-claude-oauth", "other-oauth", "third-oauth"])
+        XCTAssertTrue(out.contains("      - anthropic"), out)
+
+        // Scalar reference to a custom subscription id on api.anthropic.com binds anthropic.
+        let scalar = Self.subscriptionPolicy(
+            secrets: "  - id: my-claude-oauth\n    kind: claude-subscription\n    header: authorization\n" + Self.anthropicSecretItem,
+            hosts: "  - host: api.anthropic.com\n    action: allow\n    secret: my-claude-oauth"
+        )
+        let scalarOut = try XCTUnwrap(generatedPolicy(from: scalar))
+        assertNoSubscription(scalarOut, "custom scalar", removedIDs: ["my-claude-oauth"])
+        XCTAssertTrue(scalarOut.contains("secret: anthropic"), scalarOut)
+    }
+
+    func testSubscriptionReferencesInEveryListStyleAreRemoved() throws {
+        let secrets = "  - id: claude-subscription\n    kind: claude-subscription\n    env: CLAUDE_CODE_OAUTH_TOKEN\n    header: authorization\n" + Self.anthropicSecretItem
+        let shapes: [(String, String, String)] = [
+            ("block secrets", "[\"anthropic\"]", "  - host: api.anthropic.com\n    action: allow\n    secrets:\n      - claude-subscription\n      - anthropic"),
+            ("block secrets only subscription", "[\"anthropic\"]", "  - host: api.anthropic.com\n    action: allow\n    secrets:\n      - claude-subscription"),
+            ("block auth", "\n      - claude-subscription\n      - anthropic", "  - host: api.anthropic.com\n    action: allow\n    secrets: [\"anthropic\"]"),
+            ("scalar secret", "[\"anthropic\"]", "  - host: api.anthropic.com\n    action: allow\n    secret: claude-subscription"),
+            ("multi-line flow secrets", "[\"anthropic\"]", "  - host: api.anthropic.com\n    action: allow\n    secrets: [\n      \"claude-subscription\",\n      \"anthropic\"\n    ]"),
+            ("multi-line flow auth", "[\n      \"claude-subscription\",\n      \"anthropic\"\n    ]", "  - host: api.anthropic.com\n    action: allow\n    secrets: [\"anthropic\"]"),
+            ("comment with bracket", "[\"anthropic\"]", "  - host: api.anthropic.com\n    action: allow\n    secrets: [\"claude-subscription\", \"anthropic\"] # [note]"),
+            ("single quotes", "[\"anthropic\"]", "  - host: api.anthropic.com\n    action: allow\n    secrets: ['claude-subscription', 'anthropic']"),
+        ]
+        for (name, auth, hosts) in shapes {
+            let out = try XCTUnwrap(generatedPolicy(from: Self.subscriptionPolicy(auth: auth, secrets: secrets, hosts: hosts)), name)
+            assertNoSubscription(out, name)
+            XCTAssertTrue(out.contains("anthropic"), "\(name): \(out)")
+        }
+    }
+
+    func testSubscriptionFreeGuardRejectsLeftovers() {
+        XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("secrets:\n  - id: claude-subscription\n"))
+        XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("secrets:\n  - id: x\n    env: CLAUDE_CODE_OAUTH_TOKEN\n"))
+        XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - host: api.anthropic.com\n    action: allow\n    secrets: []\n"))
+        XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - host: a.com\n    action: allow\n    secrets:\n  - host: b.com\n    action: deny\n"))
+        XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("auth: [\"my-oauth\"]\n", removedIDs: ["claude-subscription", "my-oauth"]))
+        XCTAssertTrue(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - host: a.com\n    action: deny\n    secrets: []\n"))
+        XCTAssertTrue(ExeatPlanloopPolicy.subscriptionFree(ExeatPlanloopPolicy.stockClaudePolicy))
+    }
+
+    func testDanglingClaudeSymlinkFailsClosed() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        let dir = ExeatPlanloopPolicy.policiesDirectory(stateDir: state)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let link = ExeatPlanloopPolicy.defaultPolicyURL(stateDir: state)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: dir.appendingPathComponent("missing.yaml"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: link.path), "precondition: fileExists is false for a dangling symlink")
+        XCTAssertNil(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ExeatPlanloopPolicy.managedPolicyURL(stateDir: state).path))
+    }
+
+    /// Real exeat must accept every generated output for the subscription shapes.
+    func testRealExeatAcceptsSubscriptionStrippedPolicies() throws {
+        guard let exeat = realExeatBinary() else {
+            throw XCTSkip("No real exeat binary available; set KIP_TEST_EXEAT_BIN.")
+        }
+        let validator = ExeatPlanloopPolicy.exeatPolicyValidator(executable: URL(fileURLWithPath: exeat))
+        let secrets = "  - id: claude-subscription\n    kind: claude-subscription\n    env: CLAUDE_CODE_OAUTH_TOKEN\n    header: authorization\n    hosts: [\"api.anthropic.com\"]\n" + Self.anthropicSecretItem
+        let inputs = [
+            Self.subscriptionPolicy(secrets: secrets, hosts: "  - host: api.anthropic.com\n    action: allow\n    secrets: [\"claude-subscription\"]"),
+            Self.subscriptionPolicy(secrets: "  -\n    kind: claude-subscription\n    id: claude-subscription\n    env: CLAUDE_CODE_OAUTH_TOKEN\n    header: authorization\n" + Self.anthropicSecretItem, hosts: "  - host: api.anthropic.com\n    action: allow\n    secret: claude-subscription"),
+            Self.subscriptionPolicy(auth: "\n      - claude-subscription\n      - anthropic", secrets: secrets, hosts: "  - host: api.anthropic.com\n    action: allow\n    secrets: [\n      \"claude-subscription\",\n      \"anthropic\"\n    ] # [note]"),
+            Self.subscriptionPolicy(secrets: secrets, hosts: "  - host: api.anthropic.com\n    action: allow\n    secrets: [\"claude-subscription\"]").replacingOccurrences(of: Self.anthropicSecretItem, with: ""),
+        ]
+        for (n, input) in inputs.enumerated() {
+            let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+            try writePolicy(input, stateDir: state)
+            let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state, validator: validator), "input \(n)")
+            let out = try String(contentsOf: chosen, encoding: .utf8)
+            assertNoSubscription(out, "input \(n)")
+            XCTAssertTrue(validator(chosen), "input \(n)")
+        }
+    }
+
 #endif
 }
