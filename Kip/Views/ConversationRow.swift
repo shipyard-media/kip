@@ -60,7 +60,7 @@ struct ConversationRow: View {
                     .fill(Color.primary.opacity(0.06))
             }
         }
-        .overlay(PointingHandCursor(hovering: $hovering))
+        .background(PointingHandCursor(hovering: $hovering))
         .animation(.easeOut(duration: 0.12), value: hovering)
         #endif
         .task(id: conversation.id) {
@@ -91,13 +91,13 @@ struct ConversationRow: View {
 }
 
 #if os(macOS)
-/// The pointing hand over a sidebar row, and the row's hover state. AppKit keeps the hand as a
-/// cursor rect: it shows the hand when the pointer comes in and puts the arrow back when it
-/// leaves, so the cursor can't get stuck the way an unbalanced push()/pop() can. The view takes
-/// part in hit testing, which cursor rects inside the sidebar's list need (a view that returns nil
-/// from hitTest never gets its cursor shown), yet clicks, right-clicks, drags and scrolls still
-/// reach the row and select it. Because it is hit, SwiftUI's own hover on the row doesn't fire, so
-/// the view reports hover itself through a tracking area.
+/// The pointing hand over a sidebar row, and the row's hover state. The view never takes part in
+/// hit testing (hitTest returns nil), so clicks, right-clicks, drags and scrolls go to the
+/// sidebar's list exactly as they would without it. Cursor rects only apply to the view a hit
+/// lands on, so the hand comes from a tracking area with .cursorUpdate: AppKit sends
+/// cursorUpdate(with:) to tracking-area owners under the pointer whichever view is hit, and
+/// puts the window's own cursor back once the pointer leaves. Nothing is pushed or popped, so the
+/// cursor can't get stuck. The same tracking area reports hover for the highlight.
 private struct PointingHandCursor: NSViewRepresentable {
     @Binding var hovering: Bool
 
@@ -111,31 +111,51 @@ private struct PointingHandCursor: NSViewRepresentable {
         view.onHover = { hovering = $0 }
     }
 
+    static func dismantleNSView(_ view: CursorView, coordinator: ()) {
+        view.onHover = nil
+        view.removeHoverArea()
+    }
+
     final class CursorView: NSView {
         var onHover: ((Bool) -> Void)?
+        private var hoverArea: NSTrackingArea?
 
-        override func hitTest(_ point: NSPoint) -> NSView? {
-            bounds.contains(point) ? self : nil
-        }
-
-        override func resetCursorRects() {
-            addCursorRect(bounds, cursor: .pointingHand)
-        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
-            for area in trackingAreas { removeTrackingArea(area) }
-            addTrackingArea(NSTrackingArea(rect: .zero,
-                                           options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                                           owner: self, userInfo: nil))
+            removeHoverArea()
+            let area = NSTrackingArea(rect: .zero,
+                                      options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(area)
+            hoverArea = area
         }
 
-        override func mouseEntered(with event: NSEvent) { onHover?(true) }
-        override func mouseExited(with event: NSEvent) { onHover?(false) }
+        func removeHoverArea() {
+            if let hoverArea { removeTrackingArea(hoverArea) }
+            hoverArea = nil
+        }
+
+        override func cursorUpdate(with event: NSEvent) {
+            NSCursor.pointingHand.set()
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            NSCursor.pointingHand.set()
+            report(true)
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            // Hand the cursor back to the window, which restores the arrow (or whatever is under
+            // the pointer now).
+            window?.invalidateCursorRects(for: self)
+            NSCursor.arrow.set()
+            report(false)
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            window?.invalidateCursorRects(for: self)
             // A row that scrolls away or is deleted while hovered gets no mouseExited.
             if window == nil { report(false) }
         }
