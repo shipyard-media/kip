@@ -1284,3 +1284,305 @@ private actor RecordingAgent: AgentService {
     }
     nonisolated func events() -> AsyncStream<AgentStreamUpdate> { AsyncStream { $0.finish() } }
 }
+
+
+// MARK: Media, files and links (the inspector)
+
+@MainActor
+final class ChatStoreAssetsTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func file(_ id: String, at seconds: TimeInterval) -> ConversationAsset {
+        ConversationAsset(id: id, kind: .file, source: .generated, name: "\(id).txt", createdAt: t0.addingTimeInterval(seconds))
+    }
+
+    private func link(_ id: String, _ url: String, at seconds: TimeInterval, title: String? = nil) -> ConversationLink {
+        ConversationLink(id: id, url: url, title: title, sender: .assistant, createdAt: t0.addingTimeInterval(seconds))
+    }
+
+    /// Waits for work the store started on its own (a reload after `lagged`).
+    private func waitUntil(_ condition: () -> Bool) async {
+        for _ in 0..<300 where !condition() {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testLoadsWhatYourMacLists() async {
+        let agent = AssetsAgent(reply: .success(ConversationAssets(conversationID: "c", mediaAndFiles: [file("a", at: 10)],
+                                                                   links: [link("l", "https://kip.example", at: 5)])))
+        let store = ChatStore(service: agent)
+        XCTAssertFalse(store.hasLoadedAssets("c"))
+        XCTAssertTrue(store.assets(in: "c").isEmpty)
+        await store.loadAssets("c")
+        XCTAssertTrue(store.hasLoadedAssets("c"))
+        XCTAssertFalse(store.derivedAssets.contains("c"))
+        XCTAssertTrue(store.loadingAssets.isEmpty)
+        XCTAssertEqual(store.assets["c"]?.mediaAndFiles.map(\.id), ["a"])
+        XCTAssertEqual(store.assets(in: "c").links.map(\.id), ["l"])
+        let calls = await agent.calls
+        XCTAssertEqual(calls, ["assets c"])
+    }
+
+    func testAssetsUpdatedMergesLiveNewestFirst() async {
+        let agent = AssetsAgent(reply: .success(ConversationAssets(
+            conversationID: "c",
+            mediaAndFiles: [file("b", at: 20), file("a", at: 10)],
+            links: [link("l1", "https://github.com/kip", at: 10, title: "Kip")]
+        )))
+        let store = ChatStore(service: agent)
+        await store.loadAssets("c")
+        store.apply(.assetsUpdated(conv: "c", files: [file("c", at: 30), file("a", at: 10)], links: [
+            link("l2", "HTTPS://GITHUB.com/kip/#readme", at: 40),
+            link("l3", "https://example.com/new", at: 35),
+        ]))
+        XCTAssertEqual(store.assets(in: "c").mediaAndFiles.map(\.id), ["c", "b", "a"])
+        XCTAssertEqual(store.assets(in: "c").links.map(\.id), ["l2", "l3"])
+        XCTAssertEqual(store.assets(in: "c").links.first?.title, "Kip")
+        // The same event again changes nothing.
+        let before = store.assets(in: "c")
+        store.apply(.assetsUpdated(conv: "c", files: [file("c", at: 30)], links: [link("l3", "https://example.com/new", at: 35)]))
+        XCTAssertEqual(store.assets(in: "c"), before)
+        // The same address written another way, under another id, takes the old one's place.
+        store.apply(.assetsUpdated(conv: "c", files: [], links: [link("l4", "https://Example.com/new/#top", at: 36)]))
+        XCTAssertEqual(store.assets(in: "c").links.map(\.id), ["l2", "l4"])
+    }
+
+    func testAssetsUpdatedForAConversationNotReadYetWaitsForTheFullList() {
+        let store = ChatStore(service: AssetsAgent(reply: .success(ConversationAssets())))
+        store.apply(.assetsUpdated(conv: "c", files: [file("a", at: 1)], links: []))
+        XCTAssertNil(store.assets["c"])
+        XCTAssertFalse(store.hasLoadedAssets("c"))
+    }
+
+    func testAssetsUpdatedWhileReadingIsKept() async {
+        let agent = AssetsAgent(reply: .success(ConversationAssets(conversationID: "c", mediaAndFiles: [file("a", at: 10)])),
+                                delay: .milliseconds(200))
+        let store = ChatStore(service: agent)
+        let load = Task { await store.loadAssets("c") }
+        await waitUntil { store.loadingAssets.contains("c") }
+        XCTAssertTrue(store.loadingAssets.contains("c"))
+        // A second read while one is on its way doesn't ask again.
+        await store.loadAssets("c")
+        store.apply(.assetsUpdated(conv: "c", files: [file("new", at: 20)], links: [link("l", "https://kip.example", at: 20)]))
+        await load.value
+        XCTAssertEqual(store.assets(in: "c").mediaAndFiles.map(\.id), ["new", "a"])
+        XCTAssertEqual(store.assets(in: "c").links.map(\.id), ["l"])
+        let calls = await agent.calls
+        XCTAssertEqual(calls, ["assets c"])
+    }
+
+    func testAnOlderMacFallsBackToTheConversation() async {
+        for error in [AgentError.server(404, "Not Found"), .server(405, "Method Not Allowed"), .needsUpdate] {
+            let store = ChatStore(service: AssetsAgent(reply: .failure(error)))
+            let photo = Attachment(id: "att_1", name: "Photo.jpg", type: "image/jpeg", size: 10, kind: .image)
+            store.apply(.userMessage(conv: "c", run: "r1", content: "Look: https://example.com/a.", attachments: [photo]))
+            await store.loadAssets("c")
+            XCTAssertTrue(store.derivedAssets.contains("c"), "\(error)")
+            XCTAssertNil(store.assets["c"])
+            XCTAssertTrue(store.hasLoadedAssets("c"))
+            XCTAssertEqual(store.assets(in: "c").mediaAndFiles.map(\.id), ["att_1"])
+            XCTAssertEqual(store.assets(in: "c").mediaAndFiles.first?.source, .upload)
+            XCTAssertEqual(store.assets(in: "c").links.map(\.url), ["https://example.com/a"])
+
+            // Kept up to date as the conversation goes on: a reply, a file and a card.
+            store.apply(.message(conv: "c", run: "r1", delta: nil, content: "See [the docs](https://docs.example.com)"))
+            store.apply(.file(conv: "c", run: "r1", tc: "tc_1", text: "Here it is",
+                              attachments: [Attachment(id: "att_2", name: "report.pdf", type: "application/pdf", size: 5, kind: .file)]))
+            store.apply(.preview(conv: "c", AgentPreview(id: "p1", run: "r1", path: "site/index.html", title: "Site", kind: .page)))
+            let assets = store.assets(in: "c")
+            XCTAssertEqual(Set(assets.mediaAndFiles.map(\.id)), ["att_1", "att_2", "preview-p1"])
+            XCTAssertEqual(assets.mediaAndFiles.first { $0.id == "att_2" }?.source, .generated)
+            XCTAssertEqual(Set(assets.links.map(\.url)), ["https://example.com/a", "https://docs.example.com"])
+            XCTAssertEqual(assets.links.first { $0.url == "https://docs.example.com" }?.title, "the docs")
+        }
+    }
+
+    func testAnOlderMacOverHTTPFallsBack() async {
+        for status in [404, 405] {
+            AssetsHTTPStub.reset(status: status, body: #"{"error":"nope"}"#)
+            let store = ChatStore(service: AssetsHTTPStub.client())
+            store.apply(.userMessage(conv: "c", run: "r1", content: "https://kip.example"))
+            await store.loadAssets("c")
+            XCTAssertTrue(store.derivedAssets.contains("c"))
+            XCTAssertEqual(store.assets(in: "c").links.map(\.url), ["https://kip.example"])
+            XCTAssertEqual(AssetsHTTPStub.seen().last?.path, "/v1/conversations/c/assets")
+        }
+    }
+
+    func testANewerMacReplacesTheFallback() async {
+        let agent = AssetsAgent(reply: .failure(.server(404, "Not Found")))
+        let store = ChatStore(service: agent)
+        await store.loadAssets("c")
+        XCTAssertTrue(store.derivedAssets.contains("c"))
+        await agent.setReply(.success(ConversationAssets(conversationID: "c", mediaAndFiles: [file("a", at: 1)])))
+        await store.loadAssets("c")
+        XCTAssertFalse(store.derivedAssets.contains("c"))
+        XCTAssertEqual(store.assets(in: "c").mediaAndFiles.map(\.id), ["a"])
+    }
+
+    func testOtherFailuresKeepWhatWasKnown() async {
+        let agent = AssetsAgent(reply: .success(ConversationAssets(conversationID: "c", mediaAndFiles: [file("a", at: 1)])))
+        let store = ChatStore(service: agent)
+        await store.loadAssets("c")
+        await agent.setReply(.failure(.unreachable("offline")))
+        await store.loadAssets("c")
+        XCTAssertEqual(store.assets(in: "c").mediaAndFiles.map(\.id), ["a"])
+        XCTAssertFalse(store.derivedAssets.contains("c"))
+        // With nothing known yet, what's in the conversation shows meanwhile.
+        await store.loadAssets("other")
+        XCTAssertTrue(store.derivedAssets.contains("other"))
+    }
+
+    func testDeletingAConversationForgetsItsAssets() async {
+        let agent = AssetsAgent(reply: .success(ConversationAssets(conversationID: "c", mediaAndFiles: [file("a", at: 1)])))
+        let store = ChatStore(service: agent)
+        await store.loadAssets("c")
+        store.apply(.conversationDeleted("c"))
+        XCTAssertNil(store.assets["c"])
+        XCTAssertFalse(store.hasLoadedAssets("c"))
+        XCTAssertTrue(store.assets(in: "c").isEmpty)
+        // Live updates for it no longer land.
+        store.apply(.assetsUpdated(conv: "c", files: [file("b", at: 2)], links: []))
+        XCTAssertNil(store.assets["c"])
+
+        // Nor does a read that was on its way when it was deleted.
+        await agent.setDelay(.milliseconds(200))
+        let load = Task { await store.loadAssets("d") }
+        await waitUntil { store.loadingAssets.contains("d") }
+        store.apply(.conversationDeleted("d"))
+        XCTAssertFalse(store.loadingAssets.contains("d"))
+        await load.value
+        XCTAssertNil(store.assets["d"])
+        XCTAssertFalse(store.derivedAssets.contains("d"))
+    }
+
+    func testDeletingAFallbackConversationForgetsIt() async {
+        let store = ChatStore(service: AssetsAgent(reply: .failure(.server(404, "Not Found"))))
+        await store.loadAssets("c")
+        XCTAssertTrue(store.derivedAssets.contains("c"))
+        store.apply(.conversationDeleted("c"))
+        XCTAssertFalse(store.derivedAssets.contains("c"))
+    }
+
+    func testLaggedReadsTheInspectorsListsAgain() async {
+        let agent = AssetsAgent(reply: .success(ConversationAssets(conversationID: "c", mediaAndFiles: [file("a", at: 1)])))
+        let store = ChatStore(service: agent)
+        await store.loadAssets("c")
+        // Missed while lagging: only a full read finds it.
+        await agent.setReply(.success(ConversationAssets(conversationID: "c", mediaAndFiles: [file("missed", at: 2), file("a", at: 1)])))
+        store.apply(.lagged(12))
+        await waitUntil { store.assets["c"]?.mediaAndFiles.count == 2 }
+        XCTAssertEqual(store.assets(in: "c").mediaAndFiles.map(\.id), ["missed", "a"])
+        let calls = await agent.calls
+        XCTAssertEqual(calls.filter { $0 == "assets c" }.count, 2)
+    }
+
+    func testDisconnectClearsAssets() async {
+        let store = ChatStore(service: AssetsAgent(reply: .success(ConversationAssets(conversationID: "c", mediaAndFiles: [file("a", at: 1)]))))
+        await store.loadAssets("c")
+        store.disconnect()
+        XCTAssertTrue(store.assets.isEmpty)
+        XCTAssertTrue(store.derivedAssets.isEmpty)
+    }
+
+    func testNoAgentFindsThemInTheConversation() async {
+        let store = ChatStore()
+        await store.loadAssets("c")
+        XCTAssertTrue(store.derivedAssets.contains("c"))
+    }
+
+    func testFilesAndThumbnailsForAssets() async throws {
+        let agent = AssetsAgent(reply: .success(ConversationAssets()))
+        let store = ChatStore(service: agent)
+        let attached = ConversationAsset(id: "asset_1", kind: .file, source: .upload, name: "notes.txt", mimeType: "text/plain",
+                                         url: "/v1/conversations/c/attachments/att_1")
+        let url = try await store.file(for: attached, in: "c")
+        XCTAssertEqual(url.lastPathComponent, "notes.txt")
+        XCTAssertEqual(try Data(contentsOf: url), Data("attachment att_1".utf8))
+
+        let workspace = ConversationAsset(id: "asset_2", kind: .file, source: .workspace, name: "data.csv", relativePath: "out/data.csv")
+        let copy = try await store.file(for: workspace, in: "c")
+        XCTAssertEqual(copy.lastPathComponent, "data.csv")
+        XCTAssertEqual(try Data(contentsOf: copy), Data("project out/data.csv".utf8))
+        // Kept: asked for once.
+        _ = try await store.file(for: workspace, in: "c")
+        var calls = await agent.calls
+        XCTAssertEqual(calls.filter { $0 == "file out/data.csv" }.count, 1)
+
+        let unreachable = ConversationAsset(id: "asset_3", kind: .file, source: .upload, name: "x", relativePath: ".kip/uploads/x")
+        do {
+            _ = try await store.file(for: unreachable, in: "c")
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertNotNil((error as? LocalizedError)?.errorDescription)
+        }
+
+        let missing = ConversationAsset(id: "asset_4", kind: .file, source: .workspace, name: "gone.txt", relativePath: "gone.txt")
+        do {
+            _ = try await store.file(for: missing, in: "c")
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertEqual((error as? LocalizedError)?.errorDescription,
+                           "This file isn't in the project anymore. It may have been moved or deleted.")
+        }
+
+        let picture = ConversationAsset(id: "asset_5", kind: .image, source: .workspace, name: "chart.png", mimeType: "image/png",
+                                        relativePath: "out/chart.png")
+        XCTAssertNil(store.thumbnail(for: picture))
+        await store.loadThumbnail(of: picture, in: "c")
+        XCTAssertNotNil(store.thumbnail(for: picture))
+        calls = await agent.calls
+        XCTAssertTrue(calls.contains("file out/chart.png"))
+
+        let photo = ConversationAsset(id: "asset_6", kind: .image, source: .upload, name: "p.png", mimeType: "image/png",
+                                      url: "/v1/conversations/c/attachments/att_photo")
+        await store.loadThumbnail(of: photo, in: "c")
+        XCTAssertNotNil(store.thumbnail(for: photo))
+        XCTAssertNotNil(store.thumbnails["att_photo"])
+    }
+}
+
+/// A Mac that lists media, files and links (or can't), for the inspector's tests.
+private actor AssetsAgent: AgentService {
+    var calls: [String] = []
+    private var reply: Result<ConversationAssets, AgentError>
+    private var delay: Duration?
+
+    init(reply: Result<ConversationAssets, AgentError>, delay: Duration? = nil) {
+        self.reply = reply
+        self.delay = delay
+    }
+
+    func setReply(_ reply: Result<ConversationAssets, AgentError>) { self.reply = reply }
+    func setDelay(_ delay: Duration?) { self.delay = delay }
+
+    func assets(_ conv: String, kind: AssetQueryKind?, query: String?) async throws -> ConversationAssets {
+        calls.append("assets \(conv)")
+        if let delay { try? await Task.sleep(for: delay) }
+        return try reply.get()
+    }
+
+    func attachmentData(_ id: String, in conv: String) async throws -> Data {
+        calls.append("attachment \(id)")
+        if id == "att_photo" { return Data([0x89, 0x50, 0x4E, 0x47]) }
+        return Data("attachment \(id)".utf8)
+    }
+
+    func projectFile(_ path: String, range: String?) async throws -> ProjectFile {
+        calls.append("file \(path)")
+        if path == "gone.txt" { return ProjectFile(data: Data(), status: 404, headers: [:]) }
+        return ProjectFile(data: Data("project \(path)".utf8), status: 200, headers: [:])
+    }
+
+    func health() async throws -> AgentHealth { AgentHealth(name: "planloop", version: "0", apiVersion: 1, capabilities: []) }
+    func conversations() async throws -> [ConversationSummary] { [] }
+    func createConversation() async throws -> String { throw AgentError.notConnected }
+    func history(_ conv: String) async throws -> ConversationHistory { ConversationHistory(id: conv, messages: []) }
+    func send(_ text: String, to conv: String) async throws -> String { throw AgentError.notConnected }
+    func cancel(run: String) async throws {}
+    func approvals() async throws -> [Approval] { [] }
+    func approve(_ id: String) async throws {}
+    func deny(_ id: String) async throws {}
+    func answer(_ id: String, with text: String) async throws {}
+    nonisolated func events() -> AsyncStream<AgentStreamUpdate> { AsyncStream { $0.finish() } }
+}

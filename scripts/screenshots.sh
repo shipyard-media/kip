@@ -119,8 +119,8 @@ if [ -d "$ios_app" ]; then
   [ -n "$iphone" ] || iphone=$(device "iPhone")
   ipad=$(device "iPad Pro")
   [ -n "$ipad" ] || ipad=$(device "iPad")
-  [ -n "$iphone" ] && shoot_ios iphone "$iphone" list profile conversation modelPicker modelPickerSearch approvals settings pairing unpaired
-  [ -n "$ipad" ] && shoot_ios ipad "$ipad" list profile conversation modelPicker modelPickerSearch approvals settings unpaired
+  [ -n "$iphone" ] && shoot_ios iphone "$iphone" list profile conversation inspector inspectorLinks modelPicker modelPickerSearch approvals settings pairing unpaired
+  [ -n "$ipad" ] && shoot_ios ipad "$ipad" list profile conversation inspector inspectorLinks modelPicker modelPickerSearch approvals settings unpaired
   # A foldable iPhone, if this Xcode has one: made from its device type when no simulator exists.
   duo=$(foldable_device "iPhone Duo")
   [ -n "$duo" ] || duo=$(foldable_device "iPhone")
@@ -144,7 +144,7 @@ if [ -d "$mac_app" ]; then
   # The shell can't record other apps' windows on a hosted runner (screencapture shows only the
   # desktop), so the app draws its own window and prints it as base64 (Kip/App/WindowSnapshot.swift).
   for appearance in light dark; do
-    for screen in list profile settings unpaired conversation modelPicker modelPickerSearch; do
+    for screen in list profile settings unpaired conversation inspector inspectorLinks modelPicker modelPickerSearch; do
       log=$(mktemp)
       KIP_DEMO=1 KIP_DEMO_SCREEN="$screen" KIP_DEMO_APPEARANCE="$appearance" KIP_SNAPSHOT=1 \
         "$mac_app/Contents/MacOS/Kip" >"$log" 2>&1 &

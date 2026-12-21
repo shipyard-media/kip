@@ -59,6 +59,17 @@ public final class ChatStore {
     public private(set) var approvals: [Approval] = []
     /// What the agent showed you in each conversation, oldest first.
     public private(set) var previews: [String: [AgentPreview]] = [:]
+    /// Media, files and links in each conversation, for the inspector: what your Mac listed,
+    /// with what `assets.updated` added since. The inspector reads `assets(in:)`.
+    public private(set) var assets: [String: ConversationAssets] = [:]
+    /// Conversations whose Mac is too old to list their media, files and links: Kip finds them
+    /// in the conversation on this device instead, so they keep up as messages arrive.
+    public private(set) var derivedAssets: Set<String> = []
+    /// Conversations whose media, files and links are being read.
+    public private(set) var loadingAssets: Set<String> = []
+    /// What `assets.updated` added while a read was on its way, laid over its answer. Removed
+    /// when the conversation is, so an answer for a deleted conversation is dropped.
+    @ObservationIgnored private var assetsDuringLoad: [String: ConversationAssets] = [:]
     /// Where a browser on your other devices reaches this Mac (its address on Kip's private
     /// network), for share links. The app sets it on the Mac; nil elsewhere.
     @ObservationIgnored public var shareBase: (@MainActor () -> URL?)?
@@ -232,6 +243,7 @@ public final class ChatStore {
         conversations = []
         messages = [:]
         previews = [:]
+        clearAssets()
         pictures = [:]
         htmlTitles = [:]
         verifiedHTMLPaths = [:]
@@ -416,6 +428,7 @@ public final class ChatStore {
         conversations = []
         messages = [:]
         previews = [:]
+        clearAssets()
         pictures = [:]
         htmlTitles = [:]
         verifiedHTMLPaths = [:]
@@ -462,6 +475,9 @@ public final class ChatStore {
                 if let run = conv.activeRun { activeRuns[conv.id] = run } else { activeRuns[conv.id] = nil }
             }
             for conv in opened { await load(conv) }
+            // Events may have been missed while offline or lagging: read again what the
+            // inspector has shown.
+            for conv in Set(assets.keys).union(derivedAssets) { await loadAssets(conv) }
             // After the conversations are shown: a slow answer here doesn't hold up the chat.
             await refreshProfile()
             await refreshSchedule()
@@ -1174,6 +1190,10 @@ public final class ChatStore {
         previews[conv] = nil
         modelOffers[conv] = nil
         work[conv] = nil
+        assets[conv] = nil
+        derivedAssets.remove(conv)
+        loadingAssets.remove(conv)
+        assetsDuringLoad[conv] = nil
     }
 
     // MARK: Approvals
@@ -1464,6 +1484,122 @@ public final class ChatStore {
         try await service.reportPageCheck(id, result: result, picture: picture)
     }
 
+    // MARK: Media, files and links (the inspector)
+
+    /// What the inspector shows for a conversation, newest first: what your Mac listed, or,
+    /// from a Mac too old to list them, what's in the conversation on this device, kept up to
+    /// date as messages, photos and cards arrive.
+    public func assets(in conv: String) -> ConversationAssets {
+        if derivedAssets.contains(conv) {
+            return AssetExtractor.assets(in: conv, messages: messages[conv] ?? [], previews: previews[conv] ?? [])
+        }
+        return assets[conv] ?? ConversationAssets(conversationID: conv)
+    }
+
+    /// Whether the inspector knows what's in a conversation yet.
+    public func hasLoadedAssets(_ conv: String) -> Bool {
+        assets[conv] != nil || derivedAssets.contains(conv)
+    }
+
+    /// Reads a conversation's media, files and links from your Mac, for the inspector. A Mac
+    /// too old to list them (404 or 405) has Kip find them in the conversation instead; so does
+    /// one that can't be reached, while nothing better is known.
+    public func loadAssets(_ conv: String) async {
+        guard !loadingAssets.contains(conv) else { return }
+        guard let service else {
+            derivedAssets.insert(conv)
+            return
+        }
+        let mac = pairing
+        loadingAssets.insert(conv)
+        assetsDuringLoad[conv] = ConversationAssets(conversationID: conv)
+        let result: Result<ConversationAssets, Error>
+        do {
+            result = .success(try await service.assets(conv))
+        } catch {
+            result = .failure(error)
+        }
+        // Another Mac since, or the conversation was deleted while this was on its way.
+        guard mac == pairing, let live = assetsDuringLoad.removeValue(forKey: conv) else { return }
+        loadingAssets.remove(conv)
+        switch result {
+        case .success(var fresh):
+            fresh.conversationID = conv
+            fresh.merge(live)
+            assets[conv] = fresh
+            derivedAssets.remove(conv)
+        case .failure(let error):
+            if Self.cannotListAssets(error) || assets[conv] == nil {
+                assets[conv] = nil
+                derivedAssets.insert(conv)
+            }
+        }
+    }
+
+    /// A Mac whose agent doesn't have `GET /v1/conversations/{id}/assets`.
+    nonisolated static func cannotListAssets(_ error: Error) -> Bool {
+        switch error as? AgentError {
+        case .server(404, _)?, .server(405, _)?, .needsUpdate?: return true
+        default: return false
+        }
+    }
+
+    private func clearAssets() {
+        assets = [:]
+        derivedAssets = []
+        loadingAssets = []
+        assetsDuringLoad = [:]
+    }
+
+    /// A copy on this device of a file from the inspector, named as it was shared, for Quick
+    /// Look and Share: a photo or file sent in the conversation, or one in the project folder.
+    public func file(for asset: ConversationAsset, in conv: String) async throws -> URL {
+        if let attachment = asset.attachment { return try await file(for: attachment, in: conv) }
+        if let url = files[asset.id], FileManager.default.fileExists(atPath: url.path) { return url }
+        guard let path = asset.projectPath else {
+            throw PreviewProblemError(message: String(localized: "Kip can't open this file from here."))
+        }
+        let file = try await projectFile(path)
+        if let problem = file.problem { throw PreviewProblemError(message: problem) }
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Assets", isDirectory: true)
+            .appendingPathComponent(Self.safePreviewID(asset.id), isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(AttachmentNames.clean(asset.name, fallback: asset.displayName))
+        try file.data.write(to: url, options: .atomic)
+        files[asset.id] = url
+        return url
+    }
+
+    /// A file's small picture in the inspector, once loaded.
+    public func thumbnail(for asset: ConversationAsset) -> Data? {
+        thumbnails[asset.thumbnailKey]
+    }
+
+    /// Fetches a small picture for a photo, a video's first frame, or a card's picture, the
+    /// first time. A big video waits until you open it, as in the conversation.
+    public func loadThumbnail(of asset: ConversationAsset, in conv: String) async {
+        let key = asset.thumbnailKey
+        guard thumbnails[key] == nil else { return }
+        if let attachment = asset.attachment {
+            await loadPreview(of: attachment, in: conv)
+            return
+        }
+        if let preview = asset.preview {
+            if let data = await picture(for: preview) { thumbnails[key] = data }
+            return
+        }
+        guard asset.isImage, let path = asset.projectPath, let service, !loadingPreviews.contains(key) else { return }
+        loadingPreviews.insert(key)
+        defer { loadingPreviews.remove(key) }
+        guard let file = try? await service.projectFile(path, range: nil), file.problem == nil, !file.data.isEmpty else { return }
+        #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        thumbnails[key] = AttachmentPreparer.thumbnail(of: file.data) ?? file.data
+        #else
+        thumbnails[key] = file.data
+        #endif
+    }
+
     // MARK: Events
 
     func handle(_ update: AgentStreamUpdate) {
@@ -1670,6 +1806,15 @@ public final class ChatStore {
             if item.kind == .task, change == "fired" || change == "done", opened.contains(item.conv) {
                 // The request it posted, and its reply as it comes.
                 Task { await load(item.conv) }
+            }
+        case .assetsUpdated(let conv, let files, let links):
+            if loadingAssets.contains(conv) {
+                assetsDuringLoad[conv]?.merge(files: files, links: links)
+            }
+            // Only onto a list already read: one never read is read whole when it's shown.
+            if var known = assets[conv] {
+                known.merge(files: files, links: links)
+                assets[conv] = known
             }
         case .reminder(let conv, let run, let id, let text, let late):
             guard opened.contains(conv) else { return }

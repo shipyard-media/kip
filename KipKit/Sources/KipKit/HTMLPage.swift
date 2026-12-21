@@ -22,6 +22,12 @@ public enum HTMLContent {
         htmlMIMEs.contains(mediaType(of: mime))
     }
 
+    /// True for a type that says nothing about what's inside (`application/octet-stream`,
+    /// `text/plain`, none), so the file's name decides.
+    static func isGenericMIME(_ mime: String) -> Bool {
+        genericMIMEs.contains(mediaType(of: mime))
+    }
+
     static func mediaType(of mime: String) -> String {
         mime.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
             .trimmingCharacters(in: .whitespacesAndNewlines)

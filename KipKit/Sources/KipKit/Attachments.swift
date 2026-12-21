@@ -48,7 +48,13 @@ public struct Attachment: Decodable, Identifiable, Hashable, Sendable {
     /// The project-relative path for loading sibling assets alongside an HTML attachment, or nil
     /// when the file lives in a hidden folder (like `.kip/uploads/`), has no path, or is unsafe.
     public var projectPreviewPath: String? {
-        guard let raw = path?.trimmingCharacters(in: .whitespacesAndNewlines),
+        Self.projectPath(path)
+    }
+
+    /// `raw` as a path in the project folder Kip may ask for, or nil when it's in a hidden
+    /// folder (like `.kip/uploads/`), empty, a folder, or unsafe.
+    static func projectPath(_ raw: String?) -> String? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty,
               !raw.hasSuffix("/") else {
             return nil

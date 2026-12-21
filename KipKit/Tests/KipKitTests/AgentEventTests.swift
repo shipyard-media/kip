@@ -296,4 +296,46 @@ final class AgentEventTests: XCTestCase {
         )
         XCTAssertEqual(list.conversations.map(\.queuedCount), [2, 0])
     }
+
+    func testAssetsUpdatedEvent() throws {
+        let json = #"""
+        {"type": "assets.updated", "conversation_id": "conv_1",
+         "added_media_and_files": [
+            {"id": "asset_1", "kind": "image", "source": "generated", "name": "chart.png", "mime_type": "image/png",
+             "size_bytes": 2048, "url": "/v1/conversations/conv_1/attachments/att_1", "message_id": "msg_1",
+             "run_id": "run_1", "created_at": "2026-12-21T20:00:00Z"},
+            {"name": "no id"}
+         ],
+         "added_links": [
+            {"id": "link_1", "url": "https://github.com/kip", "domain": "github.com", "title": "Kip", "sender": "tool",
+             "created_at": "2026-12-21T20:00:00Z"},
+            {"id": "broken"}
+         ]}
+        """#
+        guard case .assetsUpdated(let conv, let files, let links)? = AgentEvent.decode(json) else {
+            return XCTFail("Expected assets.updated")
+        }
+        XCTAssertEqual(conv, "conv_1")
+        XCTAssertEqual(files.map(\.id), ["asset_1"])
+        XCTAssertEqual(files.first?.attachmentID, "att_1")
+        XCTAssertEqual(files.first?.source, .generated)
+        XCTAssertEqual(links.map(\.id), ["link_1"])
+        XCTAssertEqual(links.first?.sender, .tool)
+        XCTAssertEqual(links.first?.title, "Kip")
+    }
+
+    func testAssetsUpdatedFallsBackToConvAndToleratesMissingLists() {
+        XCTAssertEqual(AgentEvent.decode(#"{"type":"assets.updated","conv":"c","added_links":[{"url":"https://a.example","sender":"user"}]}"#),
+                       .assetsUpdated(conv: "c", files: [], links: [ConversationLink(id: "https://a.example", url: "https://a.example", sender: .user)]))
+        XCTAssertEqual(AgentEvent.decode(#"{"type":"assets.updated","conversation_id":"c"}"#),
+                       .assetsUpdated(conv: "c", files: [], links: []))
+        // conversation_id wins over conv.
+        XCTAssertEqual(AgentEvent.decode(#"{"type":"assets.updated","conversation_id":"a","conv":"b"}"#),
+                       .assetsUpdated(conv: "a", files: [], links: []))
+        // A list of the wrong shape is left out, not the event.
+        XCTAssertEqual(AgentEvent.decode(#"{"type":"assets.updated","conv":"c","added_media_and_files":{"x":1}}"#),
+                       .assetsUpdated(conv: "c", files: [], links: []))
+        XCTAssertNil(AgentEvent.decode(#"{"type":"assets.updated","added_links":[]}"#))
+        XCTAssertNil(AgentEvent.decode(#"{"type":"assets.updated","conversation_id":""}"#))
+    }
 }

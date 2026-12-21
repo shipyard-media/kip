@@ -72,6 +72,8 @@ public enum ProfileSummary {
 
 public enum DemoScreen: String {
     case list, conversation, approvals, settings, pairing, reminders, unpaired, profile, queued, connections, skills, modelPicker, modelPickerSearch
+    /// The weather conversation with the inspector open on Media & Files, or on Links.
+    case inspector, inspectorLinks
 
     public init?(environment: [String: String]) {
         guard environment["KIP_DEMO"] == "1", let screen = environment["KIP_DEMO_SCREEN"] else { return nil }

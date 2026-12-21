@@ -290,13 +290,54 @@ struct MessageAttachments: View {
     private func open(_ attachment: Attachment) {
         guard let conv else { return }
         Task {
-            do {
-                looking = try await store.file(for: attachment, in: conv)
-                if attachment.isVideo { await store.loadPoster(of: attachment, in: conv) }
-            } catch {
-                store.alert = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
+            if let url = await QuickLookFile.copy(of: attachment, in: conv, store: store) { looking = url }
         }
+    }
+}
+
+/// A copy on this device of something from a conversation, ready for Quick Look and Share:
+/// a photo or file in a message, or a file in the inspector. When it can't be had, the store's
+/// alert says why and the result is nil.
+@MainActor
+enum QuickLookFile {
+    static func copy(of attachment: Attachment, in conv: String, store: ChatStore) async -> URL? {
+        do {
+            let url = try await store.file(for: attachment, in: conv)
+            // A big video's first frame only comes once it's been fetched.
+            if attachment.isVideo { await store.loadPoster(of: attachment, in: conv) }
+            return url
+        } catch {
+            store.alert = message(for: error)
+            return nil
+        }
+    }
+
+    static func copy(of asset: ConversationAsset, in conv: String, store: ChatStore) async -> URL? {
+        #if os(macOS)
+        // On the Mac that has it, the file itself: nothing to fetch.
+        if let local = localFile(for: asset) { return local }
+        #endif
+        if let attachment = asset.attachment { return await copy(of: attachment, in: conv, store: store) }
+        do {
+            return try await store.file(for: asset, in: conv)
+        } catch {
+            store.alert = message(for: error)
+            return nil
+        }
+    }
+
+    #if os(macOS)
+    /// The file on this Mac's disk, when the agent runs here and it's still there.
+    static func localFile(for asset: ConversationAsset) -> URL? {
+        var isFolder: ObjCBool = false
+        guard let path = asset.absolutePath, path.hasPrefix("/"),
+              FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), !isFolder.boolValue else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+    #endif
+
+    private static func message(for error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 }
 

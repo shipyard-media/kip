@@ -138,9 +138,27 @@ struct ConversationView: View {
                 }
             }
             #endif
+            if conv != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    InspectorToggle()
+                }
+            }
+        }
+        // Media, files and links, beside the conversation on the Mac and iPad and as a sheet on
+        // iPhone. Closed until you open it; it stays open from one conversation to the next.
+        .inspector(isPresented: inspectorShown) {
+            if let conv {
+                InspectorView(conv: conv)
+                    .inspectorColumnWidth(min: 260, ideal: 300, max: 380)
+            }
         }
         .task(id: conv) {
             if let conv { await store.open(conv) }
+        }
+        // Read when it opens, and when you switch conversations with it open (each
+        // conversation gets its own view).
+        .task(id: navigator.showingInspector) {
+            if navigator.showingInspector, let conv { await store.loadAssets(conv) }
         }
         .environment(opener)
         #if os(iOS)
@@ -176,6 +194,14 @@ struct ConversationView: View {
 
     private var title: String {
         conv.map(store.title(of:)) ?? String(localized: "New Message")
+    }
+
+    /// Only a conversation has an inspector; a new message has nothing in it yet.
+    private var inspectorShown: Binding<Bool> {
+        Binding(
+            get: { conv != nil && navigator.showingInspector },
+            set: { navigator.showingInspector = $0 }
+        )
     }
 
     // MARK: Rows

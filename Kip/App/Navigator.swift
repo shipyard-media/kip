@@ -34,6 +34,11 @@ final class Navigator {
     var renaming: ConversationSummary?
     /// The conversation waiting for you to confirm Delete.
     var deleting: ConversationSummary?
+    /// The inspector beside a conversation (a sheet on iPhone): its media, files and links.
+    /// Closed until you open it, so a conversation starts calm.
+    var showingInspector = false
+    /// Which of the inspector's lists is showing.
+    var inspectorTab: InspectorTab = .media
 
     var selectedConversation: String? {
         if case .conversation(let id)? = selection { return id }
@@ -72,8 +77,9 @@ final class Navigator {
     }
 
     /// In demo mode (`KIP_DEMO=1`), `KIP_DEMO_SCREEN` picks what the window opens on, for
-    /// screenshots: list, conversation, approvals, settings or reminders; or, with nothing paired,
-    /// unpaired (the first window) or pairing (Settings, ready to pair).
+    /// screenshots: list, conversation, inspector, inspectorLinks, approvals, settings or
+    /// reminders; or, with nothing paired, unpaired (the first window) or pairing (Settings, ready
+    /// to pair).
     static func initial(environment: [String: String] = ProcessInfo.processInfo.environment) -> Navigator {
         let nav = Navigator()
         switch DemoScreen(environment: environment) {
@@ -84,6 +90,10 @@ final class Navigator {
             nav.showingProfileMenu = true
         case .conversation, .queued, .skills, .modelPicker, .modelPickerSearch:
             nav.show(.conversation("conv_demo_weather"))
+        case .inspector, .inspectorLinks:
+            nav.show(.conversation("conv_demo_weather"))
+            nav.showingInspector = true
+            nav.inspectorTab = DemoScreen(environment: environment) == .inspectorLinks ? .links : .media
         case .approvals:
             nav.show(.approvals)
         case .settings, .pairing:
