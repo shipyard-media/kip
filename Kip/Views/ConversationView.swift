@@ -352,10 +352,13 @@ struct ConversationView: View {
                             .padding(.bottom, 10)
                     }
                     if let conv {
+                        // Only pages this run wrote get a card; reading `store.work` here
+                        // re-evaluates when steps arrive late (history load, tool events).
                         let paths = HTMLFallback.paths(
                             for: message,
                             existingPreviews: store.previews(in: conv, run: message.run),
-                            messages: store.messages[conv] ?? []
+                            messages: store.messages[conv] ?? [],
+                            work: store.work[conv] ?? []
                         )
                         ForEach(paths, id: \.self) { path in
                             FallbackHTMLCard(path: path, run: message.run)
