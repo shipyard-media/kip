@@ -33,7 +33,7 @@ struct MessageBubble: View {
             }
             VStack(alignment: isMine ? .trailing : .leading, spacing: 3) {
                 if !message.attachments.isEmpty {
-                    MessageAttachments(attachments: message.attachments, conv: conv, isMine: isMine,
+                    MessageAttachments(attachments: message.attachments, conv: conv, run: message.run, isMine: isMine,
                                        isSending: message.status == .sending)
                 }
                 if isMine, message.scheduled != nil {

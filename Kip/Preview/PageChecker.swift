@@ -73,7 +73,9 @@ final class PageChecker: NSObject, WKNavigationDelegate {
         guard let store else { return }
         let started = Date()
         let size = CGSize(width: max(320, min(request.width, 2560)), height: max(240, min(request.height, 1600)))
+        let url = PreviewURL.url(for: request.path)
         let handler = ProjectFileSchemeHandler(store: store)
+        handler.entryURL = url
         var pageProblem: String?
         handler.onProblem = { pageProblem = $0 }
         guard let config = await ProjectWebViewConfiguration.make(handler: handler) else {
@@ -111,7 +113,7 @@ final class PageChecker: NSObject, WKNavigationDelegate {
             window.close()
         }
 
-        web.load(URLRequest(url: PreviewURL.url(for: request.path)))
+        web.load(URLRequest(url: url))
         let loaded = await waitForLoad(timeout: .seconds(15))
         // Give scripts and animations a moment to draw, then wait for frames that were actually
         // painted, so the picture shows the page as it looks rather than before it drew.
@@ -191,11 +193,13 @@ final class PageChecker: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         // The page stays put: no following links or redirects out of the project.
-        guard let url = action.request.url else { return .cancel }
-        if url.scheme == PreviewURL.scheme || url.scheme == "about" || url.scheme == "data" || url.scheme == "blob" {
-            return .allow
-        }
-        return action.targetFrame?.isMainFrame == false ? .allow : .cancel
+        let decision = PreviewNavigation.decide(
+            url: action.request.url,
+            isLinkActivated: false,
+            isMainFrame: action.targetFrame?.isMainFrame ?? false,
+            isNewWindow: action.targetFrame == nil
+        )
+        return decision == .allow ? .allow : .cancel
     }
 
     private static func png(_ image: NSImage) -> Data? {

@@ -15,6 +15,11 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
         }
     }
 
+    public enum Source: Hashable, Sendable, Codable {
+        case project
+        case attachment(conversationID: String, attachmentID: String, filename: String, projectPath: String?)
+    }
+
     public var id: String
     public var run: String?
     /// From the project folder: `demo/index.html`.
@@ -30,13 +35,15 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
     /// The Mac took a picture of it while checking.
     public var hasPicture: Bool
     public var date: Date?
+    public var source: Source
 
     enum CodingKeys: String, CodingKey {
-        case id, run, path, title, kind, checked, loaded, errors, image, ts
+        case id, run, path, title, kind, checked, loaded, errors, image, ts, source
     }
 
     public init(id: String, run: String? = nil, path: String, title: String, kind: Kind, checked: Bool = false,
-                loaded: Bool? = nil, errors: [String] = [], hasPicture: Bool = false, date: Date? = nil) {
+                loaded: Bool? = nil, errors: [String] = [], hasPicture: Bool = false, date: Date? = nil,
+                source: Source = .project) {
         self.id = id
         self.run = run
         self.path = path
@@ -47,6 +54,7 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
         self.errors = errors
         self.hasPicture = hasPicture
         self.date = date
+        self.source = source
     }
 
     public init(from decoder: Decoder) throws {
@@ -63,6 +71,7 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
         errors = try c.decodeIfPresent([String].self, forKey: .errors) ?? []
         hasPicture = try c.decodeIfPresent(Bool.self, forKey: .image) ?? false
         date = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .ts))
+        source = (try? c.decodeIfPresent(Source.self, forKey: .source)) ?? .project
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -76,6 +85,9 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
         try c.encodeIfPresent(loaded, forKey: .loaded)
         try c.encode(errors, forKey: .errors)
         try c.encode(hasPicture, forKey: .image)
+        if source != .project {
+            try c.encode(source, forKey: .source)
+        }
     }
 
     /// `index.html`
@@ -90,9 +102,34 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
             .appending(component: fileName, directoryHint: .notDirectory)
     }
 
-    private static func isFileComponent(_ part: String) -> Bool {
+    static func isFileComponent(_ part: String) -> Bool {
         let forbidden = CharacterSet(charactersIn: "/\\\0")
         return !part.isEmpty && part != "." && part != ".." && part.rangeOfCharacter(from: forbidden) == nil
+    }
+
+    /// True when the page lives in the Mac's project folder (so sibling assets and share links apply).
+    public var isProjectBacked: Bool {
+        switch source {
+        case .project: return true
+        case .attachment(_, _, _, let projectPath): return projectPath != nil
+        }
+    }
+
+    /// Sanitized `.html` filename when saving or sharing a standalone copy.
+    public var exportFileName: String {
+        let raw: String
+        switch source {
+        case .project:
+            raw = fileName
+        case .attachment(_, _, let filename, _):
+            raw = filename
+        }
+        let clean = AttachmentNames.clean(raw, fallback: "page.html")
+        let ext = (clean as NSString).pathExtension.lowercased()
+        if ext == "html" || ext == "htm" || ext == "xhtml" {
+            return clean
+        }
+        return clean + ".html"
     }
 
     /// Finish reading the local copy before atomically replacing a file chosen in the save panel.
@@ -148,30 +185,72 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
         }
     }
 
-    /// Where Kip's viewer loads it: `kip-preview://files/demo/index.html`. Files beside it load
-    /// from the same place, so the page's own links and scripts work.
+    /// Where Kip's viewer loads it: `kip-preview://files/demo/index.html` for project-backed pages,
+    /// or `kip-preview://attachment/<conv>/<att>/<name>` for standalone HTML attachments.
     public var viewerURL: URL {
-        PreviewURL.url(for: path)
+        switch source {
+        case .project:
+            return PreviewURL.url(for: path)
+        case .attachment(let conv, let attID, let filename, let projectPath):
+            if let projectPath {
+                return PreviewURL.url(for: projectPath)
+            }
+            return PreviewURL.attachmentURL(conversationID: conv, attachmentID: attID, filename: filename)
+        }
     }
 }
 
-/// Kip's own address for files in the project folder, which only Kip's viewer answers.
+/// Kip's own address for files in the project folder and HTML attachments, which only Kip's viewer answers.
 public enum PreviewURL {
     public static let scheme = "kip-preview"
     static let host = "files"
+    static let attachmentHost = "attachment"
+
+    public enum Route: Hashable, Sendable {
+        case project(String)
+        case attachment(conversationID: String, attachmentID: String, filename: String)
+    }
 
     public static func url(for path: String) -> URL {
         var c = URLComponents()
         c.scheme = scheme
         c.host = host
-        c.path = "/" + path.split(separator: "/").joined(separator: "/")
+        let joined = path.split(separator: "/").joined(separator: "/")
+        if joined.isEmpty {
+            c.path = "/"
+        } else {
+            c.path = "/" + joined + (path.hasSuffix("/") ? "/" : "")
+        }
         return c.url ?? URL(string: "\(scheme)://\(host)/")!
+    }
+
+    public static func attachmentURL(conversationID: String, attachmentID: String, filename: String) -> URL {
+        var c = URLComponents()
+        c.scheme = scheme
+        c.host = attachmentHost
+        c.path = "/\(conversationID)/\(attachmentID)/\(filename)"
+        return c.url ?? URL(string: "\(scheme)://\(attachmentHost)/")!
+    }
+
+    public static func route(of url: URL) -> Route? {
+        guard url.scheme?.lowercased() == scheme, let host = url.host()?.lowercased() else { return nil }
+        if host == Self.host {
+            return path(of: url).map(Route.project)
+        }
+        if host == attachmentHost {
+            let raw = url.path(percentEncoded: false)
+            guard !raw.hasSuffix("/") else { return nil }
+            let parts = raw.split(separator: "/", omittingEmptySubsequences: false).dropFirst().map(String.init)
+            guard parts.count == 3, parts.allSatisfy(AgentPreview.isFileComponent) else { return nil }
+            return .attachment(conversationID: parts[0], attachmentID: parts[1], filename: parts[2])
+        }
+        return nil
     }
 
     /// The project path a viewer URL asks for, or nil for anything else. `..` and `.` parts are
     /// refused here too; the Mac refuses them again.
     public static func path(of url: URL) -> String? {
-        guard url.scheme == scheme, url.host() == host else { return nil }
+        guard url.scheme?.lowercased() == scheme, url.host()?.lowercased() == host else { return nil }
         let raw = url.path(percentEncoded: false)
         let parts = raw.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
         if parts.contains(where: { $0 == ".." || $0 == "." }) { return nil }

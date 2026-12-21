@@ -63,6 +63,9 @@ public final class ChatStore {
     /// network), for share links. The app sets it on the Mac; nil elsewhere.
     @ObservationIgnored public var shareBase: (@MainActor () -> URL?)?
     @ObservationIgnored private var pictures: [String: Data] = [:]
+    @ObservationIgnored private var htmlTitles: [String: String?] = [:]
+    @ObservationIgnored private var verifiedHTMLPaths: [String: AgentPreview?] = [:]
+    public private(set) var htmlPathRevision = 0
     /// Approvals and questions that ran out of time before you answered. Each stays in its
     /// conversation, with Try Again, until you try again or send something else there.
     public private(set) var timedOut: [Approval] = []
@@ -229,6 +232,9 @@ public final class ChatStore {
         conversations = []
         messages = [:]
         previews = [:]
+        pictures = [:]
+        htmlTitles = [:]
+        verifiedHTMLPaths = [:]
         thumbnails = [:]
         outgoing = [:]
         files = [:]
@@ -411,6 +417,8 @@ public final class ChatStore {
         messages = [:]
         previews = [:]
         pictures = [:]
+        htmlTitles = [:]
+        verifiedHTMLPaths = [:]
         approvals = []
         timedOut = []
         activeRuns = [:]
@@ -978,6 +986,14 @@ public final class ChatStore {
         #endif
     }
 
+    /// The raw bytes of a photo or file from a conversation, reusing a local copy when present.
+    public func attachmentData(_ id: String, in conv: String) async throws -> Data {
+        if let pending = outgoing[id] { return pending.data }
+        if let url = files[id], let cached = try? Data(contentsOf: url) { return cached }
+        guard let service else { throw AgentError.notConnected }
+        return try await service.attachmentData(id, in: conv)
+    }
+
     /// A copy of a photo or file on this device, named as it was sent, for Quick Look and
     /// Share. Throws when your Mac can't be reached.
     public func file(for attachment: Attachment, in conv: String) async throws -> URL {
@@ -1245,6 +1261,151 @@ public final class ChatStore {
         return try await service.projectFile(path, range: range)
     }
 
+    /// The HTML document bytes for sharing or saving a standalone copy.
+    public func htmlBytes(for preview: AgentPreview) async throws -> Data {
+        switch preview.source {
+        case .project:
+            let file = try await projectFile(preview.path)
+            if let problem = file.problem { throw PreviewProblemError(message: problem) }
+            return file.data
+        case .attachment(let conv, let attID, _, let projectPath):
+            if let projectPath,
+               let file = try? await projectFile(projectPath),
+               file.problem == nil {
+                return file.data
+            }
+            return try await attachmentData(attID, in: conv)
+        }
+    }
+
+    /// Writes a standalone `.html` copy in a temp folder for Share or Save.
+    public func localHTMLCopy(for preview: AgentPreview) async throws -> URL {
+        let data = try await htmlBytes(for: preview)
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Previews", isDirectory: true)
+            .appendingPathComponent(Self.safePreviewID(preview.id), isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(preview.exportFileName, isDirectory: false)
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+
+    /// Reads `<title>` from the page's head (first 16 KB for project files), cached by preview id.
+    public func htmlTitle(for preview: AgentPreview) async -> String? {
+        if let cached = htmlTitles[preview.id] { return cached }
+        let data: Data?
+        switch preview.source {
+        case .project:
+            guard let file = try? await projectFile(preview.path, range: "bytes=0-16383"),
+                  file.problem == nil else { return nil }
+            data = file.data
+        case .attachment(let conv, let attID, _, let projectPath):
+            if let projectPath,
+               let file = try? await projectFile(projectPath, range: "bytes=0-16383"),
+               file.problem == nil {
+                data = file.data
+            } else {
+                data = try? await attachmentData(attID, in: conv)
+            }
+        }
+        guard let data else { return nil }
+        let title = HTMLContent.extractTitle(from: data)
+        htmlTitles[preview.id] = .some(title)
+        return title
+    }
+
+    /// Checks whether a relative HTML path mentioned in a reply exists and is HTML, returning
+    /// a preview card model on 200/206 HTML responses (cached by path).
+    public func verifyHTMLPath(_ path: String) async -> AgentPreview? {
+        if let cached = verifiedHTMLPaths[path] { return cached }
+        let file: ProjectFile
+        do {
+            file = try await projectFile(path, range: "bytes=0-16383")
+        } catch {
+            return nil
+        }
+        guard file.status == 200 || file.status == 206, file.problem == nil else {
+            if file.status == 404 || file.status == 403 {
+                verifiedHTMLPaths[path] = .some(nil)
+            }
+            return nil
+        }
+        let contentType = file.headers.first {
+            $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame
+        }?.value
+        let isHTML: Bool
+        if let contentType, !contentType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let mediaType = HTMLContent.mediaType(of: contentType)
+            if HTMLContent.isHTMLMIME(mediaType) {
+                isHTML = true
+            } else if mediaType == "application/octet-stream" || mediaType == "text/plain" {
+                isHTML = HTMLContent.looksLikeHTML(file.data)
+            } else {
+                isHTML = false
+            }
+        } else {
+            isHTML = HTMLContent.looksLikeHTML(file.data)
+        }
+        guard isHTML else {
+            verifiedHTMLPaths[path] = .some(nil)
+            return nil
+        }
+        let fileName = path.split(separator: "/").last.map(String.init) ?? path
+        let extracted = HTMLContent.extractTitle(from: file.data)
+        let title = extracted ?? fileName
+        let id = Self.pathPreviewID(for: path)
+        let preview = AgentPreview(id: id, run: nil, path: path, title: title, kind: .page)
+        verifiedHTMLPaths[path] = .some(preview)
+        htmlTitles[id] = .some(extracted)
+        return preview
+    }
+
+    /// A share URL on the paired agent address when the system browser can reach it directly.
+    /// Returns nil for attachment-only pages or when iOS reaches the Mac via Kip's private network.
+    public func safariShareURL(for preview: AgentPreview) async throws -> URL? {
+        let sharePath: String
+        switch preview.source {
+        case .project:
+            sharePath = preview.path
+        case .attachment(_, _, _, let projectPath):
+            guard let projectPath else { return nil }
+            sharePath = projectPath
+        }
+        guard let service, let base = address?.url else { return nil }
+        #if os(iOS)
+        if PrivateNetworkAddress.contains(base) || PrivateNetworkAddress.isLoopback(base) {
+            return nil
+        }
+        #endif
+        let link = try await service.share(sharePath)
+        return link.url(on: base)
+    }
+
+    private static func safePreviewID(_ id: String) -> String {
+        let cleaned = id.map { char -> Character in
+            if char == "/" || char == "\\" || char == ":" || char == "\0" { return "-" }
+            return char
+        }
+        let result = String(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (result.isEmpty || result == "." || result == "..") ? "preview" : result
+    }
+
+    private static func pathPreviewID(for path: String) -> String {
+        let sanitized = String(path.map { char -> Character in
+            let ok = char.isASCII && (char.isLetter || char.isNumber || char == "." || char == "_" || char == "-")
+            return ok ? char : "_"
+        })
+        let base = "path-" + sanitized
+        if base.count <= 120 { return base }
+        let hash = path.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
+        return String(base.prefix(100)) + "-\(String(hash, radix: 16))"
+    }
+
+    private struct PreviewProblemError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
     /// What a preview card shows, kept once loaded: the picture your Mac took of a page it
     /// checked, or for a picture the agent made, like a page screenshot, the picture itself.
     public func picture(for preview: AgentPreview) async -> Data? {
@@ -1310,7 +1471,10 @@ public final class ChatStore {
         case .connected:
             let wasOffline = connection != .connected
             connection = .connected
-            if wasOffline { Task { await refresh() } }
+            if wasOffline {
+                clearNegativeVerifiedHTMLPaths()
+                Task { await refresh() }
+            }
         case .disconnected(let why):
             connection = .offline(why)
         case .event(let event):
@@ -1757,7 +1921,13 @@ public final class ChatStore {
         messages[conv] = list
     }
 
+    private func clearNegativeVerifiedHTMLPaths() {
+        verifiedHTMLPaths = verifiedHTMLPaths.filter { $0.value != nil }
+        htmlPathRevision += 1
+    }
+
     private func finish(run: String, in conv: String) {
+        clearNegativeVerifiedHTMLPaths()
         guard var list = messages[conv] else { return }
         for i in list.indices.reversed() where list[i].run == run && list[i].status == .streaming {
             if ReplySegments.isReplyText(list[i]) && list[i].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

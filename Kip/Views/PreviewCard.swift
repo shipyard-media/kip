@@ -17,6 +17,11 @@ struct PreviewCard: View {
     let preview: AgentPreview
 
     @State private var picture: Image?
+    @State private var loadedTitle: String?
+
+    private var displayTitle: String {
+        loadedTitle ?? preview.title
+    }
 
     var body: some View {
         HStack {
@@ -38,14 +43,14 @@ struct PreviewCard: View {
             // into it drops the button's own action, so the card names its actions itself:
             // VoiceOver's activate opens it, and the actions menu adds Share Link on the Mac.
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text("\(preview.kindName): \(preview.title)"))
+            .accessibilityLabel(Text("\(preview.kindName): \(displayTitle)"))
             .accessibilityValue(Text(preview.checkSummary ?? ""))
             .accessibilityHint(Text("Opens it in Kip."))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { open() }
             .accessibilityActions { accessibilityMenu }
             #if os(macOS)
-            .help("Open \(preview.title)")
+            .help("Open \(displayTitle)")
             #endif
             Spacer(minLength: 48)
         }
@@ -53,6 +58,10 @@ struct PreviewCard: View {
         .task(id: "\(preview.id)|\(preview.hasPicture)|\(store.isConnected)") {
             guard picture == nil, let data = await store.picture(for: preview) else { return }
             picture = Self.image(data)
+        }
+        .task(id: "\(preview.id)|\(preview.title)|\(store.isConnected)") {
+            guard preview.kind == .page, preview.title == preview.fileName, loadedTitle == nil else { return }
+            loadedTitle = await store.htmlTitle(for: preview)
         }
     }
 
@@ -75,7 +84,7 @@ struct PreviewCard: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(preview.title)
+            Text(displayTitle)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(2)
@@ -107,7 +116,7 @@ struct PreviewCard: View {
     private var menu: some View {
         Button("Open", systemImage: "arrow.up.forward.app") { open() }
         #if os(macOS)
-        if preview.kind == .page, store.canShareLinks {
+        if preview.kind == .page, preview.isProjectBacked, store.canShareLinks {
             Button("Share Link…", systemImage: "link") { opener.share(preview) }
         }
         #endif
@@ -117,7 +126,7 @@ struct PreviewCard: View {
     @ViewBuilder
     private var accessibilityMenu: some View {
         #if os(macOS)
-        if preview.kind == .page, store.canShareLinks {
+        if preview.kind == .page, preview.isProjectBacked, store.canShareLinks {
             Button("Share Link…") { opener.share(preview) }
         }
         #endif

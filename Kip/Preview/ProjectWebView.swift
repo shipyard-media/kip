@@ -7,12 +7,31 @@ import AppKit
 import UIKit
 #endif
 
-/// How Kip's viewer gets files from the project folder on your Mac: pages ask for
-/// `kip-preview://files/…`, and this fetches each file over Kip's own connection, with this
-/// device's token. The token never appears in an address, so the page can't see or keep it.
+/// How Kip's viewer gets files from the project folder on your Mac (or a single HTML
+/// attachment): pages ask for `kip-preview://files/…` or `kip-preview://attachment/…`, and
+/// this fetches bytes over Kip's own connection with this device's token. The token never
+/// appears in an address, so the page can't see or keep it.
 @MainActor
 final class ProjectFileSchemeHandler: NSObject, WKURLSchemeHandler {
+    private static let contentSecurityPolicy =
+        "default-src 'self' kip-preview: https: data: blob:; " +
+        "script-src 'self' kip-preview: https: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; " +
+        "style-src 'self' kip-preview: https: 'unsafe-inline' data: blob:; " +
+        "img-src 'self' kip-preview: https: data: blob:; " +
+        "font-src 'self' kip-preview: https: data: blob:; " +
+        "connect-src 'self' kip-preview: https: data: blob:; " +
+        "media-src 'self' kip-preview: https: data: blob:; " +
+        "base-uri 'self' kip-preview:; " +
+        "form-action 'self' kip-preview: https:; " +
+        "object-src 'none'; " +
+        "frame-ancestors 'none'"
+
     private let store: ChatStore
+    /// The top-level document URL currently opened by this viewer.
+    var entryURL: URL?
+    /// For attachments that also have a project path: fall back to stored attachment bytes
+    /// for the main document only if the project file was moved or deleted.
+    var attachmentFallback: (conversationID: String, attachmentID: String, projectPath: String)?
     /// Called when the page itself (not a picture or script in it) couldn't open, with why.
     var onProblem: ((String) -> Void)?
     private var running: [ObjectIdentifier: Task<Void, Never>] = [:]
@@ -23,31 +42,97 @@ final class ProjectFileSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         let key = ObjectIdentifier(task)
-        guard let url = task.request.url, let path = PreviewURL.path(of: url) else {
+        guard let url = task.request.url else {
             task.didFailWithError(URLError(.badURL))
             return
         }
-        let range = task.request.value(forHTTPHeaderField: "Range")
-        let isPage = task.request.mainDocumentURL == url
-        running[key] = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let result: Result<ProjectFile, Error>
-            do {
-                result = .success(try await store.projectFile(path, range: range))
-            } catch {
-                result = .failure(error)
+        let method = (task.request.httpMethod ?? "GET").uppercased()
+        if method == "OPTIONS" {
+            respond(task, url: url, status: 204, headers: [:], body: Data(), includeBody: false)
+            return
+        }
+        guard method == "GET" || method == "HEAD" else {
+            respond(task, url: url, status: 405, headers: ["Content-Type": "text/plain; charset=utf-8"], body: Data(), includeBody: false)
+            return
+        }
+        let includeBody = (method != "HEAD")
+
+        guard let route = PreviewURL.route(of: url) else {
+            if url.scheme?.lowercased() == PreviewURL.scheme && url.host()?.lowercased() == "attachment" {
+                respond(task, url: url, status: 404, headers: ["Content-Type": "text/plain; charset=utf-8"], body: Data(), includeBody: false)
+            } else {
+                task.didFailWithError(URLError(.badURL))
             }
-            // WebKit raises if a stopped task hears anything more.
-            guard running.removeValue(forKey: key) != nil else { return }
-            switch result {
-            case .success(let file) where file.problem == nil || file.status == 416:
-                respond(task, url: url, status: file.status, headers: file.headers, body: file.data)
-            case .success(let file):
-                if isPage { onProblem?(file.problem ?? String(localized: "Your Mac couldn't open this file.")) }
-                respond(task, url: url, status: file.status, headers: ["Content-Type": "text/plain; charset=utf-8"], body: Data())
-            case .failure(let error):
-                if isPage { onProblem?((error as? LocalizedError)?.errorDescription ?? error.localizedDescription) }
-                task.didFailWithError(error)
+            return
+        }
+
+        switch route {
+        case .project(let path):
+            if let entryURL, case .attachment = PreviewURL.route(of: entryURL) {
+                respond(task, url: url, status: 404, headers: ["Content-Type": "text/plain; charset=utf-8"], body: Data(), includeBody: false)
+                return
+            }
+            let range = task.request.value(forHTTPHeaderField: "Range")
+            let isPage = (entryURL != nil && url == entryURL) || task.request.mainDocumentURL == url
+            let fallback = attachmentFallback
+            running[key] = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let result: Result<ProjectFile, Error>
+                do {
+                    result = .success(try await store.projectFile(path, range: range))
+                } catch {
+                    result = .failure(error)
+                }
+                guard running[key] != nil else { return }
+                if case .success(let file) = result, file.problem == nil || file.status == 416 {
+                    // WebKit raises if a stopped task hears anything more.
+                    guard running.removeValue(forKey: key) != nil else { return }
+                    respond(task, url: url, status: file.status, headers: file.headers, body: file.data, includeBody: includeBody)
+                    return
+                }
+                let fallbackData: Data?
+                if isPage, let fallback, path == fallback.projectPath {
+                    fallbackData = try? await store.attachmentData(fallback.attachmentID, in: fallback.conversationID)
+                } else {
+                    fallbackData = nil
+                }
+                // WebKit raises if a stopped task hears anything more.
+                guard running.removeValue(forKey: key) != nil else { return }
+                if let fallbackData {
+                    respond(task, url: url, status: 200, headers: ["Content-Type": Self.htmlContentType(for: path)], body: fallbackData, includeBody: includeBody)
+                    return
+                }
+                switch result {
+                case .success(let file):
+                    if isPage { onProblem?(file.problem ?? String(localized: "Your Mac couldn't open this file.")) }
+                    respond(task, url: url, status: file.status, headers: ["Content-Type": "text/plain; charset=utf-8"], body: Data(), includeBody: false)
+                case .failure(let error):
+                    if isPage { onProblem?((error as? LocalizedError)?.errorDescription ?? error.localizedDescription) }
+                    task.didFailWithError(error)
+                }
+            }
+
+        case .attachment(let conv, let attID, let filename):
+            guard let entryURL, PreviewURL.route(of: entryURL) == route else {
+                respond(task, url: url, status: 404, headers: ["Content-Type": "text/plain; charset=utf-8"], body: Data(), includeBody: false)
+                return
+            }
+            running[key] = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let result: Result<Data, Error>
+                do {
+                    result = .success(try await store.attachmentData(attID, in: conv))
+                } catch {
+                    result = .failure(error)
+                }
+                guard running.removeValue(forKey: key) != nil else { return }
+                switch result {
+                case .success(let data):
+                    respond(task, url: url, status: 200, headers: ["Content-Type": Self.htmlContentType(for: filename)], body: data, includeBody: includeBody)
+                case .failure(let error):
+                    onProblem?((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+                    task.didFailWithError(error)
+                }
             }
         }
     }
@@ -56,18 +141,42 @@ final class ProjectFileSchemeHandler: NSObject, WKURLSchemeHandler {
         running.removeValue(forKey: ObjectIdentifier(task))?.cancel()
     }
 
-    private func respond(_ task: any WKURLSchemeTask, url: URL, status: Int, headers: [String: String], body: Data) {
+    private func respond(
+        _ task: any WKURLSchemeTask,
+        url: URL,
+        status: Int,
+        headers: [String: String],
+        body: Data,
+        includeBody: Bool
+    ) {
         var fields = headers
+        fields["Access-Control-Allow-Origin"] = "*"
+        fields["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
+        fields["Access-Control-Allow-Headers"] = "*"
+        fields["Access-Control-Max-Age"] = "600"
         fields["Cache-Control"] = "no-store"
         fields["X-Content-Type-Options"] = "nosniff"
+        if let contentType = fields.first(where: { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame })?.value,
+           HTMLContent.isHTMLMIME(contentType),
+           fields["Content-Security-Policy"] == nil {
+            fields["Content-Security-Policy"] = Self.contentSecurityPolicy
+        }
         if fields["Content-Length"] == nil { fields["Content-Length"] = String(body.count) }
         guard let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: fields) else {
             task.didFailWithError(URLError(.badServerResponse))
             return
         }
         task.didReceive(response)
-        task.didReceive(body)
+        if includeBody && !body.isEmpty {
+            task.didReceive(body)
+        }
         task.didFinish()
+    }
+
+    private static func htmlContentType(for path: String) -> String {
+        path.lowercased().hasSuffix(".xhtml")
+            ? "application/xhtml+xml; charset=utf-8"
+            : "text/html; charset=utf-8"
     }
 }
 
@@ -75,7 +184,8 @@ final class ProjectFileSchemeHandler: NSObject, WKURLSchemeHandler {
 @MainActor
 enum ExternalLink {
     static func open(_ url: URL) {
-        guard url.scheme == "https" || url.scheme == "http" || url.scheme == "mailto" else { return }
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" || scheme == "mailto" else { return }
         #if os(macOS)
         NSWorkspace.shared.open(url)
         #else
@@ -84,28 +194,161 @@ enum ExternalLink {
     }
 }
 
+/// Bridges `WKUIDelegate` JavaScript dialogs (`alert`, `confirm`, `prompt`) to SwiftUI alerts
+/// without ever dropping a WebKit completion handler.
+@Observable
+@MainActor
+final class WebDialogController {
+    struct Request: Identifiable {
+        enum Kind {
+            case alert
+            case confirm
+            case prompt
+        }
+
+        let id = UUID()
+        let kind: Kind
+        let message: String
+        let defaultText: String
+        let finishAlert: (@MainActor () -> Void)?
+        let finishConfirm: (@MainActor (Bool) -> Void)?
+        let finishPrompt: (@MainActor (String?) -> Void)?
+    }
+
+    var active: Request?
+    var promptText = ""
+    var isPresented = false
+    private var queue: [Request] = []
+    private var advanceTask: Task<Void, Never>?
+
+    func enqueueAlert(_ message: String, completion: @escaping @MainActor () -> Void) {
+        enqueue(Request(kind: .alert, message: Self.truncate(message), defaultText: "",
+                        finishAlert: completion, finishConfirm: nil, finishPrompt: nil))
+    }
+
+    func enqueueConfirm(_ message: String, completion: @escaping @MainActor (Bool) -> Void) {
+        enqueue(Request(kind: .confirm, message: Self.truncate(message), defaultText: "",
+                        finishAlert: nil, finishConfirm: completion, finishPrompt: nil))
+    }
+
+    func enqueuePrompt(_ message: String, defaultText: String?, completion: @escaping @MainActor (String?) -> Void) {
+        enqueue(Request(kind: .prompt, message: Self.truncate(message), defaultText: defaultText ?? "",
+                        finishAlert: nil, finishConfirm: nil, finishPrompt: completion))
+    }
+
+    func finishAlert() {
+        guard let current = takeActive() else { return }
+        current.finishAlert?()
+        scheduleAdvance()
+    }
+
+    func finishConfirm(_ confirmed: Bool) {
+        guard let current = takeActive() else { return }
+        current.finishConfirm?(confirmed)
+        scheduleAdvance()
+    }
+
+    func finishPrompt(_ result: String?) {
+        guard let current = takeActive() else { return }
+        current.finishPrompt?(result)
+        scheduleAdvance()
+    }
+
+    func cancelActive(matching id: UUID) {
+        guard active?.id == id, let current = takeActive() else { return }
+        cancel(current)
+        scheduleAdvance()
+    }
+
+    func cancelAll() {
+        advanceTask?.cancel()
+        advanceTask = nil
+        if let current = takeActive() {
+            cancel(current)
+        }
+        let pending = queue
+        queue.removeAll()
+        for item in pending { cancel(item) }
+    }
+
+    private func enqueue(_ request: Request) {
+        if active == nil && queue.isEmpty && advanceTask == nil {
+            present(request)
+        } else if queue.count < 5 {
+            queue.append(request)
+        } else {
+            cancel(request)
+        }
+    }
+
+    private func present(_ request: Request) {
+        active = request
+        promptText = request.defaultText
+        isPresented = true
+    }
+
+    private func takeActive() -> Request? {
+        guard let current = active else { return nil }
+        active = nil
+        isPresented = false
+        return current
+    }
+
+    private func scheduleAdvance() {
+        advanceTask?.cancel()
+        advanceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            self?.advance()
+        }
+    }
+
+    private func advance() {
+        advanceTask = nil
+        guard active == nil, !queue.isEmpty else { return }
+        present(queue.removeFirst())
+    }
+
+    private func cancel(_ request: Request) {
+        request.finishAlert?()
+        request.finishConfirm?(false)
+        request.finishPrompt?(nil)
+    }
+
+    private static func truncate(_ text: String, limit: Int = 1000) -> String {
+        text.count > limit ? String(text.prefix(limit)) + "…" : text
+    }
+}
+
 /// The viewer's web view in SwiftUI.
 struct ProjectWebView {
     let url: URL
     let store: ChatStore
+    var attachmentFallback: (conversationID: String, attachmentID: String, projectPath: String)? = nil
     /// Change it to load the page again.
     var reload: Int
     @Binding var isLoading: Bool
     @Binding var problem: String?
+    @Binding var pageTitle: String?
+    var dialogs: WebDialogController? = nil
+    var onDownload: (@MainActor (URL) -> Void)? = nil
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
         var parent: ProjectWebView
         let handler: ProjectFileSchemeHandler
         var webView: WKWebView?
         private var preparing = false
         var reload: Int
         var loaded: URL?
+        private var downloads: [ObjectIdentifier: URL] = [:]
 
         init(_ parent: ProjectWebView) {
             self.parent = parent
             reload = parent.reload
             handler = ProjectFileSchemeHandler(store: parent.store)
+            handler.entryURL = parent.url
+            handler.attachmentFallback = parent.attachmentFallback
             super.init()
             handler.onProblem = { [weak self] why in self?.parent.problem = why }
         }
@@ -138,7 +381,11 @@ struct ProjectWebView {
         }
 
         func start() {
+            parent.dialogs?.cancelAll()
             guard let webView else { return }
+            handler.entryURL = parent.url
+            handler.attachmentFallback = parent.attachmentFallback
+            if loaded != parent.url { parent.pageTitle = nil }
             parent.problem = nil
             parent.isLoading = true
             loaded = parent.url
@@ -147,6 +394,7 @@ struct ProjectWebView {
 
         func update(_ next: ProjectWebView, in container: WebContainer) {
             parent = next
+            handler.attachmentFallback = next.attachmentFallback
             if next.reload != reload || (webView != nil && loaded != next.url) {
                 reload = next.reload
                 // Not while SwiftUI is updating the view.
@@ -156,36 +404,167 @@ struct ProjectWebView {
             }
         }
 
-        // Links: the project's own files stay here; anything else goes to your browser.
+        func teardown() {
+            webView?.stopLoading()
+            parent.dialogs?.cancelAll()
+        }
+
+        // MARK: Navigation policy
+
+        private func isAllowedPreviewURL(_ url: URL) -> Bool {
+            guard url.scheme?.lowercased() == PreviewURL.scheme else { return true }
+            guard let targetRoute = PreviewURL.route(of: url),
+                  let entryURL = handler.entryURL,
+                  let entryRoute = PreviewURL.route(of: entryURL) else {
+                return false
+            }
+            switch (entryRoute, targetRoute) {
+            case (.project, .project):
+                return true
+            case (.attachment, .attachment):
+                return entryRoute == targetRoute
+            case (.project, .attachment), (.attachment, .project):
+                return false
+            }
+        }
+
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard let url = action.request.url else { return .cancel }
-            if url.scheme == PreviewURL.scheme || url.scheme == "about" || url.scheme == "data" || url.scheme == "blob" {
+            if let url = action.request.url, !isAllowedPreviewURL(url) {
+                return .cancel
+            }
+            if action.shouldPerformDownload {
+                return PreviewNavigation.canDownload(url: action.request.url) ? .download : .cancel
+            }
+            let decision = PreviewNavigation.decide(
+                url: action.request.url,
+                isLinkActivated: action.navigationType == .linkActivated,
+                isMainFrame: action.targetFrame?.isMainFrame ?? false,
+                isNewWindow: action.targetFrame == nil
+            )
+            switch decision {
+            case .allow:
                 return .allow
+            case .openExternally:
+                if let url = action.request.url { ExternalLink.open(url) }
+                return .cancel
+            case .cancel:
+                return .cancel
             }
-            // A frame inside the page may show something from the web, as on any page.
-            if action.targetFrame?.isMainFrame == false, url.scheme == "https" || url.scheme == "http" {
-                return .allow
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+            if let url = navigationResponse.response.url, !isAllowedPreviewURL(url) {
+                return .cancel
             }
-            if action.navigationType == .linkActivated || action.targetFrame?.isMainFrame == true {
-                ExternalLink.open(url)
+            if let http = navigationResponse.response as? HTTPURLResponse,
+               let disposition = http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased(),
+               disposition.hasPrefix("attachment") {
+                return PreviewNavigation.canDownload(url: navigationResponse.response.url) ? .download : .cancel
             }
-            return .cancel
+            if !navigationResponse.canShowMIMEType {
+                return PreviewNavigation.canDownload(url: navigationResponse.response.url) ? .download : .cancel
+            }
+            return .allow
         }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if let url = action.request.url {
-                if url.scheme == PreviewURL.scheme {
+            if let url = action.request.url, !isAllowedPreviewURL(url) {
+                return nil
+            }
+            let decision = PreviewNavigation.decide(
+                url: action.request.url,
+                isLinkActivated: action.navigationType == .linkActivated,
+                isMainFrame: action.targetFrame?.isMainFrame ?? false,
+                isNewWindow: true
+            )
+            switch decision {
+            case .allow:
+                if let url = action.request.url,
+                   url.scheme?.lowercased() == PreviewURL.scheme,
+                   isAllowedPreviewURL(url) {
                     webView.load(action.request)
-                } else {
-                    ExternalLink.open(url)
                 }
+            case .openExternally:
+                if let url = action.request.url { ExternalLink.open(url) }
+            case .cancel:
+                break
             }
             return nil
         }
 
+        // MARK: JavaScript dialogs
+
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo) async {
+            guard let dialogs = parent.dialogs else { return }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                dialogs.enqueueAlert(message) { continuation.resume() }
+            }
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo) async -> Bool {
+            guard let dialogs = parent.dialogs else { return false }
+            return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                dialogs.enqueueConfirm(message) { continuation.resume(returning: $0) }
+            }
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
+                     defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
+            guard let dialogs = parent.dialogs else { return nil }
+            return await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+                dialogs.enqueuePrompt(prompt, defaultText: defaultText) { continuation.resume(returning: $0) }
+            }
+        }
+
+        // MARK: Downloads
+
+        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        func download(_ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse,
+                      newRequest request: URLRequest) async -> WKDownload.RedirectPolicy {
+            PreviewNavigation.canDownload(url: request.url) ? .allow : .cancel
+        }
+
+        func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                      suggestedFilename: String) async -> URL? {
+            let safeName = AttachmentNames.clean(suggestedFilename, fallback: "download")
+            let folder = FileManager.default.temporaryDirectory
+                .appendingPathComponent("Downloads", isDirectory: true)
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let destination = folder.appendingPathComponent(safeName, isDirectory: false)
+                downloads[ObjectIdentifier(download)] = destination
+                return destination
+            } catch {
+                return nil
+            }
+        }
+
+        func downloadDidFinish(_ download: WKDownload) {
+            guard let url = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+            parent.onDownload?(url)
+        }
+
+        func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+            downloads.removeValue(forKey: ObjectIdentifier(download))
+        }
+
+        // MARK: Load state
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             parent.isLoading = false
+            let title = webView.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+            parent.pageTitle = (title?.isEmpty ?? true) ? nil : title
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -229,6 +608,10 @@ extension ProjectWebView: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {
         context.coordinator.update(self, in: view)
     }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.teardown()
+    }
 }
 #else
 typealias WebContainer = UIView
@@ -242,6 +625,10 @@ extension ProjectWebView: UIViewRepresentable {
 
     func updateUIView(_ view: UIView, context: Context) {
         context.coordinator.update(self, in: view)
+    }
+
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        coordinator.teardown()
     }
 }
 #endif

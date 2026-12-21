@@ -191,6 +191,7 @@ struct MessageAttachments: View {
     @Environment(ChatStore.self) private var store
     let attachments: [Attachment]
     let conv: String?
+    var run: String? = nil
     let isMine: Bool
     var isSending = false
 
@@ -199,23 +200,27 @@ struct MessageAttachments: View {
     var body: some View {
         VStack(alignment: isMine ? .trailing : .leading, spacing: 4) {
             ForEach(attachments) { attachment in
-                Button {
-                    open(attachment)
-                } label: {
-                    if attachment.isImage {
-                        photo(attachment)
-                    } else if attachment.isVideo {
-                        video(attachment)
-                    } else {
-                        FileChip(name: attachment.displayName, type: attachment.type, size: attachment.size)
-                            .foregroundStyle(isMine ? Color.white : Color.primary)
-                            .background(isMine ? Color.accentColor : Color("IncomingBubble"),
-                                        in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                if !isMine, attachment.isHTMLPage, let conv {
+                    PreviewCard(preview: attachment.asAgentPreview(in: conv, run: run))
+                } else {
+                    Button {
+                        open(attachment)
+                    } label: {
+                        if attachment.isImage {
+                            photo(attachment)
+                        } else if attachment.isVideo {
+                            video(attachment)
+                        } else {
+                            FileChip(name: attachment.displayName, type: attachment.type, size: attachment.size)
+                                .foregroundStyle(isMine ? Color.white : Color.primary)
+                                .background(isMine ? Color.accentColor : Color("IncomingBubble"),
+                                            in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        }
                     }
+                    .buttonStyle(.plain)
+                    .opacity(isSending ? 0.7 : 1)
+                    .accessibilityHint("Opens it")
                 }
-                .buttonStyle(.plain)
-                .opacity(isSending ? 0.7 : 1)
-                .accessibilityHint("Opens it")
             }
         }
         .quickLookPreview($looking)

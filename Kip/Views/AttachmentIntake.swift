@@ -208,6 +208,7 @@ extension Image {
 enum FileSymbol {
     static func name(for mime: String) -> String {
         let type = UTType(mimeType: mime)
+        if HTMLContent.isHTMLMIME(mime) || type?.conforms(to: .html) == true { return "safari" }
         if type?.conforms(to: .pdf) == true { return "doc.richtext" }
         if type?.conforms(to: .spreadsheet) == true || mime.contains("csv") { return "tablecells" }
         if type?.conforms(to: .presentation) == true { return "rectangle.on.rectangle" }
