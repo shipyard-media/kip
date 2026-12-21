@@ -28,8 +28,13 @@ struct ModelMenu: View {
     @ViewBuilder
     private func label(_ model: AgentModel) -> some View {
         #if os(macOS)
+        // The button is plain, so the toolbar's capsule hugs the label; pad it so the chip and
+        // the end of a long name like "Gemini Neon (Medium)" don't crowd the capsule's edges.
         Label(model.displayName, systemImage: "cpu")
             .labelStyle(.titleAndIcon)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .contentShape(Rectangle())
         #else
         HStack(spacing: 3) {
             Text(model.displayName)
