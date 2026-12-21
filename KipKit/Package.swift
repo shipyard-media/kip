@@ -9,8 +9,12 @@ let package = Package(
     products: [
         .library(name: "KipKit", targets: ["KipKit"]),
     ],
+    dependencies: [
+        // Yams (MIT): libyaml-backed YAML parser, used to read and rewrite sandbox policies.
+        .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.3"),
+    ],
     targets: [
-        .target(name: "KipKit"),
+        .target(name: "KipKit", dependencies: [.product(name: "Yams", package: "Yams")]),
         .testTarget(name: "KipKitTests", dependencies: ["KipKit"]),
     ]
 )

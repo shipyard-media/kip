@@ -387,11 +387,25 @@ public struct DaemonConfiguration: Sendable {
     public func launchArguments(for kind: DaemonKind) -> [String] {
         switch kind {
         case .exeat:
-            return ["daemon", "--state", exeatStateDir.path]
+            return launchArguments(for: kind, exeatPolicy: nil)
         case .musterbook:
             return ["--root", musterbookHome.path, "watch"]
         case .planloopd:
             return []
+        }
+    }
+
+    /// CLI arguments for launching a helper, passing the prepared sandbox policy to exeat.
+    public func launchArguments(for kind: DaemonKind, exeatPolicy: URL?) -> [String] {
+        switch kind {
+        case .exeat:
+            var args = ["daemon", "--state", exeatStateDir.path]
+            if let exeatPolicy {
+                args += ["--policy", exeatPolicy.path]
+            }
+            return args
+        case .musterbook, .planloopd:
+            return launchArguments(for: kind)
         }
     }
 
@@ -400,7 +414,10 @@ public struct DaemonConfiguration: Sendable {
         switch kind {
         case .musterbook:
             return ["--root", musterbookHome.path, "init"]
-        case .exeat, .planloopd:
+        case .exeat:
+            // Writes the stock policies and a secrets file when missing; never overwrites.
+            return ["init", "--state", exeatStateDir.path]
+        case .planloopd:
             return nil
         }
     }
@@ -1176,7 +1193,22 @@ public final class LocalDaemonManager {
         }
 
         let logFile = configuration.logFileURL(for: kind)
-        let args = configuration.launchArguments(for: kind)
+        var exeatPolicy: URL?
+        if kind == .exeat {
+            // Fail closed: without --policy the daemon would load the person's own claude.yaml,
+            // so if no safe policy can be prepared, exeat is not started at all.
+            switch ExeatPlanloopPolicy.prepare(
+                stateDir: configuration.exeatStateDir,
+                validator: ExeatPlanloopPolicy.exeatPolicyValidator(executable: executable)
+            ) {
+            case .ready(let url):
+                exeatPolicy = url
+            case .failed(let reason):
+                states[kind] = .failed("Could not prepare the sandbox policy for the local agent: \(reason)")
+                return
+            }
+        }
+        let args = configuration.launchArguments(for: kind, exeatPolicy: exeatPolicy)
         let launchID = UUID()
 
         do {
