@@ -1,3 +1,6 @@
+#if os(macOS)
+import AppKit
+#endif
 import KipKit
 import SwiftUI
 
@@ -6,6 +9,13 @@ import SwiftUI
 struct ConversationRow: View {
     @Environment(ChatStore.self) private var store
     let conversation: ConversationSummary
+    /// The row the sidebar has selected, which keeps its selection look and gets no hover fill.
+    var selected = false
+    /// Demo mode only: drawn as if the pointer were over it, for screenshots (`KIP_DEMO_HOVER_ROW`).
+    var demoHovered = false
+    #if os(macOS)
+    @State private var hovering = false
+    #endif
 
     /// The width the dot sits in, left of the text on every row, so titles line up.
     static let dotColumn: CGFloat = 10
@@ -42,11 +52,27 @@ struct ConversationRow: View {
         // Room to breathe between rows, as in Mail and Messages.
         .padding(.vertical, 7)
         .padding(.horizontal, 2)
+        #if os(macOS)
+        // On the Mac, a light fill under the pointer and the pointing hand, like a link.
+        .background {
+            if SidebarHover.showsFill(hovered: hovering || demoHovered, selected: selected) {
+                RoundedRectangle(cornerRadius: Self.hoverCornerRadius, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+            }
+        }
+        .overlay(PointingHandCursor(hovering: $hovering))
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        #endif
         .task(id: conversation.id) {
             // Loads the messages behind the preview once; opening the conversation reuses them.
             await store.open(conversation.id)
         }
     }
+
+    #if os(macOS)
+    /// Close to the rounding of the sidebar's own selection.
+    static let hoverCornerRadius: CGFloat = 6
+    #endif
 
     /// What waits for you, else what the agent is doing, else the last message.
     private func preview(waiting: [Approval]) -> String {
@@ -63,6 +89,64 @@ struct ConversationRow: View {
         return ""
     }
 }
+
+#if os(macOS)
+/// The pointing hand over a sidebar row, and the row's hover state. AppKit keeps the hand as a
+/// cursor rect: it shows the hand when the pointer comes in and puts the arrow back when it
+/// leaves, so the cursor can't get stuck the way an unbalanced push()/pop() can. The view takes
+/// part in hit testing, which cursor rects inside the sidebar's list need (a view that returns nil
+/// from hitTest never gets its cursor shown), yet clicks, right-clicks, drags and scrolls still
+/// reach the row and select it. Because it is hit, SwiftUI's own hover on the row doesn't fire, so
+/// the view reports hover itself through a tracking area.
+private struct PointingHandCursor: NSViewRepresentable {
+    @Binding var hovering: Bool
+
+    func makeNSView(context: Context) -> CursorView {
+        let view = CursorView()
+        view.onHover = { hovering = $0 }
+        return view
+    }
+
+    func updateNSView(_ view: CursorView, context: Context) {
+        view.onHover = { hovering = $0 }
+    }
+
+    final class CursorView: NSView {
+        var onHover: ((Bool) -> Void)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            bounds.contains(point) ? self : nil
+        }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            for area in trackingAreas { removeTrackingArea(area) }
+            addTrackingArea(NSTrackingArea(rect: .zero,
+                                           options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                           owner: self, userInfo: nil))
+        }
+
+        override func mouseEntered(with event: NSEvent) { onHover?(true) }
+        override func mouseExited(with event: NSEvent) { onHover?(false) }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.invalidateCursorRects(for: self)
+            // A row that scrolls away or is deleted while hovered gets no mouseExited.
+            if window == nil { report(false) }
+        }
+
+        private func report(_ inside: Bool) {
+            // Don't change SwiftUI state in the middle of a view update.
+            DispatchQueue.main.async { [weak self] in self?.onHover?(inside) }
+        }
+    }
+}
+#endif
 
 /// Dates the way list rows show them: a time today, "Yesterday", a weekday this week, then a date.
 enum RelativeDay {
