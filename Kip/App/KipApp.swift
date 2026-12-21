@@ -97,6 +97,13 @@ struct KipApp: App {
                 .keyboardShortcut(.delete, modifiers: .command)
                 .disabled(navigator.selectedConversation == nil)
             }
+            CommandGroup(after: .sidebar) {
+                Button(navigator.showingInspector ? "Hide Inspector" : "Show Inspector") {
+                    navigator.showingInspector.toggle()
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+                .disabled(navigator.selectedConversation == nil)
+            }
             CommandGroup(replacing: .appInfo) {
                 Button("About Kip") { AboutPanel.show() }
             }

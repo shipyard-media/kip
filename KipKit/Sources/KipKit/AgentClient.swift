@@ -120,6 +120,10 @@ public protocol AgentService: Sendable {
     func sendMessage(_ text: String, attachments: [String], to conv: String) async throws -> SendReceipt
     /// A photo or file from a conversation, as it was sent.
     func attachmentData(_ id: String, in conv: String) async throws -> Data
+    /// The media, files and links shared in a conversation, newest first, for the inspector.
+    /// `kind` and `query` narrow it on your Mac. A Mac too old to list them answers 404 or 405
+    /// (`AgentError.server`), and Kip finds them in the conversation itself instead.
+    func assets(_ conv: String, kind: AssetQueryKind?, query: String?) async throws -> ConversationAssets
     func cancel(run: String) async throws
     func approvals() async throws -> [Approval]
     func approve(_ id: String) async throws
@@ -235,6 +239,16 @@ public extension AgentService {
 
     func attachmentData(_ id: String, in conv: String) async throws -> Data {
         throw AgentError.attachmentsUnsupported
+    }
+
+    /// A test double or a Mac too old to list them: Kip finds them in the conversation instead.
+    func assets(_ conv: String, kind: AssetQueryKind?, query: String?) async throws -> ConversationAssets {
+        throw AgentError.needsUpdate
+    }
+
+    /// Everything shared in a conversation.
+    func assets(_ conv: String) async throws -> ConversationAssets {
+        try await assets(conv, kind: nil, query: nil)
     }
 
     // A test double or an older agent that can't rename, delete or arrange conversations.
@@ -526,12 +540,36 @@ public struct AgentClient: AgentService {
         return data
     }
 
+    public func assets(_ conv: String, kind: AssetQueryKind? = nil, query: String? = nil) async throws -> ConversationAssets {
+        let safe = try Self.segment(conv)
+        var request = makeRequest("GET", "v1/conversations/\(safe)/assets")
+        request.url = Self.withAssetQuery(kind: kind, query: query, request.url!)
+        return try await perform(request)
+    }
+
+    /// `?kind=…&q=…`, the search escaped like `?name=` (your Mac reads `+` as a space).
+    static func withAssetQuery(kind: AssetQueryKind?, query: String?, _ url: URL) -> URL {
+        var items: [String] = []
+        if let kind { items.append("kind=" + kind.rawValue) }
+        if let query = query?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty {
+            items.append("q=" + strictlyEscaped(query))
+        }
+        guard !items.isEmpty, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.percentEncodedQuery = items.joined(separator: "&")
+        return parts.url ?? url
+    }
+
+    /// Everything but letters, digits and `-._~` percent-escaped.
+    static func strictlyEscaped(_ text: String) -> String {
+        var allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        allowed.insert(charactersIn: "-._~")
+        return text.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+    }
+
     /// `?name=` with everything but letters, digits and `-._~` escaped: your Mac reads `+` as
     /// a space, so "a+b.txt" has to go as `a%2Bb.txt`.
     static func withName(_ name: String, _ url: URL) -> URL {
-        var allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
-        allowed.insert(charactersIn: "-._~")
-        let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        let encoded = strictlyEscaped(name)
         var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
         parts?.percentEncodedQuery = "name=" + encoded
         return parts?.url ?? url

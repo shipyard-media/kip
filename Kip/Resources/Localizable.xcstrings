@@ -60,6 +60,30 @@
     },
     "Your Name" : {
 
+    },
+    "Generated" : {
+      "comment" : "Badge on a file in the inspector: Kip made it"
+    },
+    "Hide Inspector" : {
+      "comment" : "Toolbar button and View menu command that closes the inspector beside a conversation"
+    },
+    "Links" : {
+      "comment" : "Inspector tab listing the links shared in a conversation"
+    },
+    "Media & Files" : {
+      "comment" : "Inspector tab listing the photos, PDFs, pages and files shared in a conversation"
+    },
+    "Show Inspector" : {
+      "comment" : "Toolbar button and View menu command that opens the inspector beside a conversation"
+    },
+    "Tool" : {
+      "comment" : "Who shared a link in the inspector: one of Kip's tools"
+    },
+    "Upload" : {
+      "comment" : "Badge on a file in the inspector: you sent it"
+    },
+    "Workspace" : {
+      "comment" : "Badge on a file in the inspector: it's in the project folder"
     }
   },
   "version" : "1.0"

@@ -46,6 +46,8 @@ public enum AgentEvent: Sendable, Equatable {
     case schedule(change: String, item: ScheduledItem, run: String?)
     /// A reminder went off: its words, in its conversation.
     case reminder(conv: String, run: String?, id: String, text: String, late: Bool)
+    /// New media, files or links in a conversation, for the inspector (`assets.updated`).
+    case assetsUpdated(conv: String, files: [ConversationAsset], links: [ConversationLink])
 
     struct Raw: Decodable {
         var type: String
@@ -83,6 +85,10 @@ public enum AgentEvent: Sendable, Equatable {
         var late: Lenient<Bool>?
         var segment: Lenient<Int>?
         var scheduled: Lenient<String>?
+        // `assets.updated`; Lenient, so one item a newer Mac writes differently is left out.
+        var conversation_id: Lenient<String>?
+        var added_media_and_files: Lenient<[Lenient<ConversationAsset>]>?
+        var added_links: Lenient<[Lenient<ConversationLink>]>?
     }
 
     /// `run` is a run id string on most events and the whole run record on `run` events.
@@ -188,6 +194,11 @@ public enum AgentEvent: Sendable, Equatable {
             guard let conv = raw.conv, let id = raw.id?.value, let text = raw.text?.value else { return nil }
             let run = raw.run?.id
             return .reminder(conv: conv, run: run?.isEmpty == false ? run : nil, id: id, text: text, late: raw.late?.value ?? false)
+        case "assets.updated":
+            guard let conv = raw.conversation_id?.value ?? raw.conv, !conv.isEmpty else { return nil }
+            return .assetsUpdated(conv: conv,
+                                  files: raw.added_media_and_files?.value?.compactMap(\.value) ?? [],
+                                  links: raw.added_links?.value?.compactMap(\.value) ?? [])
         default:
             return nil
         }

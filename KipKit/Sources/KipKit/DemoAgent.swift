@@ -276,6 +276,37 @@ public struct DemoAgent: AgentService {
         try await send(text, to: conv)
     }
 
+    public func assets(_ conv: String, kind: AssetQueryKind?, query: String?) async throws -> ConversationAssets {
+        var assets = conv == Self.weather ? Self.weatherAssets : ConversationAssets(conversationID: conv)
+        switch kind {
+        case .link?:
+            assets.mediaAndFiles = []
+        case let kind?:
+            assets.links = []
+            assets.mediaAndFiles.removeAll { $0.kind.rawValue != kind.rawValue }
+        case nil:
+            break
+        }
+        if let query { assets = InspectorSearch.filter(assets, query: query) }
+        return assets
+    }
+
+    public func attachmentData(_ id: String, in conv: String) async throws -> Data {
+        // Only the inspector's demo files; anything else as before.
+        guard let data = Self.demoFile(id) else { throw AgentError.attachmentsUnsupported }
+        return data
+    }
+
+    public func projectFile(_ path: String, range: String?) async throws -> ProjectFile {
+        let text = path == "forecast/weekend-forecast.html" ? Self.demoPage : Self.demoProjectFiles[path]
+        guard let text else {
+            return ProjectFile(data: Data(#"{"code":"not_found"}"#.utf8), status: 404, headers: [:])
+        }
+        let data = Data(text.utf8)
+        let type = path.hasSuffix(".html") ? "text/html; charset=utf-8" : "text/plain; charset=utf-8"
+        return ProjectFile(data: data, status: 200, headers: ["Content-Type": type, "Content-Length": "\(data.count)"])
+    }
+
     public func cancel(run: String) async throws {}
 
     public func approvals() async throws -> [Approval] {
@@ -399,6 +430,134 @@ extension DemoAgent {
         .init(id: "s4", text: "Update the 14 packages", state: .active),
         .init(id: "s5", text: "Check everything still opens", state: .pending),
     ], run: "run_demo_0")
+}
+
+// MARK: The inspector's media, files and links
+
+extension DemoAgent {
+    /// What the weather conversation shared: a radar picture and the club's rules you sent, a
+    /// forecast page and a wind clip Kip made, files from the project, and links both ways.
+    static var weatherAssets: ConversationAssets {
+        func attachment(_ id: String) -> String { "/v1/conversations/\(weather)/attachments/\(id)" }
+        let project = "/Users/sam/Projects/Weekend"
+        return ConversationAssets(
+            conversationID: weather,
+            mediaAndFiles: [
+                ConversationAsset(id: "asset_demo_rules", kind: .pdf, source: .upload, name: "Court booking rules.pdf",
+                                  mimeType: "application/pdf", sizeBytes: 214_528,
+                                  relativePath: ".kip/uploads/Court booking rules.pdf",
+                                  absolutePath: "\(project)/.kip/uploads/Court booking rules.pdf",
+                                  url: attachment("att_demo_rules"), messageID: "\(weather)#3", runID: "run_demo_1",
+                                  createdAt: ago(5)),
+                ConversationAsset(id: "asset_demo_wind", kind: .file, source: .generated, name: "Saturday wind.mp4",
+                                  mimeType: "video/mp4", sizeBytes: 6_291_456, relativePath: "forecast/saturday-wind.mp4",
+                                  absolutePath: "\(project)/forecast/saturday-wind.mp4", url: attachment("att_demo_wind"),
+                                  runID: "run_demo_0", createdAt: ago(8.4)),
+                ConversationAsset(id: "asset_demo_page", kind: .file, source: .generated, name: "weekend-forecast.html",
+                                  mimeType: "text/html", sizeBytes: 18_204, relativePath: "forecast/weekend-forecast.html",
+                                  absolutePath: "\(project)/forecast/weekend-forecast.html", url: attachment("att_demo_page"),
+                                  messageID: "\(weather)#2", runID: "run_demo_0", createdAt: ago(8.5)),
+                ConversationAsset(id: "asset_demo_csv", kind: .file, source: .workspace, name: "saturday-hourly.csv",
+                                  mimeType: "text/csv", sizeBytes: 3_412, relativePath: "forecast/saturday-hourly.csv",
+                                  absolutePath: "\(project)/forecast/saturday-hourly.csv",
+                                  url: "/v1/files/forecast/saturday-hourly.csv", runID: "run_demo_0", createdAt: ago(8.6)),
+                ConversationAsset(id: "asset_demo_script", kind: .file, source: .workspace, name: "fetch_forecast.py",
+                                  mimeType: "text/x-python", sizeBytes: 2_048, relativePath: "forecast/fetch_forecast.py",
+                                  absolutePath: "\(project)/forecast/fetch_forecast.py",
+                                  url: "/v1/files/forecast/fetch_forecast.py", runID: "run_demo_0", createdAt: ago(8.65)),
+                ConversationAsset(id: "asset_demo_radar", kind: .image, source: .upload, name: "Radar screenshot.png",
+                                  mimeType: "image/png", sizeBytes: 482_133, relativePath: ".kip/uploads/Radar screenshot.png",
+                                  absolutePath: "\(project)/.kip/uploads/Radar screenshot.png", url: attachment("att_demo_radar"),
+                                  messageID: "\(weather)#0", runID: "run_demo_0", createdAt: ago(9)),
+            ],
+            links: [
+                ConversationLink(id: "link_demo_surf", url: "https://www.surfline.com/surf-report/ocean-beach-overview",
+                                 sender: .user, messageID: "\(weather)#surf", createdAt: ago(1.5)),
+                ConversationLink(id: "link_demo_court", url: "https://booking.example.com/golden-gate-tennis/courts",
+                                 title: "Book a court at Golden Gate Tennis", sender: .assistant,
+                                 messageID: "\(weather)#4", runID: "run_demo_1", createdAt: ago(4)),
+                ConversationLink(id: "link_demo_forecast", url: "https://forecast.weather.gov/MapClick.php?lat=37.77&lon=-122.42",
+                                 title: "7-Day Forecast for San Francisco", sender: .assistant,
+                                 messageID: "\(weather)#2", runID: "run_demo_0", createdAt: ago(8.5)),
+                ConversationLink(id: "link_demo_buoy", url: "https://www.ndbc.noaa.gov/station_page.php?station=46026",
+                                 sender: .tool, runID: "run_demo_0", createdAt: ago(8.6)),
+                ConversationLink(id: "link_demo_office", url: "https://www.weather.gov/mtr/",
+                                 title: "San Francisco Bay Area Weather Service", sender: .assistant,
+                                 messageID: "\(weather)#1", runID: "run_demo_0", createdAt: ago(8.7)),
+                ConversationLink(id: "link_demo_windy", url: "https://www.windy.com/?37.77,-122.42,10",
+                                 sender: .user, messageID: "\(weather)#0", runID: "run_demo_0", createdAt: ago(9)),
+            ]
+        )
+    }
+
+    /// Text files in the demo project folder.
+    static let demoProjectFiles: [String: String] = [
+        "forecast/saturday-hourly.csv": """
+            time,temp_f,rain_chance,wind_mph
+            08:00,56,0,6
+            10:00,60,0,8
+            12:00,63,0,10
+            14:00,64,5,15
+            16:00,62,5,17
+            """,
+        "forecast/fetch_forecast.py": """
+            import json
+            import urllib.request
+
+            URL = "https://api.weather.gov/gridpoints/MTR/85,105/forecast/hourly"
+
+            def saturday():
+                with urllib.request.urlopen(URL) as response:
+                    periods = json.load(response)["properties"]["periods"]
+                return [p for p in periods if p["startTime"].startswith("2026-12-26")]
+            """,
+    ]
+
+    /// What the demo's photos and files hold.
+    static func demoFile(_ id: String) -> Data? {
+        switch id {
+        case "att_demo_page":
+            return Data(demoPage.utf8)
+        #if canImport(CoreGraphics) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        case "att_demo_radar":
+            return DemoPictures.radar()
+        #endif
+        #if canImport(CoreGraphics) && canImport(CoreText)
+        case "att_demo_rules":
+            return DemoPictures.rules()
+        #endif
+        default:
+            return nil
+        }
+    }
+
+    static let demoPage = """
+        <!doctype html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Weekend Forecast</title>
+        <style>
+          :root { color-scheme: light dark; font-family: -apple-system, system-ui, sans-serif; }
+          body { margin: 0; padding: 32px; background: Canvas; color: CanvasText; }
+          h1 { font-size: 28px; margin: 0 0 4px; }
+          p { color: GrayText; margin: 0 0 24px; }
+          .days { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; }
+          .day { padding: 20px; border-radius: 16px; background: color-mix(in srgb, CanvasText 6%, Canvas); }
+          .temp { font-size: 40px; font-weight: 600; }
+        </style>
+        </head>
+        <body>
+          <h1>Weekend Forecast</h1>
+          <p>San Francisco, from the National Weather Service</p>
+          <div class="days">
+            <div class="day"><div>Saturday</div><div class="temp">64°</div><div>Sunny, breezy after 2 PM</div></div>
+            <div class="day"><div>Sunday</div><div class="temp">59°</div><div>40% chance of afternoon showers</div></div>
+          </div>
+        </body>
+        </html>
+        """
 }
 
 extension ConversationHistory {
