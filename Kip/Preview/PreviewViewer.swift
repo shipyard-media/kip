@@ -1,5 +1,6 @@
 import KipKit
 import SwiftUI
+import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
 #endif
@@ -10,17 +11,37 @@ struct PreviewViewer: View {
     @Environment(ChatStore.self) private var store
     #if os(iOS)
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     #endif
     let preview: AgentPreview
 
     @State private var reload = 0
     @State private var isLoading = true
     @State private var problem: String?
+    @State private var pageTitle: String?
     @State private var sharing = false
+    @State private var dialogs = WebDialogController()
+    @State private var presentedDialogID: UUID?
+    @State private var actionProblem: String?
+    #if os(iOS)
+    @State private var exportingHTML = false
+    @State private var htmlDocument = HTMLFileDocument(data: Data())
+    @State private var downloadedFile: DownloadedFile?
+    #endif
+
+    private var displayTitle: String {
+        pageTitle ?? preview.title
+    }
+
+    private var attachmentFallback: (conversationID: String, attachmentID: String, projectPath: String)? {
+        guard case .attachment(let conv, let attID, _, let projectPath) = preview.source,
+              let projectPath else { return nil }
+        return (conv, attID, projectPath)
+    }
 
     var body: some View {
         content
-            .navigationTitle(preview.title)
+            .navigationTitle(displayTitle)
             #if os(macOS)
             .navigationSubtitle(preview.path)
             .frame(minWidth: 480, minHeight: 360)
@@ -28,11 +49,41 @@ struct PreviewViewer: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar { toolbar }
+            .alert(actionAlertTitle, isPresented: actionAlertPresented) {
+                Button("OK", role: .cancel) { actionProblem = nil }
+            } message: {
+                if let actionProblem { Text(actionProblem) }
+            }
             #if os(macOS)
             .sheet(isPresented: $sharing) {
                 ShareLinkSheet(preview: preview)
             }
+            #else
+            .fileExporter(
+                isPresented: $exportingHTML,
+                document: htmlDocument,
+                contentType: .html,
+                defaultFilename: preview.exportFileName
+            ) { result in
+                if case .failure(let error) = result {
+                    actionProblem = error.localizedDescription
+                }
+            }
+            .sheet(item: $downloadedFile) { item in
+                DownloadedFileSheet(url: item.url)
+            }
             #endif
+    }
+
+    private var actionAlertTitle: String {
+        String(localized: "Couldn't Complete Action")
+    }
+
+    private var actionAlertPresented: Binding<Bool> {
+        Binding(
+            get: { actionProblem != nil },
+            set: { if !$0 { actionProblem = nil } }
+        )
     }
 
     @ViewBuilder
@@ -40,23 +91,73 @@ struct PreviewViewer: View {
         if preview.kind == .file {
             FileCopyView(preview: preview)
         } else {
-            ProjectWebView(url: preview.viewerURL, store: store, reload: reload, isLoading: $isLoading, problem: $problem)
-                .ignoresSafeArea(edges: .bottom)
-                .overlay {
-                    if let problem {
-                        ContentUnavailableView {
-                            Label("Can't Open \(preview.fileName)", systemImage: preview.symbol)
-                        } description: {
-                            Text(problem)
-                        } actions: {
-                            Button("Try Again") { reload += 1 }
-                        }
-                        .background(.background)
-                    } else if isLoading {
-                        ProgressView()
-                            .controlSize(.large)
+            ProjectWebView(
+                url: preview.viewerURL,
+                store: store,
+                attachmentFallback: attachmentFallback,
+                reload: reload,
+                isLoading: $isLoading,
+                problem: $problem,
+                pageTitle: $pageTitle,
+                dialogs: dialogs,
+                onDownload: handleDownload
+            )
+            .ignoresSafeArea(edges: .bottom)
+            .overlay {
+                if let problem {
+                    ContentUnavailableView {
+                        Label("Can't Open \(preview.fileName)", systemImage: preview.symbol)
+                    } description: {
+                        Text(problem)
+                    } actions: {
+                        Button("Try Again") { reload += 1 }
                     }
+                    .background(.background)
+                } else if isLoading {
+                    ProgressView()
+                        .controlSize(.large)
                 }
+            }
+            .alert(dialogAlertTitle, isPresented: $dialogs.isPresented, presenting: dialogs.active) { active in
+                switch active.kind {
+                case .alert:
+                    Button("OK") { dialogs.finishAlert() }
+                case .confirm:
+                    Button("Cancel", role: .cancel) { dialogs.finishConfirm(false) }
+                    Button("OK") { dialogs.finishConfirm(true) }
+                case .prompt:
+                    TextField("", text: $dialogs.promptText)
+                    Button("Cancel", role: .cancel) { dialogs.finishPrompt(nil) }
+                    Button("OK") { dialogs.finishPrompt(dialogs.promptText) }
+                }
+            } message: { active in
+                Text(active.message)
+            }
+            .onChange(of: dialogs.active?.id, initial: true) { _, id in
+                if let id { presentedDialogID = id }
+            }
+            .onChange(of: dialogs.isPresented) { _, presented in
+                if !presented {
+                    let dismissedID = presentedDialogID
+                    presentedDialogID = nil
+                    if let dismissedID {
+                        dialogs.cancelActive(matching: dismissedID)
+                    }
+                } else if let id = dialogs.active?.id {
+                    presentedDialogID = id
+                }
+            }
+            .onDisappear {
+                dialogs.cancelAll()
+            }
+        }
+    }
+
+    private var dialogAlertTitle: String {
+        switch dialogs.active?.kind {
+        case .confirm: return String(localized: "Confirm")
+        case .prompt: return String(localized: "Prompt")
+        case .alert, nil: return displayTitle
         }
     }
 
@@ -66,7 +167,29 @@ struct PreviewViewer: View {
         ToolbarItem(placement: .confirmationAction) {
             Button("Done") { dismiss() }
         }
-        #endif
+        if preview.kind == .page {
+            ToolbarItem(placement: .primaryAction) {
+                ShareLink(
+                    item: HTMLPageExport(preview: preview, store: store),
+                    preview: SharePreview(displayTitle, icon: Image(systemName: "safari"))
+                )
+            }
+        }
+        if preview.kind != .file {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("Reload", systemImage: "arrow.clockwise") { reload += 1 }
+                        .keyboardShortcut("r")
+                    if preview.kind == .page {
+                        Button("Save to Files", systemImage: "folder") { prepareSaveToFiles() }
+                        Button("Open in Safari", systemImage: "safari") { openInSafari() }
+                    }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                }
+            }
+        }
+        #else
         if preview.kind != .file {
             ToolbarItem(placement: .primaryAction) {
                 Button("Reload", systemImage: "arrow.clockwise") { reload += 1 }
@@ -74,19 +197,179 @@ struct PreviewViewer: View {
                     .help("Load it again, with any changes")
             }
         }
-        #if os(macOS)
         if preview.kind == .page {
             ToolbarItem(placement: .primaryAction) {
+                ShareLink(
+                    item: HTMLPageExport(preview: preview, store: store),
+                    preview: SharePreview(displayTitle, icon: Image(systemName: "safari"))
+                )
+                .help("Share this HTML page")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button("Save…", systemImage: "square.and.arrow.down") { saveHTML() }
+                    .help("Save a standalone HTML copy")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button("Open in Safari", systemImage: "safari") { openInSafari() }
+                    .help("Open this page in Safari")
+            }
+            ToolbarItem(placement: .primaryAction) {
                 Button("Share Link…", systemImage: "link") { sharing = true }
-                    .disabled(!store.canShareLinks)
-                    .help(store.canShareLinks
-                          ? "Make a link your other devices can open"
-                          : "Turn on Kip's private network in Settings to share links")
+                    .disabled(!preview.isProjectBacked || !store.canShareLinks)
+                    .help(preview.isProjectBacked
+                          ? (store.canShareLinks
+                             ? "Make a link your other devices can open"
+                             : "Turn on Kip's private network in Settings to share links")
+                          : "Only project pages can be shared as a link")
             }
         }
         #endif
     }
+
+    @MainActor
+    private func handleDownload(_ url: URL) {
+        #if os(macOS)
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = url.lastPathComponent
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let target = panel.url else { return }
+        do {
+            try AgentPreview.saveCopy(from: url, to: target)
+        } catch {
+            actionProblem = error.localizedDescription
+        }
+        #else
+        downloadedFile = DownloadedFile(url: url)
+        #endif
+    }
+
+    #if os(macOS)
+    private func saveHTML() {
+        Task { @MainActor in
+            do {
+                let source = try await store.localHTMLCopy(for: preview)
+                let panel = NSSavePanel()
+                panel.allowedContentTypes = [.html]
+                panel.nameFieldStringValue = preview.exportFileName
+                panel.canCreateDirectories = true
+                guard panel.runModal() == .OK, let target = panel.url else { return }
+                try AgentPreview.saveCopy(from: source, to: target)
+            } catch {
+                actionProblem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func openInSafari() {
+        Task { @MainActor in
+            do {
+                if let shareURL = try? await store.safariShareURL(for: preview) {
+                    openURLInSafari(shareURL)
+                    return
+                }
+                let localURL = try await store.localHTMLCopy(for: preview)
+                openURLInSafari(localURL)
+            } catch {
+                actionProblem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func openURLInSafari(_ url: URL) {
+        if let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
+            NSWorkspace.shared.open([url], withApplicationAt: safari, configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+    #else
+    private func prepareSaveToFiles() {
+        Task { @MainActor in
+            do {
+                let data = try await store.htmlBytes(for: preview)
+                htmlDocument = HTMLFileDocument(data: data)
+                exportingHTML = true
+            } catch {
+                actionProblem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func openInSafari() {
+        Task { @MainActor in
+            if let shareURL = try? await store.safariShareURL(for: preview) {
+                openURL(shareURL)
+            } else {
+                actionProblem = String(localized: "Safari can't open this page directly from here. Use Share or Save to Files instead.")
+            }
+        }
+    }
+    #endif
 }
+
+private struct HTMLPageExport: Transferable {
+    let preview: AgentPreview
+    let store: ChatStore
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .html) { item in
+            let url = try await item.store.localHTMLCopy(for: item.preview)
+            return SentTransferredFile(url)
+        }
+    }
+}
+
+#if os(iOS)
+private struct HTMLFileDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.html] }
+
+    var data: Data
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+private struct DownloadedFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct DownloadedFileSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let url: URL
+
+    var body: some View {
+        NavigationStack {
+            ContentUnavailableView {
+                Label(url.lastPathComponent, systemImage: "arrow.down.doc")
+            } description: {
+                Text("This file is ready to save or share.")
+            } actions: {
+                ShareLink(item: url) {
+                    Label("Share or Save", systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+#endif
 
 /// A file the viewer can't show: what it is, and a way to keep a copy.
 struct FileCopyView: View {

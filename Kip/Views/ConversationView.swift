@@ -325,6 +325,16 @@ struct ConversationView: View {
                         PullRequestCard(ref: ref)
                             .padding(.bottom, 10)
                     }
+                    if let conv {
+                        let paths = HTMLFallback.paths(
+                            for: message,
+                            existingPreviews: store.previews(in: conv, run: message.run),
+                            messages: store.messages[conv] ?? []
+                        )
+                        ForEach(paths, id: \.self) { path in
+                            FallbackHTMLCard(path: path, run: message.run)
+                        }
+                    }
                 }
             }
         case .work(let run, let records):
@@ -660,5 +670,37 @@ struct RunErrorCard: View {
         guard let message = store.messages[conv]?.last(where: { $0.role == .user && $0.kind == .message && $0.run != nil && $0.status != .queued }),
               let run = message.run, store.request(for: run, in: conv) != nil else { return nil }
         return run
+    }
+}
+
+/// Checks a relative HTML path mentioned in an assistant reply and shows a preview card
+/// once the Mac confirms it's a real HTML file. Starts empty so unverified links leave no gap.
+private struct FallbackHTMLCard: View {
+    @Environment(ChatStore.self) private var store
+    let path: String
+    let run: String?
+
+    @State private var preview: AgentPreview?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let preview, preview.path == path {
+                PreviewCard(preview: preview)
+                    .padding(.bottom, 4)
+            } else {
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+            }
+        }
+        .task(id: "\(path)|\(store.isConnected)|\(store.htmlPathRevision)") {
+            if preview?.path != path {
+                preview = nil
+            }
+            guard preview == nil else { return }
+            guard var verified = await store.verifyHTMLPath(path) else { return }
+            verified.run = run
+            preview = verified
+        }
     }
 }

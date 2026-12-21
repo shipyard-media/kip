@@ -43,6 +43,48 @@ public struct Attachment: Decodable, Identifiable, Hashable, Sendable {
 
     public var isImage: Bool { kind == .image }
     public var isVideo: Bool { kind == .video }
+    public var isHTMLPage: Bool { kind == .file && HTMLContent.isHTML(mime: type, filename: name) }
+
+    /// The project-relative path for loading sibling assets alongside an HTML attachment, or nil
+    /// when the file lives in a hidden folder (like `.kip/uploads/`), has no path, or is unsafe.
+    public var projectPreviewPath: String? {
+        guard let raw = path?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              !raw.hasSuffix("/") else {
+            return nil
+        }
+        let parts = raw.split(separator: "/", omittingEmptySubsequences: false)
+        guard !parts.isEmpty,
+              parts.allSatisfy({ part in
+                  !part.isEmpty && part != "." && part != ".." && !part.hasPrefix(".")
+                      && !part.contains("\\") && !part.contains("\0")
+              }),
+              AgentClient.filePath(raw) != nil else {
+            return nil
+        }
+        return parts.joined(separator: "/")
+    }
+
+    public func asAgentPreview(in conv: String, run: String?, title: String? = nil) -> AgentPreview {
+        let projectPath = projectPreviewPath
+        let cleaned = AttachmentNames.clean(name, fallback: "page.html")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "/", with: "_")
+        let filename = AgentPreview.isFileComponent(cleaned) ? cleaned : "page.html"
+        let previewPath = projectPath ?? filename
+        let fileName = previewPath.split(separator: "/").last.map(String.init) ?? previewPath
+        let cleanedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = (cleanedTitle?.isEmpty == false) ? cleanedTitle! : fileName
+        let safeID = AttachmentNames.clean("att-\(id)", fallback: "att-page")
+        return AgentPreview(
+            id: safeID,
+            run: run,
+            path: previewPath,
+            title: resolvedTitle,
+            kind: .page,
+            source: .attachment(conversationID: conv, attachmentID: id, filename: filename, projectPath: projectPath)
+        )
+    }
 
     /// Not uploaded yet: the bytes are still only on this device.
     public var isLocal: Bool { id.hasPrefix(OutgoingAttachment.localPrefix) }
@@ -151,7 +193,9 @@ public enum AttachmentNames {
     /// The last part of a path, without anything that can't be in a file name.
     public static func clean(_ name: String?, fallback: String) -> String {
         let last = (name ?? "").split(separator: "/").last.map(String.init) ?? ""
-        let kept = last.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && $0 != ":" }
+        let kept = last.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && $0 != ":" && $0 != "\\" && $0 != "/"
+        }
         let trimmed = String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespaces)
         return trimmed.isEmpty || trimmed == "." || trimmed == ".." ? fallback : trimmed
     }

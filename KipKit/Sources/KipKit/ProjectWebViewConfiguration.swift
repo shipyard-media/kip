@@ -14,6 +14,7 @@ public enum ProjectWebViewConfiguration {
         guard let rules else { return nil }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.setURLSchemeHandler(handler, forURLScheme: PreviewURL.scheme)
         config.mediaTypesRequiringUserActionForPlayback = []
         #if os(iOS)
@@ -31,10 +32,13 @@ public enum ProjectWebViewConfiguration {
         if let compiled { return compiled }
         // WebKit's patterns have no "or", so one rule per kind of address.
         let hosts = [
-            #"localhost[:/]"#, #"[^/]*\.localhost[:/]"#, #"127\."#, #"0\."#, #"10\."#, #"192\.168\."#,
+            #"localhost[:/?#]"#, #"localhost$"#, #"[^/]*\.localhost[:/?#]"#, #"[^/]*\.localhost$"#,
+            #"127\."#, #"0\."#, #"10\."#, #"192\.168\."#,
             #"172\.1[6-9]\."#, #"172\.2[0-9]\."#, #"172\.3[01]\."#, #"169\.254\."#,
             #"100\.6[4-9]\."#, #"100\.[7-9][0-9]\."#, #"100\.1[01][0-9]\."#, #"100\.12[0-7]\."#,
-            #"\["#, #"[^/]*\.local[:/]"#, #"[^/]*\.ts\.net[:/]"#, #"[^/]*\.internal[:/]"#, #"[^/]*\.lan[:/]"#, #"[^/]*\.home\.arpa[:/]"#,
+            #"\["#, #"[^/]*\.local[:/?#]"#, #"[^/]*\.local$"#, #"[^/]*\.ts\.net[:/?#]"#, #"[^/]*\.ts\.net$"#,
+            #"[^/]*\.internal[:/?#]"#, #"[^/]*\.internal$"#, #"[^/]*\.lan[:/?#]"#, #"[^/]*\.lan$"#,
+            #"[^/]*\.home\.arpa[:/?#]"#, #"[^/]*\.home\.arpa$"#,
         ]
         let rules = hosts.map { host in
             ["trigger": ["url-filter": "^[a-z]+://" + host], "action": ["type": "block"]]
@@ -42,7 +46,7 @@ public enum ProjectWebViewConfiguration {
         guard let data = try? JSONSerialization.data(withJSONObject: rules),
               let json = String(data: data, encoding: .utf8) else { return nil }
         let list = try? await WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: "kip-preview-local-network", encodedContentRuleList: json)
+            forIdentifier: "kip-preview-local-network-2", encodedContentRuleList: json)
         compiled = list
         return list
     }
