@@ -17,6 +17,8 @@ final class LocalServicesController {
     private(set) var demoStatus: LocalServicesStatus = .allRunning
     private(set) var startAtLogin: Bool = false
     private(set) var loginItemError: String?
+    /// True while an auto-pair attempt runs, so overlapping attempts never add two devices.
+    private var localPairingInFlight = false
 
     var status: LocalServicesStatus {
         if isDemo { return demoStatus }
@@ -56,6 +58,31 @@ final class LocalServicesController {
     func start() async {
         guard !isDemo, let manager else { return }
         await manager.startAll()
+    }
+
+    /// Pairs Mac Kip with the local agent it supervises when this Mac has no agent paired yet,
+    /// so a fresh install opens straight into the working Mac experience instead of
+    /// "Pair with Your Mac". Does nothing in demo mode, when an agent is already paired, when
+    /// the person chose Disconnect on this Mac, or while the local agent isn't running.
+    func pairWithLocalAgentIfNeeded(store: ChatStore) async {
+        guard !isDemo, let manager, store.persistsAddress, !localPairingInFlight else { return }
+        localPairingInFlight = true
+        defer { localPairingInFlight = false }
+        let running = status.state(for: .planloopd).isRunning
+        guard LocalMacAutoPair.decide(
+            isPaired: store.isSetUp,
+            disconnectedByUser: store.localAgentDisconnectedByUser,
+            localAgentRunning: running
+        ) == .pair else { return }
+        let disconnectsBefore = store.localDisconnectCount
+        do {
+            let address = try await manager.makeLocalAdminAddress()
+            // The person may have paired by hand, or disconnected, while the device was made.
+            guard store.localDisconnectCount == disconnectsBefore else { return }
+            try await store.connectIfUnpaired(to: address)
+        } catch {
+            // Leave the pairing screen as it is; the person can still pair by hand.
+        }
     }
 
     func restart() async {

@@ -277,6 +277,8 @@ public struct DaemonConfiguration: Sendable {
     public let exeatStateDir: URL
     public let exeatHealthURL: URL?
     public let musterbookHome: URL
+    /// The agent's home folder (PLANLOOP_HOME, default ~/Planloop), which holds config.yaml.
+    public let planloopHome: URL
     public let planloopListen: String
     public let planloopHealthURL: URL
     public let planloopSocket: URL?
@@ -295,6 +297,7 @@ public struct DaemonConfiguration: Sendable {
         exeatStateDir: URL,
         exeatHealthURL: URL? = URL(string: "http://127.0.0.1:17331/v1/health"),
         musterbookHome: URL,
+        planloopHome: URL? = nil,
         planloopListen: String = "127.0.0.1:7878",
         planloopHealthURL: URL? = nil,
         planloopSocket: URL? = nil,
@@ -312,6 +315,8 @@ public struct DaemonConfiguration: Sendable {
         self.exeatStateDir = exeatStateDir
         self.exeatHealthURL = exeatHealthURL
         self.musterbookHome = musterbookHome
+        self.planloopHome = planloopHome
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Planloop", isDirectory: true)
         self.planloopListen = planloopListen
         self.planloopHealthURL = planloopHealthURL
             ?? URL(string: "http://\(planloopListen)/v1/health")
@@ -343,6 +348,9 @@ public struct DaemonConfiguration: Sendable {
         let musterbookHome = environment["MUSTERBOOK_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
             ?? homeDirectory.appendingPathComponent("Musterbook", isDirectory: true)
 
+        let planloopHome = environment["PLANLOOP_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? homeDirectory.appendingPathComponent("Planloop", isDirectory: true)
+
         let planloopListen = environment["PLANLOOP_LISTEN"].flatMap { $0.isEmpty ? nil : $0 }
             ?? "127.0.0.1:7878"
 
@@ -355,6 +363,7 @@ public struct DaemonConfiguration: Sendable {
             exeatStateDir: exeatStateDir,
             exeatHealthURL: URL(string: "http://127.0.0.1:17331/v1/health"),
             musterbookHome: musterbookHome,
+            planloopHome: planloopHome,
             planloopListen: planloopListen,
             planloopHealthURL: URL(string: "http://\(planloopListen)/v1/health"),
             planloopSocket: planloopSocket,
@@ -410,6 +419,9 @@ public struct DaemonConfiguration: Sendable {
         case .musterbook:
             env["MUSTERBOOK_HOME"] = musterbookHome.path
         case .planloopd:
+            if env["PLANLOOP_HOME"] == nil || env["PLANLOOP_HOME"]?.isEmpty == true {
+                env["PLANLOOP_HOME"] = planloopHome.path
+            }
             if env["PLANLOOP_LISTEN"] == nil || env["PLANLOOP_LISTEN"]?.isEmpty == true {
                 env["PLANLOOP_LISTEN"] = planloopListen
             }
@@ -929,6 +941,20 @@ public final class LocalDaemonManager {
         self.states = Dictionary(uniqueKeysWithValues: DaemonKind.allCases.map { ($0, .stopped) })
     }
 
+    /// This Mac's own admin address on the local agent, made with
+    /// "planloopd devices add --name <this Mac> --admin" (the README's manual step for pairing
+    /// the Mac itself). Uses the same binary and paths Kip uses for the local agent.
+    public func makeLocalAdminAddress() async throws -> AgentAddress {
+        guard let planloopd = locator.locate(.planloopd) else {
+            throw LocalMacPairing.Failure.commandFailed(-1)
+        }
+        return try await LocalMacPairing.makeLocalAdminAddress(
+            planloopd: planloopd,
+            configuration: configuration,
+            environment: locator.environment
+        )
+    }
+
     /// Starts all three helpers in dependency order (exeat -> musterbook -> planloopd).
     /// Safe to call repeatedly; already-running helpers are adopted without spawning duplicates.
     public func startAll() async {
@@ -1128,6 +1154,10 @@ public final class LocalDaemonManager {
             return
         }
 
+        if kind == .planloopd {
+            bootstrapPlanloopConfig()
+        }
+
         if await healthProbe.isHealthy(kind) {
             guard isCurrentGeneration(generation) else { return }
             states[kind] = .running(ownership: .external)
@@ -1214,6 +1244,18 @@ public final class LocalDaemonManager {
         } catch {
             guard isCurrentGeneration(generation) else { return }
             states[kind] = .failed(error.localizedDescription)
+        }
+    }
+
+    /// A fresh agent folder has no config.yaml, and without one every message fails with
+    /// "no config.yaml … run planloop init". Write the default when it is missing; never
+    /// touch one that is already there. Runs before starting planloopd and when adopting one
+    /// that is already running (planloopd re-reads config.yaml on every message).
+    private func bootstrapPlanloopConfig() {
+        do {
+            try PlanloopConfigBootstrap.ensureConfig(in: configuration.planloopHome)
+        } catch {
+            // Not fatal: planloopd still starts, and reports the missing config itself.
         }
     }
 
