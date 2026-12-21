@@ -417,8 +417,9 @@ final class LocalDaemonsTests: XCTestCase {
         await manager.startAll()
 
         XCTAssertEqual(launcher.launchOrder(), [.exeat, .musterbook, .planloopd])
-        XCTAssertEqual(launcher.preflights.count, 1)
-        XCTAssertEqual(launcher.preflights[0].1.last, "init")
+        XCTAssertEqual(launcher.preflights.count, 2)
+        XCTAssertEqual(launcher.preflights[0].1.first, "init")
+        XCTAssertEqual(launcher.preflights[1].1.last, "init")
         XCTAssertTrue(manager.status.isHealthy)
         XCTAssertEqual(manager.status.headline, "Running")
 
@@ -761,6 +762,8 @@ final class LocalDaemonsTests: XCTestCase {
         let exeatScript = #"""
         #!/usr/bin/env python3
         import os, signal, socket, sys
+        if len(sys.argv) > 1 and sys.argv[1] == "init":
+            sys.exit(0)
         sock_path = os.path.join(os.environ["EXEAT_STATE_DIR"], "exeat.sock")
         if os.path.exists(sock_path):
             os.unlink(sock_path)
@@ -1169,5 +1172,295 @@ final class LocalDaemonsTests: XCTestCase {
         }
         return UInt16(bigEndian: addr.sin_port)
     }
+
+    // MARK: - Sandbox policy for the local agent (#80)
+
+    /// The Claude policy that exeat 0.1.0 init writes: has the tools agent, no clients.
+    private static let stockExeatClaudePolicy = ExeatPlanloopPolicy.stockClaudePolicy
+
+    /// An older policy without the tools agent and without clients.
+    private static let legacyClaudePolicy = """
+    version: 1
+    default: deny
+    agents:
+      claude:
+        image: exeat-claude:local
+        command: ["claude"]
+    secrets:
+      - id: anthropic
+        kind: api-key
+        env: ANTHROPIC_API_KEY
+        header: x-api-key
+        hosts: ["api.anthropic.com"]
+        optional: true
+    hosts: []
+
+    """
+
+    private func writePolicy(_ text: String, stateDir: URL, name: String = "claude.yaml") throws -> URL {
+        let dir = ExeatPlanloopPolicy.policiesDirectory(stateDir: stateDir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(name)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    func testStockPolicyDetectionFindsToolsAgentButNoPlanloopdClient() {
+        XCTAssertTrue(ExeatPlanloopPolicy.hasToolsAgent(Self.stockExeatClaudePolicy))
+        XCTAssertFalse(ExeatPlanloopPolicy.hasPlanloopdClient(Self.stockExeatClaudePolicy))
+        XCTAssertFalse(ExeatPlanloopPolicy.isPlanloopReady(Self.stockExeatClaudePolicy))
+        XCTAssertFalse(ExeatPlanloopPolicy.hasToolsAgent(Self.legacyClaudePolicy))
+    }
+
+    func testFreshBootstrapWritesPlanloopPolicyWithClientAndToolsAgent() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        let claude = try writePolicy(Self.stockExeatClaudePolicy, stateDir: state)
+        let before = try Data(contentsOf: claude)
+
+        let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+        XCTAssertEqual(chosen.lastPathComponent, "planloop.yaml")
+        let text = try String(contentsOf: chosen, encoding: .utf8)
+        XCTAssertTrue(text.hasPrefix(ExeatPlanloopPolicy.managedHeader))
+        XCTAssertTrue(ExeatPlanloopPolicy.hasPlanloopdClient(text), text)
+        XCTAssertTrue(ExeatPlanloopPolicy.hasToolsAgent(text), text)
+        XCTAssertTrue(text.contains("image: exeat-claude:local"), "keeps the base policy's agents")
+        for id in ["anthropic", "openai", "xai", "groq", "openrouter", "gemini"] {
+            XCTAssertTrue(ExeatPlanloopPolicy.secretIDs(in: text).contains(id), "missing secret \(id)")
+        }
+        XCTAssertEqual(try Data(contentsOf: claude), before, "claude.yaml must not change")
+
+        // Idempotent: a second start reuses the same file.
+        let again = ExeatPlanloopPolicy.preparePolicy(stateDir: state)
+        XCTAssertEqual(again, chosen)
+        XCTAssertEqual(try String(contentsOf: chosen, encoding: .utf8), text)
+    }
+
+    func testBootstrapAddsToolsAgentWhenBasePolicyLacksIt() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try writePolicy(Self.legacyClaudePolicy, stateDir: state)
+        let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+        let text = try String(contentsOf: chosen, encoding: .utf8)
+        XCTAssertTrue(ExeatPlanloopPolicy.isPlanloopReady(text), text)
+        XCTAssertTrue(text.contains("image: exeat-claude:local"))
+    }
+
+    func testBootstrapWithoutAnyPolicyUsesStockPolicy() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+        XCTAssertEqual(chosen.lastPathComponent, "planloop.yaml")
+        let text = try String(contentsOf: chosen, encoding: .utf8)
+        XCTAssertTrue(ExeatPlanloopPolicy.isPlanloopReady(text), text)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ExeatPlanloopPolicy.defaultPolicyURL(stateDir: state).path))
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: chosen.deletingLastPathComponent().path)
+        XCTAssertEqual(leftovers, ["planloop.yaml"], "no temp files left behind")
+    }
+
+    func testReadyClaudePolicyIsUsedUnchangedAndNoManagedFileIsWritten() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        let ready = Self.stockExeatClaudePolicy + "\nclients:\n  planloopd:\n    providers: [anthropic]\n    models: [\"claude-*\"]\n"
+        let claude = try writePolicy(ready, stateDir: state)
+        let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+        XCTAssertEqual(chosen.standardizedFileURL, claude.standardizedFileURL)
+        XCTAssertEqual(try String(contentsOf: claude, encoding: .utf8), ready)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ExeatPlanloopPolicy.managedPolicyURL(stateDir: state).path))
+    }
+
+    func testExistingManagedPolicyIsNeverOverwritten() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try writePolicy(Self.stockExeatClaudePolicy, stateDir: state)
+        let custom = "# my own planloop policy\n" + ExeatPlanloopPolicy.makePlanloopReady(Self.stockExeatClaudePolicy)
+        let managed = try writePolicy(custom, stateDir: state, name: "planloop.yaml")
+        let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+        XCTAssertEqual(chosen.standardizedFileURL, managed.standardizedFileURL)
+        XCTAssertEqual(try String(contentsOf: managed, encoding: .utf8), custom)
+    }
+
+    func testExistingClientsSectionGetsPlanloopdWithoutDroppingOtherClients() {
+        let base = Self.stockExeatClaudePolicy + "\nclients:\n  other:\n    providers: [openai]\n"
+        let text = ExeatPlanloopPolicy.makePlanloopReady(base)
+        XCTAssertTrue(text.contains("  other:\n    providers: [openai]"))
+        XCTAssertTrue(ExeatPlanloopPolicy.hasPlanloopdClient(text), text)
+    }
+
+    func testLaunchArgumentsPassPolicyOnlyWhenPrepared() {
+        let state = URL(fileURLWithPath: "/Users/example/.exeat", isDirectory: true)
+        let cfg = DaemonConfiguration.standard(homeDirectory: URL(fileURLWithPath: "/Users/example"), environment: ["EXEAT_STATE_DIR": state.path])
+        XCTAssertEqual(cfg.launchArguments(for: .exeat), ["daemon", "--state", state.path])
+        let policy = state.appendingPathComponent("policies/planloop.yaml")
+        XCTAssertEqual(cfg.launchArguments(for: .exeat, exeatPolicy: policy), ["daemon", "--state", state.path, "--policy", policy.path])
+        XCTAssertEqual(cfg.launchArguments(for: .planloopd, exeatPolicy: policy), [])
+        XCTAssertEqual(cfg.preflightArguments(for: .exeat), ["init", "--state", state.path])
+    }
+
+    @MainActor
+    func testStartAllInitializesSandboxAndLaunchesItWithPlanloopPolicy() async throws {
+        let root = try makeTempDir()
+        let bundle = try makeBundledHelpers(in: root)
+        let config = makeTestConfig(root: root)
+        try writePolicy(Self.stockExeatClaudePolicy, stateDir: config.exeatStateDir)
+
+        let probe = FakeHealthProbe()
+        let launcher = FakeLauncher()
+        launcher.healthProbe = probe
+        let manager = LocalDaemonManager(
+            configuration: config,
+            locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": "/usr/bin"]),
+            healthProbe: probe,
+            launcher: launcher
+        )
+        await manager.startAll()
+
+        let exeatPreflight = try XCTUnwrap(launcher.preflights.first { $0.0.lastPathComponent == "exeat" })
+        XCTAssertEqual(exeatPreflight.1, ["init", "--state", config.exeatStateDir.path])
+
+        let launch = try XCTUnwrap(launcher.launches.first { $0.kind == .exeat })
+        let managed = ExeatPlanloopPolicy.managedPolicyURL(stateDir: config.exeatStateDir)
+        XCTAssertEqual(launch.arguments, ["daemon", "--state", config.exeatStateDir.path, "--policy", managed.path])
+        let text = try String(contentsOf: managed, encoding: .utf8)
+        XCTAssertTrue(ExeatPlanloopPolicy.isPlanloopReady(text), text)
+
+        await manager.stopAll()
+    }
+
+    /// Isolated end-to-end check with the real exeat binary, when one is available
+    /// (KIP_TEST_EXEAT_BIN, a bundled helper, or PATH). Uses a temporary state directory and a
+    /// separate API port, and never touches ~/.exeat or a running daemon.
+    @MainActor
+    func testRealExeatLoadsBootstrappedPolicyInIsolatedState() async throws {
+        let fm = FileManager.default
+        let env = ProcessInfo.processInfo.environment
+        var candidates: [String] = []
+        if let override = env["KIP_TEST_EXEAT_BIN"] { candidates.append(override) }
+        candidates += ["/opt/homebrew/bin/exeat", "/usr/local/bin/exeat"]
+        guard let exeat = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) else {
+            throw XCTSkip("No real exeat binary available; set KIP_TEST_EXEAT_BIN.")
+        }
+
+        let root = URL(fileURLWithPath: "/tmp/kip-exeat-policy-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let state = root.appendingPathComponent("exeat", isDirectory: true)
+        try fm.createDirectory(at: state, withIntermediateDirectories: true)
+        addTeardownBlock { try? fm.removeItem(at: root) }
+
+        func run(_ args: [String]) throws -> (Int32, String) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: exeat)
+            p.arguments = args
+            var e = env
+            e["EXEAT_STATE_DIR"] = state.path
+            e["HOME"] = root.path
+            p.environment = e
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = pipe
+            try p.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+        }
+
+        let initResult = try run(["init", "--state", state.path])
+        XCTAssertEqual(initResult.0, 0, initResult.1)
+        let stock = try String(contentsOf: ExeatPlanloopPolicy.defaultPolicyURL(stateDir: state), encoding: .utf8)
+        XCTAssertFalse(ExeatPlanloopPolicy.hasPlanloopdClient(stock), "shipped policy unexpectedly lists planloopd")
+
+        let policy = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+        XCTAssertEqual(policy.lastPathComponent, "planloop.yaml")
+        let check = try run(["policy", "check", "--policy", policy.path])
+        XCTAssertEqual(check.0, 0, check.1)
+
+        let port = try findFreeLoopbackPort()
+        let daemon = Process()
+        daemon.executableURL = URL(fileURLWithPath: exeat)
+        daemon.arguments = ["daemon", "--state", state.path, "--policy", policy.path, "--api", "127.0.0.1:\(port)", "--backend", "docker"]
+        var e = env
+        e["EXEAT_STATE_DIR"] = state.path
+        e["HOME"] = root.path
+        daemon.environment = e
+        let log = Pipe()
+        daemon.standardOutput = log
+        daemon.standardError = log
+        try daemon.run()
+        defer {
+            if daemon.isRunning { daemon.terminate() }
+            daemon.waitUntilExit()
+        }
+
+        // Ask the daemon which agents its loaded policy defines, over its Unix socket.
+        let socketPath = state.appendingPathComponent("exeat.sock").path
+        var setup: [String: Any]?
+        // The Docker backend can take 10-20 seconds to bring up its proxy network.
+        for _ in 0..<450 {
+            if let data = Self.unixSocketGET(path: socketPath, requestPath: "/v1/setup"),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                setup = json
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let loaded = try XCTUnwrap(setup, "isolated exeat daemon did not answer /v1/setup")
+        // /v1/setup reports the policy file the daemon loaded (the tools agent is not listed there).
+        XCTAssertEqual((loaded["policy"] as? String).map { URL(fileURLWithPath: $0).standardizedFileURL.path },
+                       policy.standardizedFileURL.path)
+        let loadedText = try String(contentsOf: policy, encoding: .utf8)
+        XCTAssertTrue(ExeatPlanloopPolicy.hasToolsAgent(loadedText), loadedText)
+
+        // Frontier egress for planloopd must get past the client check.
+        let body = #"{"model":"claude-haiku-5-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}"#
+        let response = try XCTUnwrap(Self.unixSocketPOST(
+            path: socketPath,
+            requestPath: "/v1/egress/anthropic/v1/messages",
+            headers: ["x-exeat-client": "planloopd", "x-api-key": "exeat-egress-anthropic-placeholder", "anthropic-version": "2023-06-01", "content-type": "application/json"],
+            body: body
+        ), "no egress response")
+        XCTAssertFalse(response.contains("client_not_allowed"), response)
+    }
+
+    private static func unixSocketGET(path: String, requestPath: String) -> Data? {
+        unixSocketRequest(path: path, request: "GET \(requestPath) HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    }
+
+    private static func unixSocketPOST(path: String, requestPath: String, headers: [String: String], body: String) -> String? {
+        var request = "POST \(requestPath) HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n"
+        for (k, v) in headers { request += "\(k): \(v)\r\n" }
+        request += "\r\n" + body
+        guard let data = unixSocketRequest(path: path, request: request) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func unixSocketRequest(path: String, request: String) -> Data? {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else { return nil }
+        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
+            for (i, b) in bytes.enumerated() { buf[i] = b }
+            buf[bytes.count] = 0
+        }
+        let len = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let connected = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, len) }
+        }
+        guard connected == 0 else { return nil }
+        let out = Array(request.utf8)
+        _ = out.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        var result = Data()
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        while true {
+            let n = read(fd, &buffer, buffer.count)
+            if n <= 0 { break }
+            result.append(buffer, count: n)
+        }
+        // Return the body only.
+        if let range = result.range(of: Data("\r\n\r\n".utf8)) {
+            return result.subdata(in: range.upperBound..<result.count)
+        }
+        return result
+    }
+
 #endif
 }
