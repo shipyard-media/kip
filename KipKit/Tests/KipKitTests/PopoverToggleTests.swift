@@ -174,4 +174,81 @@ final class PopoverToggleTests: XCTestCase {
         XCTAssertEqual(toggle.pressBegan(at: 10, isPresented: false), true)
         XCTAssertEqual(toggle.activated(pointerReleaseAt: nil, isPresented: true), false)
     }
+
+    // MARK: VoiceOver after a press whose mouse-up never ran the action
+
+    func testVoiceOverAfterCloseClickOnTheFooterActs() {
+        // Menu open; a click on the footer closes it on mouse-down, and the button's action
+        // never runs for that click's mouse-up. Once the mouse-up has been handled the press
+        // is over, so a VoiceOver activation that still sees that mouse-up toggles the menu.
+        var toggle = PopoverToggle()
+        XCTAssertEqual(toggle.pressBegan(at: 9, isPresented: false), true)
+        XCTAssertNil(toggle.activated(pointerReleaseAt: 9.08, isPresented: true))
+        toggle.pressEnded(afterPress: toggle.currentPress)
+        toggle.popoverClosedItself(at: 10)
+        XCTAssertNil(toggle.pressBegan(at: 10, isPresented: false))
+        let closePress = toggle.currentPress
+        // The close click's mouse-up is handled, but never reaches the action.
+        toggle.pressEnded(afterPress: closePress)
+        XCTAssertEqual(toggle.activated(pointerReleaseAt: 10.08, isPresented: false), true)
+    }
+
+    func testVoiceOverAfterPressDraggedOffTheFooterActs() {
+        // Mouse-down on the bar opens the menu, then the press is dragged off and let go
+        // elsewhere: no action. A VoiceOver activation that sees that mouse-up still acts.
+        var toggle = PopoverToggle()
+        XCTAssertEqual(toggle.pressBegan(at: 10, isPresented: false), true)
+        toggle.pressEnded(afterPress: toggle.currentPress)
+        XCTAssertEqual(toggle.activated(pointerReleaseAt: 10.6, isPresented: true), false)
+    }
+
+    func testMouseUpHandledLateDoesNotEndANewerPress() {
+        // A mouse-up's end arrives after the next press began: that newer press still waits
+        // for its own release, which must do nothing.
+        var toggle = PopoverToggle()
+        XCTAssertEqual(toggle.pressBegan(at: 10, isPresented: false), true)
+        let first = toggle.currentPress
+        XCTAssertEqual(toggle.pressBegan(at: 10.3, isPresented: true), false)
+        toggle.pressEnded(afterPress: first)
+        XCTAssertNil(toggle.activated(pointerReleaseAt: 10.38, isPresented: false))
+    }
+
+    func testLongHeldPressStillIgnoresItsRelease() {
+        // Held for longer than longestClick: the mouse-up still belongs to the press.
+        var toggle = PopoverToggle()
+        XCTAssertEqual(toggle.pressBegan(at: 10, isPresented: false), true)
+        XCTAssertNil(toggle.activated(pointerReleaseAt: 10 + PopoverToggle.longestClick + 2, isPresented: true))
+    }
+
+    func testVoiceOverAfterOutsideClickThenFooterClickActs() {
+        // An outside click closes the menu; a footer click soon after reopens it and its
+        // mouse-up runs the action. A VoiceOver activation within longestClick that still
+        // sees that mouse-up must toggle, not be swallowed by the earlier outside close.
+        var toggle = PopoverToggle()
+        XCTAssertEqual(toggle.pressBegan(at: 9, isPresented: false), true)
+        XCTAssertNil(toggle.activated(pointerReleaseAt: 9.08, isPresented: true))
+        toggle.pressEnded(afterPress: toggle.currentPress)
+        toggle.popoverClosedItself(at: 10)
+        XCTAssertEqual(toggle.pressBegan(at: 10.2, isPresented: false), true)
+        XCTAssertNil(toggle.activated(pointerReleaseAt: 10.28, isPresented: true))
+        toggle.pressEnded(afterPress: toggle.currentPress)
+        XCTAssertEqual(toggle.activated(pointerReleaseAt: 10.28, isPresented: true), false)
+    }
+
+    func testVoiceOverAfterOutsideClickThenDraggedOffFooterPressActs() {
+        // Same, but the footer press is dragged off, so its mouse-up never runs the action.
+        var toggle = PopoverToggle()
+        toggle.popoverClosedItself(at: 10)
+        XCTAssertEqual(toggle.pressBegan(at: 10.2, isPresented: false), true)
+        toggle.pressEnded(afterPress: toggle.currentPress)
+        XCTAssertEqual(toggle.activated(pointerReleaseAt: 10.4, isPresented: true), false)
+    }
+
+    func testOutsideCloseStillSwallowsItsOwnUnreportedRelease() {
+        // The fix for the sequence above keeps the unreported-press rule: an outside click on
+        // the footer whose mouse-down went unreported still doesn't reopen on mouse-up.
+        var toggle = PopoverToggle()
+        toggle.popoverClosedItself(at: 10)
+        XCTAssertNil(toggle.activated(pointerReleaseAt: 10.12, isPresented: false))
+    }
 }

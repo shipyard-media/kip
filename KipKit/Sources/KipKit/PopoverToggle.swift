@@ -13,6 +13,11 @@ import Foundation
 /// (`activated`) then only acts when no press went before it: the keyboard, VoiceOver, or a
 /// tap on iPhone and iPad.
 ///
+/// Some presses never reach the control's action on mouse-up: a click on the control that
+/// closed the open popover, and a press dragged off the control. Once that mouse-up has been
+/// handled, the Mac says so (`pressEnded`), so the press stops waiting for a release and a
+/// later VoiceOver activation that still sees the old mouse-up isn't taken for it.
+///
 /// Times are seconds on one clock, e.g. `NSEvent.timestamp`. AppKit stamps every effect of one
 /// mouse-down with that event's time, so "the same click" is an exact match, not a guess.
 /// Nothing here reads the clock, so tests can play any sequence of events.
@@ -26,10 +31,14 @@ public struct PopoverToggle: Equatable, Sendable {
 
     /// The latest mouse-down on the control.
     private var pressedAt: TimeInterval?
-    /// Whether that press's mouse-up has already reached the control's action.
+    /// Whether that press's mouse-up has already reached the control's action, or has been
+    /// handled without reaching it (`pressEnded`).
     private var pressReleased = false
     /// When the popover last closed itself, until a click accounts for it.
     private var closedItselfAt: TimeInterval?
+    /// Counts the mouse-downs on the control, so a mouse-up that finishes later can tell
+    /// whether a newer press has begun since.
+    private var pressCount = 0
 
     public init() {}
 
@@ -43,13 +52,29 @@ public struct PopoverToggle: Equatable, Sendable {
     /// nil to leave it as it is.
     public mutating func pressBegan(at time: TimeInterval, isPresented: Bool) -> Bool? {
         pressedAt = time
+        pressCount += 1
         pressReleased = false
         if let closed = closedItselfAt, closed >= time - Self.sameClick {
             // The popover closed on this very mouse-down: it was a click to close.
             closedItselfAt = nil
             return nil
         }
+        // An earlier close (a click elsewhere) isn't this press's. This press handles its own
+        // release, so the old close mustn't swallow a later activation.
+        closedItselfAt = nil
         return !isPresented
+    }
+
+    /// Which press is the latest. Read when a mouse-up arrives, and handed back to
+    /// `pressEnded(afterPress:)` once that mouse-up has been handled.
+    public var currentPress: Int { pressCount }
+
+    /// A mouse-up that arrived while `press` was the latest has been handled, whether or not
+    /// it reached the control's action. If no newer press began meanwhile, a press still
+    /// waiting for its release stops waiting: its release already came and went.
+    public mutating func pressEnded(afterPress press: Int) {
+        guard press == pressCount else { return }
+        pressReleased = true
     }
 
     /// The control's action ran. `release` is the mouse-up's time when a click triggered it;
@@ -60,6 +85,7 @@ public struct PopoverToggle: Equatable, Sendable {
             if let pressed = pressedAt, !pressReleased, release >= pressed - Self.sameClick {
                 // The end of a click already handled when it went down.
                 pressReleased = true
+                closedItselfAt = nil
                 return nil
             }
             if let closed = closedItselfAt, release >= closed - Self.sameClick,
@@ -70,6 +96,8 @@ public struct PopoverToggle: Equatable, Sendable {
                 return nil
             }
         }
+        // Whatever this activation is, it has been dealt with; no earlier close is left over.
+        closedItselfAt = nil
         return !isPresented
     }
 }

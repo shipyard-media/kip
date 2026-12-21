@@ -54,7 +54,8 @@ struct ProfileFooter: View {
         #if os(macOS)
         // Opens and closes the menu on mouse-down, like a menu, rather than waiting for the
         // button's mouse-up.
-        .background(MouseDownReporter(onMouseDown: pressed))
+        .background(MouseDownReporter(onMouseDown: pressed, onMouseUp: released,
+                                      currentPress: { toggle.currentPress }))
         #endif
         // Its own background on every platform, so nothing behind the bar can show through.
         // It reaches under the home indicator on iPhone.
@@ -111,6 +112,13 @@ struct ProfileFooter: View {
         if let shown = toggle.pressBegan(at: event.timestamp, isPresented: navigator.showingProfileMenu) {
             navigator.showingProfileMenu = shown
         }
+    }
+
+    /// A mouse-up anywhere has been handled. A press on the bar whose mouse-up never ran the
+    /// button's action (a click that closed the menu, or a press dragged off the bar) stops
+    /// waiting for its release, so a later VoiceOver activation isn't taken for that release.
+    private func released(_ press: Int) {
+        toggle.pressEnded(afterPress: press)
     }
     #endif
 
@@ -189,16 +197,37 @@ private struct ProfileMenuPresentation: ViewModifier {
 /// handles it, and passes it on. Sits behind the profile bar; it never takes clicks itself.
 private struct MouseDownReporter: NSViewRepresentable {
     let onMouseDown: (NSEvent) -> Void
+    /// Called after each left mouse-up has been handled, with the press that was latest when
+    /// the mouse-up arrived.
+    let onMouseUp: (Int) -> Void
+    /// Which press is the latest, read as each mouse-up arrives.
+    let currentPress: () -> Int
+
+    init(onMouseDown: @escaping (NSEvent) -> Void, onMouseUp: @escaping (Int) -> Void,
+         currentPress: @escaping () -> Int) {
+        self.onMouseDown = onMouseDown
+        self.onMouseUp = onMouseUp
+        self.currentPress = currentPress
+    }
 
     func makeNSView(context: Context) -> ReporterView { ReporterView() }
 
-    func updateNSView(_ view: ReporterView, context: Context) { view.onMouseDown = onMouseDown }
+    func updateNSView(_ view: ReporterView, context: Context) {
+        view.onMouseDown = onMouseDown
+        view.onMouseUp = onMouseUp
+        view.currentPress = currentPress
+    }
 
     static func dismantleNSView(_ view: ReporterView, coordinator: ()) { view.stop() }
 
     final class ReporterView: NSView {
         var onMouseDown: ((NSEvent) -> Void)?
+        var onMouseUp: ((Int) -> Void)?
+        var currentPress: (() -> Int)?
         private var monitor: Any?
+        private var mouseUpMonitor: Any?
+        /// Counts mouse-ups, so a scheduled end only runs for the mouse-up that scheduled it.
+        private var mouseUps = 0
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -214,11 +243,33 @@ private struct MouseDownReporter: NSViewRepresentable {
                 MainActor.assumeIsolated { self?.report(event) }
                 return event
             }
+            mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+                MainActor.assumeIsolated { self?.reportMouseUp() }
+                return event
+            }
         }
 
         func stop() {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
+            if let mouseUpMonitor { NSEvent.removeMonitor(mouseUpMonitor) }
+            mouseUpMonitor = nil
+        }
+
+        /// A local monitor sees a mouse-up before the button's action runs for it. Once this
+        /// pass of the main run loop has handled the mouse-up (the button's action included),
+        /// and before it handles the next event, the press is told its release is over.
+        private func reportMouseUp() {
+            let press = currentPress?() ?? 0
+            mouseUps += 1
+            let count = mouseUps
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.mouseUpMonitor != nil, self.mouseUps == count else { return }
+                    self.onMouseUp?(press)
+                }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
         }
 
         private func report(_ event: NSEvent) {
@@ -322,7 +373,7 @@ struct ProfileMenu: View {
         .padding()
         .frame(width: fillsWidth ? nil : 280, alignment: .leading)
         .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
-        .task(id: store.isConnected) { github = await ConnectionsSection.load(from: store) }
+        .task(id: store.isConnected) { github = await ConnectionsSection.load(from: store) ?? github }
     }
 
     private func settings(_ tab: SettingsTab) {
