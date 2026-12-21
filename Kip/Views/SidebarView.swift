@@ -48,7 +48,9 @@ struct SidebarView: View {
                     }
                     ForEach(conversations) { conversation in
                         NavigationLink(value: SidebarItem.conversation(conversation.id)) {
-                            ConversationRow(conversation: conversation)
+                            ConversationRow(conversation: conversation,
+                                            selected: navigator.selection == .conversation(conversation.id),
+                                            demoHovered: conversation.id == demoHoveredID)
                         }
                         .contextMenu {
                             Button("Rename…", systemImage: "pencil") {
@@ -152,6 +154,15 @@ struct SidebarView: View {
         return { source, destination in
             Task { await store.move(fromOffsets: source, toOffset: destination) }
         }
+    }
+
+    /// Demo mode only: the row `KIP_DEMO_HOVER_ROW` draws as if the pointer were over it.
+    private static let demoHoverRow = SidebarHover.demoRow(environment: ProcessInfo.processInfo.environment)
+
+    private var demoHoveredID: String? {
+        guard let row = Self.demoHoverRow else { return nil }
+        let shown = conversations
+        return shown.indices.contains(row) ? shown[row].id : nil
     }
 
     private var conversations: [ConversationSummary] {
