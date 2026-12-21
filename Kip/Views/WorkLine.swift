@@ -52,18 +52,16 @@ struct WorkLine: View {
     private func summary(_ steps: [WorkStep]) -> some View {
         HStack(spacing: 10) {
             KipMark(size: Self.markSize, mood: isLive ? .working : .resting, showsTile: false)
-            Group {
-                if isLive {
-                    Text(liveText)
-                        .contentTransition(.opacity)
-                        .animation(.easeInOut(duration: 0.2), value: liveText)
-                } else {
-                    Text(doneText(steps))
-                }
+            if isLive {
+                LiveWorkText(text: liveText)
+            } else {
+                // The finished line stays small and quiet, with no trace of the shimmer: the
+                // live text (and its TimelineView) is gone from the view once Kip finishes.
+                Text(doneText(steps))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
             if !steps.isEmpty || !records.isEmpty {
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
@@ -96,6 +94,53 @@ struct WorkLine: View {
         guard !parts.isEmpty else { return String(localized: "Thought it over") }
         let text = parts.joined(separator: " \u{00B7} ")
         return text.prefix(1).uppercased() + text.dropFirst()
+    }
+}
+
+/// What Kip is doing right now ("Kip is on it", "Reading README.md"), beside its working boat
+/// (#90). Larger and a little heavier than the finished line, so it reads at a glance next to
+/// the 40 pt boat, with a soft band of light sweeping across it while Kip works.
+///
+/// The sweep runs on a TimelineView, so it stops by itself when the line goes away (Kip
+/// finishes and the work line swaps in its plain summary) or scrolls off screen: there's no
+/// timer to leak. With Reduce Motion on there's no sweep, only the text in the primary color.
+/// It's still just Text, so VoiceOver reads it as it is.
+private struct LiveWorkText: View {
+    let text: String
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let shimmer = Shimmer()
+    /// Between sweeps, and outside the band, the text is as strong as secondary text...
+    private static let base = Color.primary.opacity(0.6)
+    /// ...and at the band's center it's full primary, which keeps contrast in light and dark.
+    private static let highlight = Color.primary
+
+    var body: some View {
+        if reduceMotion {
+            label.foregroundStyle(.primary)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
+                label.foregroundStyle(gradient(at: context.date))
+            }
+        }
+    }
+
+    private var label: some View {
+        Text(text)
+            .font(.body.weight(.medium))
+            .lineLimit(1)
+            .contentTransition(.opacity)
+            .animation(.easeInOut(duration: 0.2), value: text)
+    }
+
+    private func gradient(at date: Date) -> LinearGradient {
+        let band = Self.shimmer.band(at: date.timeIntervalSinceReferenceDate)
+        // Past either end of the band the gradient holds its end color, the plain base.
+        return LinearGradient(
+            colors: [Self.base, Self.highlight, Self.base],
+            startPoint: UnitPoint(x: band.start, y: 0.5),
+            endPoint: UnitPoint(x: band.end, y: 0.5))
     }
 }
 
