@@ -174,6 +174,10 @@ final class HTMLPageTests: XCTestCase {
         XCTAssertEqual(withExt.exportFileName, "app.xhtml")
     }
 
+    private func wrote(_ target: String, run: String = "r1", tool: String = "exeat.write", ok: Bool? = true) -> WorkStep {
+        WorkStep(id: UUID().uuidString, run: run, tool: tool, target: target, ok: ok, finished: ok != nil)
+    }
+
     func testFallbackDedupe() {
         let candidates = [
             HTMLPathRef(path: "splitter/index.html"),
@@ -196,7 +200,9 @@ final class HTMLPageTests: XCTestCase {
                 ]
             ),
         ]
-        let remaining = HTMLFallback.paths(in: "r1", candidates: candidates, existingPreviews: previews, messages: messages)
+        // The run wrote all three, but two are already shown as a preview / attachment.
+        let work = [wrote("index.html"), wrote("out.html"), wrote("report.html")]
+        let remaining = HTMLFallback.paths(in: "r1", candidates: candidates, existingPreviews: previews, messages: messages, work: work)
         XCTAssertEqual(remaining, ["other/report.html"])
 
         let firstMsg = ChatMessage(
@@ -214,13 +220,201 @@ final class HTMLPageTests: XCTestCase {
             status: .sent
         )
         let runMessages = [firstMsg, secondMsg]
+        let runWork = [wrote("one.html", run: "r3"), wrote("two.html", run: "r3"), wrote("three.html", run: "r3", tool: "exeat.edit")]
         XCTAssertEqual(
-            HTMLFallback.paths(for: firstMsg, existingPreviews: [], messages: runMessages),
+            HTMLFallback.paths(for: firstMsg, existingPreviews: [], messages: runMessages, work: runWork),
             ["demo/one.html", "demo/two.html"]
         )
         XCTAssertEqual(
-            HTMLFallback.paths(for: secondMsg, existingPreviews: [], messages: runMessages),
+            HTMLFallback.paths(for: secondMsg, existingPreviews: [], messages: runMessages, work: runWork),
             ["demo/three.html"]
+        )
+    }
+
+    /// Issue #91: listing what's in /work must not attach cards for pages nobody touched.
+    func testFallbackSkipsUntouchedHTMLMentionedInProse() {
+        let reply = ChatMessage(
+            id: "m1",
+            role: .assistant,
+            text: "Here's what's in /work: `index.html` and sticks-and-stones-bill-splitter.html, plus notes.md.",
+            run: "r1",
+            status: .sent
+        )
+        XCTAssertEqual(
+            HTMLPathRef.find(in: reply.text).map(\.path),
+            ["index.html", "sticks-and-stones-bill-splitter.html"]
+        )
+        // No steps at all.
+        XCTAssertEqual(HTMLFallback.paths(for: reply, existingPreviews: [], messages: [reply], work: []), [])
+        // Only looking: reads, listings, searches, and commands that merely name the files.
+        let looked = [
+            wrote("work", tool: "exeat.ls"),
+            wrote("index.html", tool: "exeat.read"),
+            wrote("sticks-and-stones-bill-splitter.html", tool: "fs.read"),
+            wrote("*.html", tool: "exeat.glob"),
+            wrote("ls -la /work", tool: "exeat.exec"),
+            wrote("cat index.html", tool: "exeat.exec"),
+            wrote("open sticks-and-stones-bill-splitter.html", tool: "exeat.exec"),
+            wrote("ls -o index.html", tool: "exeat.exec"),
+            wrote("cat index.html > /tmp/copy.txt", tool: "exeat.exec"),
+            wrote("index.html", tool: "web.get"),
+        ]
+        XCTAssertEqual(HTMLFallback.paths(for: reply, existingPreviews: [], messages: [reply], work: looked), [])
+        // Writes that failed, or that happened in another run, don't count either.
+        let elsewhere = [
+            wrote("index.html", ok: false),
+            wrote("sticks-and-stones-bill-splitter.html", run: "r0"),
+            wrote("other.html"),
+        ]
+        XCTAssertEqual(HTMLFallback.paths(for: reply, existingPreviews: [], messages: [reply], work: elsewhere), [])
+        // A reply without a run can't be tied to any steps.
+        let runless = ChatMessage(id: "m2", role: .assistant, text: "See index.html", status: .sent)
+        XCTAssertEqual(HTMLFallback.paths(for: runless, existingPreviews: [], messages: [runless], work: [wrote("index.html", run: "")]), [])
+    }
+
+    func testFallbackShowsPagesTheRunWrote() {
+        let reply = ChatMessage(
+            id: "m1",
+            role: .assistant,
+            text: "I built the splitter at `/work/splitter/index.html`. The old about.html is unchanged.",
+            run: "r1",
+            status: .sent
+        )
+        // exeat.write names the basename; the mention's directory doesn't need to be in the target.
+        XCTAssertEqual(
+            HTMLFallback.paths(for: reply, existingPreviews: [], messages: [reply], work: [wrote("about.html", tool: "exeat.read"), wrote("index.html")]),
+            ["splitter/index.html"]
+        )
+        // Edits, fs.write, a still-running step, and case differences all count.
+        for step in [
+            wrote("index.html", tool: "exeat.edit"),
+            wrote("index.html", tool: "fs.write"),
+            wrote("index.html", ok: nil),
+            wrote("Index.HTML"),
+            wrote("/work/splitter/index.html"),
+            wrote("splitter/index.html"),
+        ] {
+            XCTAssertEqual(
+                HTMLFallback.paths(for: reply, existingPreviews: [], messages: [reply], work: [step]),
+                ["splitter/index.html"],
+                "\(step.tool) \(step.target ?? "")"
+            )
+        }
+        // A target with directories has to agree with the mention.
+        XCTAssertEqual(HTMLFallback.paths(for: reply, existingPreviews: [], messages: [reply], work: [wrote("charts/index.html")]), [])
+        // A long name planloopd cut short with an ellipsis still matches by prefix.
+        let long = ChatMessage(
+            id: "m3",
+            role: .assistant,
+            text: "Open a-really-long-page-name-for-the-quarterly-bill-splitting-report-2026.html",
+            run: "r1",
+            status: .sent
+        )
+        let cut = String("a-really-long-page-name-for-the-quarterly-bill-splitting-report-2026.html".prefix(60)) + "\u{2026}"
+        XCTAssertEqual(
+            HTMLFallback.paths(for: long, existingPreviews: [], messages: [long], work: [wrote(cut)]),
+            ["a-really-long-page-name-for-the-quarterly-bill-splitting-report-2026.html"]
+        )
+    }
+
+    func testFallbackCountsShellCommandsOnlyWhenTheyVisiblyWriteThePage() {
+        let reply = ChatMessage(id: "m1", role: .assistant, text: "Made report.html for you.", run: "r1", status: .sent)
+        for command in [
+            "cat > report.html <<'EOF'",
+            "cat >> ./report.html << EOF",
+            "echo '<h1>Hi</h1>'>report.html",
+            "python3 gen.py | tee report.html",
+            "python3 gen.py | tee -a /work/report.html",
+            "pandoc notes.md --output report.html",
+            "pandoc notes.md --output=report.html",
+            "printf x >| \"report.html\"",
+        ] {
+            XCTAssertEqual(
+                HTMLFallback.paths(for: reply, existingPreviews: [], messages: [reply], work: [wrote(command, tool: "exeat.exec")]),
+                ["report.html"],
+                command
+            )
+        }
+        for command in [
+            "cat report.html",
+            "wc -l report.html > counts.txt",
+            "grep title report.html 2>&1",
+            "cp report.html backup.html",
+            "python3 serve.py report.html",
+            "cat > report.html <<'EOF'",
+        ] {
+            let tool = command.hasPrefix("cat >") ? "exeat.read" : "exeat.exec"
+            XCTAssertEqual(
+                HTMLFallback.paths(for: reply, existingPreviews: [], messages: [reply], work: [wrote(command, tool: tool)]),
+                [],
+                command
+            )
+        }
+        XCTAssertEqual(HTMLFallback.commandOutputs(in: "cat a.html > b.html 2>&1"), ["b.html"])
+        XCTAssertEqual(HTMLFallback.commandOutputs(in: "ls -la"), [])
+    }
+
+    func testExplicitlyShownPagesKeepTheirOwnCardWithoutAFallbackDuplicate() {
+        // user.show: the preview event is the card; the reply's mention of it adds nothing.
+        let shown = AgentPreview(id: "pv_1", run: "r1", path: "/work/splitter/index.html", title: "Splitter", kind: .page)
+        let reply = ChatMessage(id: "m1", role: .assistant, text: "Here it is: splitter/index.html", run: "r1", status: .sent)
+        let work = [
+            wrote("index.html"),
+            wrote("index.html", tool: "user.show"),
+        ]
+        XCTAssertEqual(HTMLFallback.paths(for: reply, existingPreviews: [shown], messages: [reply], work: work), [])
+        // A preview from a different run doesn't cover this run's write.
+        let older = AgentPreview(id: "pv_0", run: "r0", path: "splitter/index.html", title: "Splitter", kind: .page)
+        XCTAssertEqual(HTMLFallback.paths(for: reply, existingPreviews: [older], messages: [reply], work: work), ["splitter/index.html"])
+
+        // user.send_file: the HTML attachment is its own card (rendered in the bubble) and
+        // covers the path, even though the run wrote the file.
+        let page = Attachment(id: "a1", name: "chart.html", type: "text/html", size: 10, kind: .file, path: "charts/chart.html")
+        XCTAssertTrue(page.isHTMLPage)
+        XCTAssertEqual(page.asAgentPreview(in: "c1", run: "r2").path, "charts/chart.html")
+        let sent = ChatMessage(id: "m2", role: .assistant, text: "Sent charts/chart.html", run: "r2", status: .sent, attachments: [page])
+        let sendWork = [wrote("chart.html", run: "r2"), wrote("chart.html", run: "r2", tool: "user.send_file")]
+        XCTAssertEqual(HTMLFallback.paths(for: sent, existingPreviews: [], messages: [sent], work: sendWork), [])
+
+        // The show/send steps on their own are not evidence of a write.
+        let mention = ChatMessage(id: "m3", role: .assistant, text: "Also see guide.html", run: "r2", status: .sent)
+        let showOnly = [wrote("guide.html", run: "r2", tool: "user.show"), wrote("guide.html", run: "r2", tool: "user.send_file")]
+        XCTAssertEqual(HTMLFallback.paths(for: mention, existingPreviews: [], messages: [mention], work: showOnly), [])
+    }
+
+    @MainActor
+    func testFallbackFollowsTheStoreWorkFromToolEventsAndHistory() throws {
+        let store = ChatStore()
+        let reply = ChatMessage(id: "m1", role: .assistant, text: "Made `demo/index.html`; `demo/about.html` is unchanged.", run: "r", status: .sent)
+        func fallback() -> [String] {
+            HTMLFallback.paths(for: reply, existingPreviews: [], messages: [reply], work: store.work["c"] ?? [])
+        }
+        XCTAssertEqual(fallback(), [])
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "exeat.read", target: "about.html", state: "started", ok: nil, summary: nil))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "exeat.read", state: "finished", ok: true, summary: nil))
+        XCTAssertEqual(fallback(), [])
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_2", tool: "exeat.write", target: "index.html", state: "started", ok: nil, summary: nil))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_2", tool: "exeat.write", state: "finished", ok: true, summary: nil))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "done")))
+        XCTAssertEqual(fallback(), ["demo/index.html"])
+
+        // The same steps read back from history.
+        let json = """
+        {"id": "c", "messages": [], "work": [
+          {"run": "r", "tc": "tc_1", "tool": "exeat.read", "target": "about.html", "ok": true},
+          {"run": "r", "tc": "tc_2", "tool": "exeat.write", "target": "index.html", "ok": false},
+          {"run": "r", "tc": "tc_3", "tool": "exeat.edit", "target": "index.html", "ok": true}
+        ]}
+        """
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        XCTAssertEqual(
+            HTMLFallback.paths(for: reply, existingPreviews: [], messages: [reply], work: history.work),
+            ["demo/index.html"]
+        )
+        XCTAssertEqual(
+            HTMLFallback.paths(for: reply, existingPreviews: [], messages: [reply], work: Array(history.work.prefix(2))),
+            []
         )
     }
 

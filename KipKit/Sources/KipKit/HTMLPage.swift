@@ -338,22 +338,39 @@ public enum PreviewNavigation {
     }
 }
 
-/// Filters fallback HTML path candidates against pages already shown in the same run.
+/// Decides which HTML paths mentioned in an assistant reply get a fallback preview card.
+///
+/// A card is only attached for a page the same run actually wrote: a successful (or still
+/// unresolved) write/edit step whose target names the file, or a shell command whose visible
+/// text writes it (`> page.html`, `>> page.html`, `tee page.html`, `--output page.html`). A filename
+/// that merely shows up in prose — listing a folder, explaining what's there, declining to
+/// touch it — gets no card. Pages the agent showed with `user.show` / `user.send_file` arrive
+/// as previews or HTML attachments and render on their own, so they're never duplicated here.
+///
+/// Steps only carry a short target (planloopd reduces a file path to its basename), so a write
+/// matches a mention by basename; a target that includes directories has to agree with the
+/// mention's path too. Other commands (`ls`, `cat`, `cp`, `open`, scripts, builds) don't count
+/// even when they name the file: their target can't tell reading from writing, and pages that
+/// coding workflows and CLI agents create already arrive as real preview events.
 public enum HTMLFallback {
     public static func paths(
         in run: String?,
         candidates: [HTMLPathRef],
         existingPreviews: [AgentPreview],
-        messages: [ChatMessage]
+        messages: [ChatMessage],
+        work: [WorkStep]
     ) -> [String] {
-        paths(in: run, candidates: candidates, existingPreviews: existingPreviews, messages: messages, beforeMessageID: nil)
+        paths(in: run, candidates: candidates, existingPreviews: existingPreviews, messages: messages, work: work, beforeMessageID: nil)
     }
 
+    /// `work` may hold every step in the conversation; only the message's own run counts.
     public static func paths(
         for message: ChatMessage,
         existingPreviews: [AgentPreview],
-        messages: [ChatMessage]
+        messages: [ChatMessage],
+        work: [WorkStep]
     ) -> [String] {
+        guard message.run != nil else { return [] }
         let candidates = HTMLPathRef.find(in: message.text)
         guard !candidates.isEmpty else { return [] }
         return paths(
@@ -361,6 +378,7 @@ public enum HTMLFallback {
             candidates: candidates,
             existingPreviews: existingPreviews,
             messages: messages,
+            work: work,
             beforeMessageID: message.id
         )
     }
@@ -370,8 +388,13 @@ public enum HTMLFallback {
         candidates: [HTMLPathRef],
         existingPreviews: [AgentPreview],
         messages: [ChatMessage],
+        work: [WorkStep],
         beforeMessageID: String?
     ) -> [String] {
+        // Without a run there's no telling which steps belong to this reply.
+        guard let run else { return [] }
+        let writes = work.filter { $0.run == run && $0.ok != false }
+        guard !writes.isEmpty else { return [] }
         var covered: Set<String> = []
         for preview in existingPreviews where preview.run == run {
             covered.insert(HTMLPathRef.stripPrefixes(preview.path))
@@ -383,7 +406,7 @@ public enum HTMLFallback {
                 }
             }
         }
-        if let run, let beforeMessageID {
+        if let beforeMessageID {
             for message in messages {
                 if message.id == beforeMessageID { break }
                 guard message.run == run, message.role == .assistant, message.status == .sent else { continue }
@@ -397,8 +420,56 @@ public enum HTMLFallback {
         for candidate in candidates {
             let path = HTMLPathRef.stripPrefixes(candidate.path)
             guard !path.isEmpty, !covered.contains(path), seen.insert(path).inserted else { continue }
+            guard writes.contains(where: { wrote(path, in: $0) }) else { continue }
             result.append(path)
         }
         return result
+    }
+
+    /// Whether `step` (already known to be in the right run and not failed) wrote `path`.
+    static func wrote(_ path: String, in step: WorkStep) -> Bool {
+        guard let target = step.target, !target.isEmpty else { return false }
+        switch step.kind {
+        case .editFile:
+            return matches(target: target, path: path)
+        case .command:
+            return commandOutputs(in: target).contains { matches(target: $0, path: path) }
+        default:
+            return false
+        }
+    }
+
+    /// Whether a step target (usually a basename, maybe cut short with "…") names `path`.
+    /// Case-insensitive, like the Mac's file system.
+    static func matches(target raw: String, path: String) -> Bool {
+        var target = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let truncated = target.hasSuffix("\u{2026}")
+        if truncated { target.removeLast() }
+        target = HTMLPathRef.stripPrefixes(target)
+        while target.hasSuffix("/") { target.removeLast() }
+        guard !target.isEmpty else { return false }
+        target = target.lowercased()
+        let candidate = HTMLPathRef.stripPrefixes(path).lowercased()
+        let candidateName = candidate.split(separator: "/").last.map(String.init) ?? candidate
+        if target.contains("/") {
+            if truncated { return candidate.hasPrefix(target) }
+            return candidate == target || target.hasSuffix("/" + candidate) || candidate.hasSuffix("/" + target)
+        }
+        if truncated { return candidateName.hasPrefix(target) }
+        return candidateName == target
+    }
+
+    /// Files a shell command's visible text writes to: redirections (`>`, `>>`, `>|`), `tee`,
+    /// and `--output`. Anything else a command mentions is treated as only read (`-o` is left
+    /// out on purpose: `ls -o page.html` lists a file).
+    static func commandOutputs(in command: String) -> [String] {
+        var text = command
+        if text.hasSuffix("\u{2026}") { text.removeLast() }
+        let pattern = #"(?:\d?>>?|>\||(?:^|[\s;&|(])tee(?:\s+-{1,2}[A-Za-z-]+)*|(?:^|\s)--output(?:=|\s+))\s*["']?([^\s"'<>|;&()]+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.matches(in: text, range: range).compactMap { match in
+            Range(match.range(at: 1), in: text).map { String(text[$0]) }
+        }
     }
 }
