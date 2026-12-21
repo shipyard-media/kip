@@ -117,8 +117,8 @@ struct ProfileFooter: View {
     /// A mouse-up anywhere has been handled. A press on the bar whose mouse-up never ran the
     /// button's action (a click that closed the menu, or a press dragged off the bar) stops
     /// waiting for its release, so a later VoiceOver activation isn't taken for that release.
-    private func released(_ press: Int) {
-        toggle.pressEnded(afterPress: press)
+    private func released(_ press: Int, at time: TimeInterval) {
+        toggle.pressEnded(afterPress: press, at: time)
     }
     #endif
 
@@ -197,13 +197,13 @@ private struct ProfileMenuPresentation: ViewModifier {
 /// handles it, and passes it on. Sits behind the profile bar; it never takes clicks itself.
 private struct MouseDownReporter: NSViewRepresentable {
     let onMouseDown: (NSEvent) -> Void
-    /// Called after each left mouse-up has been handled, with the press that was latest when
-    /// the mouse-up arrived.
-    let onMouseUp: (Int) -> Void
+    /// Called after each left mouse-up has been handled, wherever it landed, with the press
+    /// that was latest when the mouse-up arrived and the mouse-up's time.
+    let onMouseUp: (Int, TimeInterval) -> Void
     /// Which press is the latest, read as each mouse-up arrives.
     let currentPress: () -> Int
 
-    init(onMouseDown: @escaping (NSEvent) -> Void, onMouseUp: @escaping (Int) -> Void,
+    init(onMouseDown: @escaping (NSEvent) -> Void, onMouseUp: @escaping (Int, TimeInterval) -> Void,
          currentPress: @escaping () -> Int) {
         self.onMouseDown = onMouseDown
         self.onMouseUp = onMouseUp
@@ -222,7 +222,7 @@ private struct MouseDownReporter: NSViewRepresentable {
 
     final class ReporterView: NSView {
         var onMouseDown: ((NSEvent) -> Void)?
-        var onMouseUp: ((Int) -> Void)?
+        var onMouseUp: ((Int, TimeInterval) -> Void)?
         var currentPress: (() -> Int)?
         private var monitor: Any?
         private var mouseUpMonitor: Any?
@@ -244,7 +244,7 @@ private struct MouseDownReporter: NSViewRepresentable {
                 return event
             }
             mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
-                MainActor.assumeIsolated { self?.reportMouseUp() }
+                MainActor.assumeIsolated { self?.reportMouseUp(event) }
                 return event
             }
         }
@@ -258,15 +258,17 @@ private struct MouseDownReporter: NSViewRepresentable {
 
         /// A local monitor sees a mouse-up before the button's action runs for it. Once this
         /// pass of the main run loop has handled the mouse-up (the button's action included),
-        /// and before it handles the next event, the press is told its release is over.
-        private func reportMouseUp() {
+        /// and before it handles the next event, the press is told its release is over. Every
+        /// left mouse-up in the app counts, outside the bar and in the popover included.
+        private func reportMouseUp(_ event: NSEvent) {
             let press = currentPress?() ?? 0
+            let time = event.timestamp
             mouseUps += 1
             let count = mouseUps
             CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, self.mouseUpMonitor != nil, self.mouseUps == count else { return }
-                    self.onMouseUp?(press)
+                    self.onMouseUp?(press, time)
                 }
             }
             CFRunLoopWakeUp(CFRunLoopGetMain())

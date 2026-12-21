@@ -69,12 +69,20 @@ public struct PopoverToggle: Equatable, Sendable {
     /// `pressEnded(afterPress:)` once that mouse-up has been handled.
     public var currentPress: Int { pressCount }
 
-    /// A mouse-up that arrived while `press` was the latest has been handled, whether or not
-    /// it reached the control's action. If no newer press began meanwhile, a press still
-    /// waiting for its release stops waiting: its release already came and went.
-    public mutating func pressEnded(afterPress press: Int) {
+    /// A mouse-up at `time` that arrived while `press` was the latest has been handled,
+    /// whether or not it reached the control's action. If no newer press began meanwhile, a
+    /// press still waiting for its release stops waiting: its release already came and went.
+    ///
+    /// A close recorded before that mouse-up belongs to a click that is now over, whether or
+    /// not its mouse-up ran the control's action. Forgetting it keeps a later VoiceOver
+    /// activation that still sees that mouse-up from being taken for the click that closed
+    /// the popover.
+    public mutating func pressEnded(afterPress press: Int, at time: TimeInterval) {
         guard press == pressCount else { return }
         pressReleased = true
+        if let closed = closedItselfAt, closed <= time + Self.sameClick {
+            closedItselfAt = nil
+        }
     }
 
     /// The control's action ran. `release` is the mouse-up's time when a click triggered it;
