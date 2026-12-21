@@ -519,6 +519,32 @@ public enum ExeatPlanloopPolicy {
         case refused
     }
 
+    /// True when any non-comment line has a double-quoted scalar containing a backslash.
+    static func containsEscapedDoubleQuotedScalar(_ lines: [String]) -> Bool {
+        for line in lines {
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("#") { continue }
+            var inDouble = false
+            var inSingle = false
+            var prev: Character = " "
+            for ch in line {
+                if inDouble {
+                    if ch == "\\" { return true }
+                    if ch == "\"" { inDouble = false }
+                } else if inSingle {
+                    if ch == "'" { inSingle = false }
+                } else if ch == "#" && (prev == " " || prev == "\t") {
+                    break
+                } else if ch == "\"" {
+                    inDouble = true
+                } else if ch == "'" {
+                    inSingle = true
+                }
+                prev = ch
+            }
+        }
+        return false
+    }
+
     /// Removes the Claude subscription sign-in from a policy Kip writes, so Claude uses
     /// ANTHROPIC_API_KEY only. The person's own claude.yaml is never changed.
     ///
@@ -533,6 +559,10 @@ public enum ExeatPlanloopPolicy {
     static func stripClaudeSubscription(_ yaml: String) -> SubscriptionStripResult {
         var doc = Document(yaml)
         var lines = doc.lines
+
+        // Refuse double-quoted scalars with backslash escapes: an escaped spelling such as
+        // "claude-\x73ubscription" would slip past plain string matching.
+        if Self.containsEscapedDoubleQuotedScalar(doc.lines) { return .refused }
 
         func trimmed(_ i: Int) -> String { lines[i].trimmingCharacters(in: .whitespaces) }
         func indent(_ i: Int) -> Int { Document.indent(of: lines[i]) }
@@ -676,6 +706,73 @@ public enum ExeatPlanloopPolicy {
 
         // Enclosing host item for a line: walk back to the sequence item that starts it, then
         // read host/action and credential keys.
+        /// Dash column of the list item that encloses line i (including i itself if it is an item).
+        func enclosingItemDash(_ i: Int) -> Int? {
+            if isItem(i) { return indent(i) }
+            var j = i - 1
+            while j >= 0 {
+                if !skippable(j), isItem(j), indent(j) < indent(i) { return indent(j) }
+                if !skippable(j), !isItem(j), indent(j) < indent(i), keyColumn(lines[j]) < indent(i) {
+                    // a parent key; keep looking for the item
+                }
+                j -= 1
+            }
+            return nil
+        }
+
+        /// Column where the mapping key starts on a line (after indentation and a "- " opener).
+        func keyColumn(_ line: String) -> Int {
+            let chars = Array(line)
+            var k = 0
+            while k < chars.count, chars[k] == " " { k += 1 }
+            if k < chars.count, chars[k] == "-", k + 1 < chars.count, chars[k + 1] == " " || chars[k + 1] == "\t" {
+                k += 1
+                while k < chars.count, chars[k] == " " || chars[k] == "\t" { k += 1 }
+            } else if k < chars.count, chars[k] == "-", k + 1 == chars.count {
+                k += 1
+            }
+            return k
+        }
+
+        /// Index just past the key's colon on a mapping line, skipping quoted keys. Nil if none.
+        func colonEndIndex(of line: String) -> String.Index? {
+            var idx = line.startIndex
+            while idx < line.endIndex, line[idx] == " " || line[idx] == "\t" { idx = line.index(after: idx) }
+            if idx < line.endIndex, line[idx] == "-" {
+                let next = line.index(after: idx)
+                if next == line.endIndex || line[next] == " " || line[next] == "\t" {
+                    idx = next
+                    while idx < line.endIndex, line[idx] == " " || line[idx] == "\t" { idx = line.index(after: idx) }
+                }
+            }
+            if idx < line.endIndex, line[idx] == "\"" || line[idx] == "'" {
+                let q = line[idx]
+                idx = line.index(after: idx)
+                while idx < line.endIndex, line[idx] != q { idx = line.index(after: idx) }
+                guard idx < line.endIndex else { return nil }
+                idx = line.index(after: idx)
+            } else {
+                while idx < line.endIndex, line[idx] != ":" { idx = line.index(after: idx) }
+            }
+            while idx < line.endIndex, line[idx] == " " || line[idx] == "\t" { idx = line.index(after: idx) }
+            guard idx < line.endIndex, line[idx] == ":" else { return nil }
+            return line.index(after: idx)
+        }
+
+        /// The direct key column of the list item that starts at start: the key column of its
+        /// first key line.
+        func itemKeyColumn(start: Int, end: Int) -> Int {
+            if !trimmed(start).dropFirst().trimmingCharacters(in: .whitespaces).isEmpty || trimmed(start) != "-" {
+                if trimmed(start) != "-" { return keyColumn(lines[start]) }
+            }
+            var j = start + 1
+            while j < end {
+                if !skippable(j) { return keyColumn(lines[j]) }
+                j += 1
+            }
+            return indent(start) + 2
+        }
+
         struct HostInfo { let host: String; let action: String; let start: Int; let end: Int }
         func hostInfo(containing li: Int) -> HostInfo? {
             guard let hosts = Document(lines.joined(separator: "\n")).section("hosts"), hosts.body.contains(li) || hosts.header == li else { return nil }
@@ -687,9 +784,12 @@ public enum ExeatPlanloopPolicy {
             while end < hosts.body.upperBound, !(isItem(end) && indent(end) == itemIndent) { end += 1 }
             var host = ""
             var action = ""
+            let directColumn = itemKeyColumn(start: start, end: end)
             for j in start..<end {
                 var c = trimmed(j)
                 if skippable(j) { continue }
+                // Only the host item's own keys; nested keys (for example under routes:) don't count.
+                guard keyColumn(lines[j]) == directColumn else { continue }
                 if j == start { c = c == "-" ? "" : String(c.dropFirst(1)).trimmingCharacters(in: .whitespaces) }
                 if let (k, v) = Document.splitKey(c) {
                     if k == "host" { host = Document.unquote(Document.stripComment(v)) }
@@ -725,7 +825,11 @@ public enum ExeatPlanloopPolicy {
                 let v = Document.unquote(value)
                 if removedIDs.contains(v) {
                     // Scalar credential removed.
-                    let prefixEnd = line.range(of: "secret:")!.upperBound
+                    guard let prefixEnd = colonEndIndex(of: line) else {
+                        refused = true
+                        i += 1
+                        continue
+                    }
                     if let info = hostInfo(containing: i), info.action == "allow", info.host == "api.anthropic.com" {
                         lines[i] = String(line[..<prefixEnd]) + " anthropic"
                         hostsNeedingAnthropic = true
@@ -781,8 +885,10 @@ public enum ExeatPlanloopPolicy {
                         handleEmptied(line: i)
                         if hostsNeedingAnthropic, let info = hostInfo(containing: i), info.host == "api.anthropic.com" {
                             let h = lines[i]
-                            if let o = h.firstIndex(of: "[") {
-                                lines[i] = String(h[..<o]) + "[\"anthropic\"]" + String(h[h.index(after: h.firstIndex(of: "]")!)...])
+                            if let o = h.firstIndex(of: "["), let c = h[o...].firstIndex(of: "]") {
+                                lines[i] = String(h[..<o]) + "[\"anthropic\"]" + String(h[h.index(after: c)...])
+                            } else {
+                                refused = true
                             }
                         }
                     }
@@ -792,15 +898,24 @@ public enum ExeatPlanloopPolicy {
             }
 
             if value.isEmpty {
-                // Block-style list under this key.
-                let keyIndent = indent(i)
+                // Block-style list under this key. Use the key's own column, which differs from
+                // the line indent when the key follows "- ".
+                let keyIndent = keyColumn(lines[i])
+                // Never scan past the enclosing list item (the next "- " at or left of it).
+                let enclosingDash = enclosingItemDash(i)
                 var j = i + 1
                 var itemLines: [Int] = []
                 var listIndent: Int?
                 while j < lines.count {
                     if skippable(j) { j += 1; continue }
-                    let ind = indent(j)
-                    if ind < keyIndent || (ind == keyIndent && !isItem(j)) { break }
+                    if isItem(j), let d = enclosingDash, indent(j) <= d { break }
+                    let ind = keyColumn(lines[j])
+                    let lineIsItem = isItem(j)
+                    if ind < keyIndent || (indent(j) <= keyIndent && !lineIsItem) { break }
+                    if lineIsItem, indent(j) < keyIndent, indent(j) != keyIndent {
+                        // sequence item belonging to this list may sit at the key column or deeper,
+                        // but never left of the key column
+                    }
                     if isItem(j) {
                         if listIndent == nil { listIndent = ind }
                         if ind == listIndent { itemLines.append(j) }
@@ -823,9 +938,9 @@ public enum ExeatPlanloopPolicy {
                     let emptiedAt = i
                     handleEmptied(line: emptiedAt)
                     let keyLine = lines[i]
-                    if let colon = keyLine.range(of: "secrets:") {
+                    if let colon = colonEndIndex(of: keyLine) {
                         let bindAnthropic = hostsNeedingAnthropic && hostInfo(containing: i)?.host == "api.anthropic.com"
-                        lines[i] = String(keyLine[..<colon.upperBound]) + (bindAnthropic ? " [\"anthropic\"]" : " []")
+                        lines[i] = String(keyLine[..<colon]) + (bindAnthropic ? " [\"anthropic\"]" : " []")
                     }
                     // Remove leftover blank/comment lines that belonged to the removed items only if nothing remains.
                     _ = listEnd
@@ -876,6 +991,7 @@ public enum ExeatPlanloopPolicy {
     static func subscriptionFree(_ yaml: String, removedIDs: Set<String> = ["claude-subscription"]) -> Bool {
         if yaml.contains("claude-subscription") || yaml.contains("CLAUDE_CODE_OAUTH_TOKEN") { return false }
         let doc = Document(yaml)
+        if containsEscapedDoubleQuotedScalar(doc.lines) { return false }
         let lines = doc.lines
         for id in removedIDs where id != "claude-subscription" {
             for (i, l) in lines.enumerated() {
@@ -901,12 +1017,27 @@ public enum ExeatPlanloopPolicy {
                 }
             }
             if !current.isEmpty { groups.append(current) }
+            func keyColumn(_ line: String) -> Int {
+                let chars = Array(line)
+                var k = 0
+                while k < chars.count, chars[k] == " " { k += 1 }
+                if k < chars.count, chars[k] == "-", k + 1 < chars.count, chars[k + 1] == " " {
+                    k += 1
+                    while k < chars.count, chars[k] == " " { k += 1 }
+                }
+                return k
+            }
             for g in groups {
                 var action = ""
                 var emptySecrets = false
                 var sawCredentialKey = false
+                let first = g[0]
+                var directColumn = keyColumn(lines[first])
+                if doc.content(first) == "-", g.count > 1 { directColumn = keyColumn(lines[g[1]]) }
+                let dashColumn = Document.indent(of: lines[first])
                 for (n, i) in g.enumerated() {
                     var c = doc.content(i)
+                    guard keyColumn(lines[i]) == directColumn else { continue }
                     if n == 0 { c = c == "-" ? "" : String(c.dropFirst(1)).trimmingCharacters(in: .whitespaces) }
                     guard let (k, v) = Document.splitKey(c) else { continue }
                     let value = Document.stripComment(v)
@@ -917,11 +1048,16 @@ public enum ExeatPlanloopPolicy {
                         if value.isEmpty {
                             // block list? empty if no items follow before next key
                             var hasItem = false
+                            let secretsColumn = keyColumn(lines[i])
                             for j in (i + 1)..<lines.count {
                                 let ct = doc.content(j)
                                 if ct.isEmpty || ct.hasPrefix("#") { continue }
-                                if Document.indent(of: lines[j]) < Document.indent(of: lines[i]) || (Document.indent(of: lines[j]) == Document.indent(of: lines[i]) && !Document.isSequenceItem(ct)) { break }
-                                if Document.isSequenceItem(ct) { hasItem = true; break }
+                                let isSeq = Document.isSequenceItem(ct)
+                                // Stop at the next item of the enclosing host list.
+                                if isSeq, Document.indent(of: lines[j]) <= dashColumn { break }
+                                if !isSeq, Document.indent(of: lines[j]) <= secretsColumn { break }
+                                if isSeq, Document.indent(of: lines[j]) >= secretsColumn { hasItem = true; break }
+                                if !g.contains(j), isSeq { break }
                             }
                             if !hasItem { emptySecrets = true }
                         }

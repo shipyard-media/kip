@@ -1999,5 +1999,101 @@ final class LocalDaemonsTests: XCTestCase {
         }
     }
 
+
+    // MARK: Bosun review 6433947571
+
+    private static let subSecretItem = "  - id: claude-subscription\n    kind: claude-subscription\n    env: CLAUDE_CODE_OAUTH_TOKEN\n    header: authorization\n"
+
+    func testNestedRoutesActionDoesNotOverrideHostAction() throws {
+        let routes = "    routes:\n      - path: /blocked\n        action: deny"
+        let anthropic = Self.subscriptionPolicy(
+            secrets: Self.subSecretItem + Self.anthropicSecretItem,
+            hosts: "  - host: api.anthropic.com\n    action: allow\n    secrets: [\"claude-subscription\"]\n" + routes
+        )
+        let out = try XCTUnwrap(generatedPolicy(from: anthropic), "nested routes deny must not hide the host's allow")
+        assertNoSubscription(out, "nested routes anthropic")
+        XCTAssertTrue(out.contains("secrets: [\"anthropic\"]"), out)
+
+        let other = Self.subscriptionPolicy(
+            secrets: Self.subSecretItem + Self.anthropicSecretItem,
+            hosts: "  - host: example.com\n    action: allow\n    secrets: [\"claude-subscription\"]\n" + routes
+        )
+        XCTAssertNil(try generatedPolicy(from: other), "allow host left without credentials must fail closed")
+
+        // A nested routes allow must not turn a denied host into an allow host.
+        let denied = Self.subscriptionPolicy(
+            secrets: Self.subSecretItem + Self.anthropicSecretItem,
+            hosts: "  - host: api.anthropic.com\n    action: deny\n    secrets: [\"claude-subscription\"]\n    routes:\n      - path: /open\n        action: allow"
+        )
+        if let out = try generatedPolicy(from: denied) {
+            // The host is denied, so an emptied list there is not an open pass-through.
+            XCTAssertFalse(out.contains("claude-subscription"), out)
+            XCTAssertFalse(out.contains("CLAUDE_CODE_OAUTH_TOKEN"), out)
+            XCTAssertTrue(out.contains("action: deny"), out)
+            XCTAssertTrue(ExeatPlanloopPolicy.subscriptionFree(out), out)
+        }
+    }
+
+    func testSecretsAsFirstKeyDoesNotScanPastHostBoundary() throws {
+        let input = Self.subscriptionPolicy(
+            secrets: Self.subSecretItem + Self.anthropicSecretItem,
+            hosts: "  - secrets:\n      - claude-subscription\n    host: api.anthropic.com\n    action: allow\n  - host: example.com\n    action: allow\n    secrets:\n      - anthropic"
+        )
+        let out = try XCTUnwrap(generatedPolicy(from: input), "first host should be bound to anthropic")
+        assertNoSubscription(out, "- secrets: first key")
+        XCTAssertTrue(out.contains("anthropic"), out)
+        XCTAssertFalse(out.replacingOccurrences(of: " ", with: "").contains("secrets:\n-host"), out)
+        // The second host's own block list is untouched.
+        XCTAssertTrue(out.contains("- secrets: [\"anthropic\"]"), out)
+        XCTAssertTrue(out.contains("    secrets:\n      - anthropic"), out)
+
+        // First host is a non-anthropic allow host whose only secret is the subscription:
+        // its emptied list must fail closed even though the next host has credentials.
+        let other = Self.subscriptionPolicy(
+            secrets: Self.subSecretItem + Self.anthropicSecretItem,
+            hosts: "  - secrets:\n      - claude-subscription\n    host: example.com\n    action: allow\n  - host: api.anthropic.com\n    action: allow\n    secrets:\n      - anthropic"
+        )
+        XCTAssertNil(try generatedPolicy(from: other), "emptied first host must not borrow the next host's credentials")
+    }
+
+    func testQuotedAndSpacedSecretKeysAreHandledWithoutCrashing() throws {
+        for key in ["\"secret\"", "'secret'", "secret "] {
+            let input = Self.subscriptionPolicy(
+                secrets: Self.subSecretItem + Self.anthropicSecretItem,
+                hosts: "  - host: example.com\n    action: allow\n    \(key): claude-subscription"
+            )
+            // example.com allow host left without credentials: refused, no crash.
+            XCTAssertNil(try generatedPolicy(from: input), key)
+
+            let anthropic = Self.subscriptionPolicy(
+                secrets: Self.subSecretItem + Self.anthropicSecretItem,
+                hosts: "  - host: api.anthropic.com\n    action: allow\n    \(key): claude-subscription"
+            )
+            let out = try XCTUnwrap(generatedPolicy(from: anthropic), key)
+            assertNoSubscription(out, key)
+            XCTAssertTrue(out.contains("anthropic"), out)
+
+            let denied = Self.subscriptionPolicy(
+                secrets: Self.subSecretItem + Self.anthropicSecretItem,
+                hosts: "  - host: example.com\n    action: deny\n    \(key): claude-subscription"
+            )
+            let deniedOut = try XCTUnwrap(generatedPolicy(from: denied), key)
+            assertNoSubscription(deniedOut, key)
+        }
+    }
+
+    func testEscapedDoubleQuotedScalarsInSecretDefinitionsFailClosed() throws {
+        for (id, env) in [("\"claude-\\x73ubscription\"", "SOME_TOKEN"), ("custom-sub", "\"CLAUDE_CODE_OAUTH_\\x54OKEN\"")] {
+            let input = Self.subscriptionPolicy(
+                secrets: "  - id: \(id)\n    kind: claude-subscription\n    env: \(env)\n    header: authorization\n" + Self.anthropicSecretItem,
+                hosts: "  - host: api.anthropic.com\n    action: allow\n    secrets: [anthropic]"
+            )
+            let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+            try writePolicy(input, stateDir: state)
+            XCTAssertNil(ExeatPlanloopPolicy.preparePolicy(stateDir: state), id)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: state.appendingPathComponent("policies/planloop.yaml").path), id)
+            if case .refused = ExeatPlanloopPolicy.stripClaudeSubscription(input) {} else { XCTFail("escaped scalar not refused: \(id)") }
+        }
+    }
 #endif
 }
