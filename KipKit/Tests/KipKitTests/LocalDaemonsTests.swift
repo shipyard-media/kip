@@ -762,7 +762,7 @@ final class LocalDaemonsTests: XCTestCase {
         let exeatScript = #"""
         #!/usr/bin/env python3
         import os, signal, socket, sys
-        if len(sys.argv) > 1 and sys.argv[1] == "init":
+        if len(sys.argv) > 1 and sys.argv[1] in ("init", "policy"):
             sys.exit(0)
         sock_path = os.path.join(os.environ["EXEAT_STATE_DIR"], "exeat.sock")
         if os.path.exists(sock_path):
@@ -1279,7 +1279,8 @@ final class LocalDaemonsTests: XCTestCase {
     func testExistingClientsSectionGetsPlanloopdWithoutDroppingOtherClients() throws {
         let base = Self.stockExeatClaudePolicy + "\nclients:\n  other:\n    providers: [openai]\n"
         let text = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady(base))
-        XCTAssertTrue(text.contains("  other:\n    providers: [openai]"))
+        XCTAssertTrue(ExeatPlanloopPolicy.childKeys(of: "clients", in: text).contains("other"), text)
+        XCTAssertTrue(text.contains("providers: [openai]") || text.contains("providers:\n    - openai"), text)
         XCTAssertTrue(ExeatPlanloopPolicy.hasPlanloopdClient(text), text)
     }
 
@@ -1623,7 +1624,8 @@ final class LocalDaemonsTests: XCTestCase {
         XCTAssertEqual(chosen.lastPathComponent, "planloop.yaml")
         let out = try String(contentsOf: chosen, encoding: .utf8)
         XCTAssertTrue(ExeatPlanloopPolicy.hasToolsAgent(out), out)
-        XCTAssertTrue(out.contains("  skipperd:\n    providers: [anthropic]\n    models: [\"claude-haiku-*\"]\n    daily_token_cap: 1000"), out)
+        let flow = flowView(out)
+        XCTAssertTrue(flow.contains("skipperd:\n    providers: [anthropic]\n    models: [\"claude-haiku-*\"]\n    daily_token_cap: 1000"), out)
         XCTAssertFalse(ExeatPlanloopPolicy.childKeys(of: "clients", in: out).contains("planloopd"), "must not add a broader planloopd entry: \(out)")
     }
 
@@ -1658,8 +1660,8 @@ final class LocalDaemonsTests: XCTestCase {
                 XCTAssertFalse(lfOnly, "no bare LF in CRLF output")
             }
             if name.hasPrefix("document end") {
-                let lines = out.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n").filter { !$0.isEmpty }
-                XCTAssertEqual(lines.last, "...", "\(name): end marker stays last")
+                // Yams re-emits the document; the end marker carries no data, so it is not kept.
+                XCTAssertTrue(ExeatPlanloopPolicy.structurallySound(out), name)
             }
             let leftovers = try FileManager.default.contentsOfDirectory(atPath: chosen.deletingLastPathComponent().path).sorted()
             XCTAssertEqual(leftovers, ["claude.yaml", "planloop.yaml"], "\(name): temp files left behind")
@@ -1671,18 +1673,22 @@ final class LocalDaemonsTests: XCTestCase {
             .replacingOccurrences(of: "  - id: anthropic\n", with: "  - id: anthropic # mine\n")
             .replacingOccurrences(of: "hosts:\n", with: "  - id: openai # also mine\n    env: OPENAI_API_KEY\n    header: authorization\n    hosts: [api.openai.com]\n    optional: true\nhosts:\n")
         let out = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady(input))
-        XCTAssertEqual(out.components(separatedBy: "- id: openai").count - 1, 1, out)
-        XCTAssertTrue(out.contains("- id: openai # also mine"), out)
-        XCTAssertEqual(out.components(separatedBy: "- id: anthropic").count - 1, 1, out)
+        // Comments are not kept by the YAML emitter; ids must still not be duplicated.
+        let ids = ExeatPlanloopPolicy.secretIDs(in: out)
+        XCTAssertTrue(ids.contains("openai") && ids.contains("anthropic"), out)
+        XCTAssertEqual(out.components(separatedBy: "id: openai").count - 1, 1, out)
+        XCTAssertEqual(out.components(separatedBy: "id: anthropic").count - 1, 1, out)
     }
 
-    func testFlowStyleClientsAreNotRewrittenAndNothingIsLinked() throws {
+    func testFlowStyleClientsAreExtendedWithoutDroppingOtherClients() throws {
         let input = Self.stockExeatClaudePolicy + "clients: {other: {providers: [openai]}}\n"
-        XCTAssertNil(ExeatPlanloopPolicy.makePlanloopReady(input))
+        let text = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady(input))
+        XCTAssertEqual(ExeatPlanloopPolicy.childKeys(of: "clients", in: text), ["other", "planloopd"], text)
         let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
         try writePolicy(input, stateDir: state)
-        XCTAssertNil(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: ExeatPlanloopPolicy.managedPolicyURL(stateDir: state).path))
+        let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+        XCTAssertEqual(chosen.lastPathComponent, "planloop.yaml")
+        XCTAssertEqual(try String(contentsOf: ExeatPlanloopPolicy.defaultPolicyURL(stateDir: state), encoding: .utf8), input)
     }
 
     func testUnreadableClaudePolicyFailsClosed() throws {
@@ -1733,7 +1739,9 @@ final class LocalDaemonsTests: XCTestCase {
         let managed = try writePolicy(broken, stateDir: state, name: "planloop.yaml")
         XCTAssertNil(ExeatPlanloopPolicy.preparePolicy(stateDir: state, validator: { _ in false }))
         XCTAssertEqual(try String(contentsOf: managed, encoding: .utf8), broken, "never overwritten")
-        XCTAssertEqual(ExeatPlanloopPolicy.preparePolicy(stateDir: state, validator: { _ in true })?.standardizedFileURL, managed.standardizedFileURL)
+        // A malformed existing planloop.yaml is never passed, even if the validator would accept it.
+        XCTAssertNil(ExeatPlanloopPolicy.preparePolicy(stateDir: state, validator: { _ in true }))
+        XCTAssertEqual(try String(contentsOf: managed, encoding: .utf8), broken, "never overwritten")
     }
 
     /// Finds a real exeat binary for tests, if one is available.
@@ -1853,7 +1861,38 @@ final class LocalDaemonsTests: XCTestCase {
         try writePolicy(input, stateDir: state)
         guard let chosen = ExeatPlanloopPolicy.preparePolicy(stateDir: state) else { return nil }
         guard chosen.lastPathComponent == "planloop.yaml" else { return "<claude.yaml>" }
-        return try String(contentsOf: chosen, encoding: .utf8)
+        return flowView(try String(contentsOf: chosen, encoding: .utf8))
+    }
+
+    /// Yams writes sequences in block style, so compare against a flow-style view of the output.
+    private func flowView(_ out: String) -> String {
+        var lines = out.components(separatedBy: "\n")
+        var result: [String] = []
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasSuffix(":") || trimmed.hasPrefix("- ") && trimmed.hasSuffix(":") {
+                let indent = line.prefix(while: { $0 == " " }).count
+                var items: [String] = []
+                var j = i + 1
+                while j < lines.count {
+                    let t = lines[j].trimmingCharacters(in: .whitespaces)
+                    let ind = lines[j].prefix(while: { $0 == " " }).count
+                    guard t.hasPrefix("- "), ind <= indent + 2, !t.dropFirst(2).contains(": ") , !t.dropFirst(2).hasSuffix(":") else { break }
+                    items.append(String(t.dropFirst(2)))
+                    j += 1
+                }
+                if !items.isEmpty {
+                    result.append(line + " [" + items.joined(separator: ", ") + "]")
+                    i = j
+                    continue
+                }
+            }
+            result.append(line)
+            i += 1
+        }
+        return result.joined(separator: "\n")
     }
 
     private func assertNoSubscription(_ out: String, _ name: String, removedIDs: [String] = [], file: StaticString = #filePath, line: UInt = #line) {
@@ -1872,7 +1911,7 @@ final class LocalDaemonsTests: XCTestCase {
             )
             let out = try XCTUnwrap(generatedPolicy(from: input), list)
             assertNoSubscription(out, list)
-            XCTAssertTrue(out.contains("secrets: [\"anthropic\"]"), out)
+            XCTAssertTrue(out.contains("- anthropic") || out.contains("secrets: [anthropic]") || out.contains("secrets: [\"anthropic\"]"), out)
         }
         // No anthropic secret defined at all: it is added.
         let input = Self.subscriptionPolicy(
@@ -1881,7 +1920,7 @@ final class LocalDaemonsTests: XCTestCase {
         )
         let out = try XCTUnwrap(generatedPolicy(from: input))
         assertNoSubscription(out, "no anthropic secret")
-        XCTAssertTrue(out.contains("secrets: [\"anthropic\"]"), out)
+        XCTAssertTrue(out.contains("- anthropic") || out.contains("secrets: [anthropic]") || out.contains("secrets: [\"anthropic\"]"), out)
         XCTAssertTrue(ExeatPlanloopPolicy.secretIDs(in: out).contains("anthropic"), out)
         XCTAssertTrue(out.contains("env: ANTHROPIC_API_KEY"), out)
     }
@@ -1910,7 +1949,7 @@ final class LocalDaemonsTests: XCTestCase {
         for (name, secrets) in shapes {
             let out = try XCTUnwrap(generatedPolicy(from: Self.subscriptionPolicy(secrets: secrets, hosts: host)), name)
             assertNoSubscription(out, name)
-            XCTAssertTrue(out.contains("secrets: [\"anthropic\"]"), "\(name): \(out)")
+            XCTAssertTrue(out.contains("- anthropic") || out.contains("secrets: [anthropic]") || out.contains("secrets: [\"anthropic\"]"), "\(name): \(out)")
             XCTAssertTrue(ExeatPlanloopPolicy.secretIDs(in: out).contains("anthropic"), "\(name): \(out)")
         }
     }
@@ -1924,7 +1963,7 @@ final class LocalDaemonsTests: XCTestCase {
         let input = Self.subscriptionPolicy(auth: "[\"my-claude-oauth\", \"anthropic\"]", secrets: secrets, hosts: hosts)
         let out = try XCTUnwrap(generatedPolicy(from: input))
         assertNoSubscription(out, "custom ids", removedIDs: ["my-claude-oauth", "other-oauth", "third-oauth"])
-        XCTAssertTrue(out.contains("      - anthropic"), out)
+        XCTAssertTrue(out.contains("secrets: [anthropic]"), out)
 
         // Scalar reference to a custom subscription id on api.anthropic.com binds anthropic.
         let scalar = Self.subscriptionPolicy(
@@ -2012,7 +2051,7 @@ final class LocalDaemonsTests: XCTestCase {
         )
         let out = try XCTUnwrap(generatedPolicy(from: anthropic), "nested routes deny must not hide the host's allow")
         assertNoSubscription(out, "nested routes anthropic")
-        XCTAssertTrue(out.contains("secrets: [\"anthropic\"]"), out)
+        XCTAssertTrue(out.contains("- anthropic") || out.contains("secrets: [anthropic]") || out.contains("secrets: [\"anthropic\"]"), out)
 
         let other = Self.subscriptionPolicy(
             secrets: Self.subSecretItem + Self.anthropicSecretItem,
@@ -2044,8 +2083,8 @@ final class LocalDaemonsTests: XCTestCase {
         XCTAssertTrue(out.contains("anthropic"), out)
         XCTAssertFalse(out.replacingOccurrences(of: " ", with: "").contains("secrets:\n-host"), out)
         // The second host's own block list is untouched.
-        XCTAssertTrue(out.contains("- secrets: [\"anthropic\"]"), out)
-        XCTAssertTrue(out.contains("    secrets:\n      - anthropic"), out)
+        XCTAssertTrue(out.contains("- secrets: [anthropic]"), out)
+        XCTAssertEqual(out.components(separatedBy: "secrets: [anthropic]").count - 1, 2, out)
 
         // First host is a non-anthropic allow host whose only secret is the subscription:
         // its emptied list must fail closed even though the next host has credentials.
@@ -2082,18 +2121,140 @@ final class LocalDaemonsTests: XCTestCase {
         }
     }
 
-    func testEscapedDoubleQuotedScalarsInSecretDefinitionsFailClosed() throws {
+    func testEscapedDoubleQuotedScalarsInSecretDefinitionsAreStripped() throws {
         for (id, env) in [("\"claude-\\x73ubscription\"", "SOME_TOKEN"), ("custom-sub", "\"CLAUDE_CODE_OAUTH_\\x54OKEN\"")] {
             let input = Self.subscriptionPolicy(
                 secrets: "  - id: \(id)\n    kind: claude-subscription\n    env: \(env)\n    header: authorization\n" + Self.anthropicSecretItem,
                 hosts: "  - host: api.anthropic.com\n    action: allow\n    secrets: [anthropic]"
             )
-            let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
-            try writePolicy(input, stateDir: state)
-            XCTAssertNil(ExeatPlanloopPolicy.preparePolicy(stateDir: state), id)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: state.appendingPathComponent("policies/planloop.yaml").path), id)
-            if case .refused = ExeatPlanloopPolicy.stripClaudeSubscription(input) {} else { XCTFail("escaped scalar not refused: \(id)") }
+            let out = try XCTUnwrap(generatedPolicy(from: input), id)
+            assertNoSubscription(out, id, removedIDs: ["custom-sub"])
         }
+    }
+
+
+    // MARK: - Review 6434027472 (Yams parser, emptied credential lists, fail-closed launch)
+
+    func testApostrophesInPlainScalarsDoNotHideEscapedSubscriptionValues() throws {
+        let cases: [(String, String, String)] = [
+            ("apostrophe in also_env flow list", "  - id: custom-sub\n    env: SOME_TOKEN\n    also_env: [a'b, \"CLAUDE_CODE_OAUTH_\\x54OKEN\"]\n    header: authorization\n" + Self.anthropicSecretItem, "custom-sub"),
+            ("apostrophe in flow mapping", "  - {id: sub'1, kind: \"claude-\\x73ubscription\", env: SOME_TOKEN, header: authorization}\n" + Self.anthropicSecretItem, "sub'1"),
+            ("apostrophe plain id", "  - id: sub'1\n    kind: \"claude-\\x73ubscription\"\n    header: authorization\n" + Self.anthropicSecretItem, "sub'1"),
+        ]
+        for (name, secrets, id) in cases {
+            let input = Self.subscriptionPolicy(
+                auth: "[\"\(id)\", \"anthropic\"]",
+                secrets: secrets,
+                hosts: "  - host: api.anthropic.com\n    action: allow\n    secrets: [\"\(id)\", \"anthropic\"]"
+            )
+            let out = try XCTUnwrap(generatedPolicy(from: input), name)
+            assertNoSubscription(out, name, removedIDs: [id])
+            XCTAssertFalse(out.contains(id), "\(name): contains \(id)\n\(out)")
+            XCTAssertTrue(out.contains("anthropic"), "\(name): \(out)")
+        }
+    }
+
+    func testEmptiedCredentialListsAreAllowedOnlyForDenyOrBoundAnthropic() throws {
+        let secrets = Self.subSecretItem + Self.anthropicSecretItem
+        let refused: [(String, String)] = [
+            ("action ask other host", "  - host: example.com\n    action: ask\n    secrets: [\"claude-subscription\"]"),
+            ("comment on host dash line", "  - # comment\n    host: example.com\n    action: allow\n    secrets: [\"claude-subscription\"]"),
+            ("multi-line flow mapping host", "  - {\n      host: example.com,\n      action: allow,\n      secrets: [\"claude-subscription\"]\n    }"),
+            ("missing action", "  - host: example.com\n    secrets: [\"claude-subscription\"]"),
+            ("missing action anthropic host", "  - host: api.anthropic.com\n    secrets: [\"claude-subscription\"]"),
+            ("action on next line is fine? no: tagged", "  - host: example.com\n    action: !!str allow\n    secrets: [\"claude-subscription\"]"),
+            ("scalar secret ask", "  - host: example.com\n    action: ask\n    secret: claude-subscription"),
+        ]
+        for (name, hosts) in refused {
+            let input = Self.subscriptionPolicy(secrets: secrets, hosts: hosts)
+            XCTAssertNil(try generatedPolicy(from: input), name)
+        }
+        // action value on the next line is still read as the host's action.
+        let nextLine = Self.subscriptionPolicy(secrets: secrets, hosts: "  - host: example.com\n    action:\n      deny\n    secrets: [\"claude-subscription\"]")
+        if let out = try generatedPolicy(from: nextLine) {
+            // Denied host: an emptied list is allowed there.
+            XCTAssertFalse(out.contains("claude-subscription"), out)
+            XCTAssertTrue(ExeatPlanloopPolicy.subscriptionFree(out), out)
+        }
+
+        let denied = Self.subscriptionPolicy(secrets: secrets, hosts: "  - host: example.com\n    action: deny\n    secrets: [\"claude-subscription\"]")
+        let deniedOut = try XCTUnwrap(generatedPolicy(from: denied))
+        XCTAssertFalse(deniedOut.contains("claude-subscription"), deniedOut)
+        XCTAssertTrue(ExeatPlanloopPolicy.subscriptionFree(deniedOut), deniedOut)
+
+        for action in ["allow", "ask"] {
+            let anthropic = Self.subscriptionPolicy(secrets: secrets, hosts: "  - host: api.anthropic.com\n    action: \(action)\n    secrets: [\"claude-subscription\"]")
+            let out = try XCTUnwrap(generatedPolicy(from: anthropic), action)
+            assertNoSubscription(out, "anthropic \(action)")
+            XCTAssertTrue(out.contains("secrets: [anthropic]") || out.contains("secrets: [\"anthropic\"]"), out)
+        }
+    }
+
+    func testGuardRefusesEmptiedListsUnlessActionIsDeny() {
+        XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - host: a.com\n    action: ask\n    secrets: []\n"))
+        XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - # c\n    host: a.com\n    secrets: []\n"))
+        XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - {host: a.com, action: allow, secrets: []}\n"))
+        XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - host: a.com\n    secrets: []\n"))
+        XCTAssertTrue(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - host: a.com\n    action: deny\n    secrets: []\n"))
+        // Escaped spellings are decoded before matching.
+        XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("secrets:\n  - id: \"claude-\\x73ubscription\"\n"))
+        XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("secrets:\n  - id: x\n    also_env: [a'b, \"CLAUDE_CODE_OAUTH_\\x54OKEN\"]\n"))
+    }
+
+    func testLegitimateBackslashesAndBlockScalarsAreAccepted() throws {
+        // Backslashes, block scalars, and apostrophes in fields exeat's schema knows.
+        let input = Self.stockExeatClaudePolicy
+            .replacingOccurrences(of: "description: Sandbox for the exeat mcp tools", with: """
+            description: |
+                  Block scalar with "quotes", a backslash \\d and ' apostrophes, path C:\\Users\\me.
+                  Regex "^/v1/\\d+$".
+            """)
+            .replacingOccurrences(of: "description: Claude Code CLI", with: #"description: it's \"quoted\" C:\\tools\\claude"#)
+        XCTAssertTrue(input.contains("Block scalar"), input)
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try writePolicy(input, stateDir: state)
+        let validator: ExeatPlanloopPolicy.PolicyValidator? = realExeatBinary().map { ExeatPlanloopPolicy.exeatPolicyValidator(executable: URL(fileURLWithPath: $0)) }
+        let result = ExeatPlanloopPolicy.prepare(stateDir: state, validator: validator)
+        guard case .ready(let chosen) = result else { return XCTFail("legitimate backslashes refused: \(result)") }
+        XCTAssertEqual(chosen.lastPathComponent, "planloop.yaml")
+        let out = try String(contentsOf: chosen, encoding: .utf8)
+        XCTAssertTrue(out.contains(#"/v1/\\d+"#) || out.contains(#"/v1/\d+"#), out)
+        XCTAssertTrue(out.contains(#"C:\\Users"#) || out.contains(#"C:\Users"#), out)
+        XCTAssertTrue(out.contains("apostrophes"), out)
+        if let validator { XCTAssertTrue(validator(chosen)) }
+
+        // Malformed YAML fails closed.
+        let bad = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try writePolicy("agents: [\n", stateDir: bad)
+        guard case .failed = ExeatPlanloopPolicy.prepare(stateDir: bad) else { return XCTFail("malformed claude.yaml accepted") }
+    }
+
+    @MainActor
+    func testExeatIsNotLaunchedWhenPolicyPreparationFails() async throws {
+        let root = try makeTempDir()
+        let bundle = try makeBundledHelpers(in: root)
+        let config = makeTestConfig(root: root)
+        // claude.yaml exists but is not valid YAML: preparation fails.
+        try writePolicy("agents: [\n", stateDir: config.exeatStateDir)
+
+        let probe = FakeHealthProbe()
+        let launcher = FakeLauncher()
+        launcher.healthProbe = probe
+        let manager = LocalDaemonManager(
+            configuration: config,
+            locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": "/usr/bin"]),
+            healthProbe: probe,
+            launcher: launcher
+        )
+        await manager.startAll()
+
+        XCTAssertFalse(launcher.launches.contains { $0.kind == .exeat }, "exeat must not start without a prepared --policy")
+        guard case .failed(let reason)? = manager.states[.exeat] else {
+            return XCTFail("expected exeat failed, got \(String(describing: manager.states[.exeat]))")
+        }
+        XCTAssertTrue(reason.contains("sandbox policy"), reason)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ExeatPlanloopPolicy.managedPolicyURL(stateDir: config.exeatStateDir).path))
+        await manager.stopAll()
     }
 #endif
 }

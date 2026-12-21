@@ -1179,10 +1179,18 @@ public final class LocalDaemonManager {
         let logFile = configuration.logFileURL(for: kind)
         var exeatPolicy: URL?
         if kind == .exeat {
-            exeatPolicy = ExeatPlanloopPolicy.preparePolicy(
+            // Fail closed: without --policy the daemon would load the person's own claude.yaml,
+            // so if no safe policy can be prepared, exeat is not started at all.
+            switch ExeatPlanloopPolicy.prepare(
                 stateDir: configuration.exeatStateDir,
                 validator: ExeatPlanloopPolicy.exeatPolicyValidator(executable: executable)
-            )
+            ) {
+            case .ready(let url):
+                exeatPolicy = url
+            case .failed(let reason):
+                states[kind] = .failed("Could not prepare the sandbox policy for the local agent: \(reason)")
+                return
+            }
         }
         let args = configuration.launchArguments(for: kind, exeatPolicy: exeatPolicy)
         let launchID = UUID()
