@@ -45,6 +45,7 @@ struct KipApp: App {
                     pageChecker.start(with: store)
                     Task {
                         await localServices.start()
+                        await localServices.pairWithLocalAgentIfNeeded(store: store)
                         if localServices.status.isHealthy {
                             await store.refreshHealth()
                         }
@@ -67,6 +68,8 @@ struct KipApp: App {
                         Task {
                             #if os(macOS)
                             await localServices.refresh()
+                            // The local agent may have come up after launch.
+                            await localServices.pairWithLocalAgentIfNeeded(store: store)
                             #endif
                             await notifications.refresh()
                             await store.refreshSchedule()

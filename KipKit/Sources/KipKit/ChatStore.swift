@@ -61,6 +61,15 @@ public final class ChatStore {
     public private(set) var timedOut: [Approval] = []
     /// A failed action to show once (approving after it expired, for instance).
     public var alert: String?
+
+    #if os(macOS)
+    /// On the Mac, remembers that the person chose Disconnect, so Kip doesn't pair itself with
+    /// the local agent again on the next launch. Only the app's own store remembers it.
+    @ObservationIgnored private var localDisconnectMemory = LocalMacDisconnectMemory(defaults: nil)
+    /// Counted up on the Mac each time the person disconnects, so an auto-pair attempt that
+    /// was already under way doesn't undo that Disconnect.
+    @ObservationIgnored public private(set) var localDisconnectCount = 0
+    #endif
     /// Small pictures of photos and videos in conversations, by attachment id.
     public private(set) var thumbnails: [String: Data] = [:]
     /// The models your Mac can answer with, and the app-wide default. Empty with a Mac whose
@@ -137,10 +146,22 @@ public final class ChatStore {
             }
             return ChatStore(service: DemoAgent(), address: DemoAgent.address)
         }
-        return ChatStore(saved: .shared)
+        let store = ChatStore(saved: .shared)
+        #if os(macOS)
+        store.localDisconnectMemory = LocalMacDisconnectMemory(defaults: .standard)
+        #endif
+        return store
     }
 
+    #if os(macOS)
+    /// Whether the person chose Disconnect on this Mac since they last paired.
+    public var localAgentDisconnectedByUser: Bool { localDisconnectMemory.disconnectedByUser }
+    #endif
+
     public var isSetUp: Bool { address != nil }
+
+    /// Whether this store keeps its agent address (the app's store does; previews and tests don't).
+    public var persistsAddress: Bool { saved != nil }
 
     public var isConnected: Bool { connection == .connected }
 
@@ -172,10 +193,28 @@ public final class ChatStore {
 
     /// Checks the agent answers with this address and token, then saves them and connects.
     public func connect(to address: AgentAddress) async throws {
+        try await connect(to: address, onlyIfUnpaired: false)
+    }
+
+    /// Connects only while this device has no agent yet, for pairing this Mac's Kip with the
+    /// local agent it started itself. Returns false, changing nothing, when an agent is already
+    /// set up, including one paired while the new address was being checked.
+    @discardableResult
+    public func connectIfUnpaired(to address: AgentAddress) async throws -> Bool {
+        guard self.address == nil else { return false }
+        return try await connect(to: address, onlyIfUnpaired: true)
+    }
+
+    @discardableResult
+    private func connect(to address: AgentAddress, onlyIfUnpaired: Bool) async throws -> Bool {
         let client = AgentClient(address: address, session: connectSession, network: network)
         let health = try await client.health()
+        if onlyIfUnpaired, self.address != nil { return false }
         stop()
         saved?.save(address)
+        #if os(macOS)
+        if saved != nil { localDisconnectMemory.setDisconnectedByUser(false) }
+        #endif
         self.address = address
         service = client
         profile = nil
@@ -195,6 +234,7 @@ public final class ChatStore {
         scheduleLoaded = false
         itemChanges = [:]
         start()
+        return true
     }
 
     /// Pairs this device using a one-time code from your Mac's QR code, then connects. The
@@ -347,6 +387,10 @@ public final class ChatStore {
     /// Forgets the token and stops listening.
     public func disconnect() {
         stop()
+        #if os(macOS)
+        if saved != nil { localDisconnectMemory.setDisconnectedByUser(true) }
+        localDisconnectCount += 1
+        #endif
         saved?.clear()
         service = nil
         profile = nil
