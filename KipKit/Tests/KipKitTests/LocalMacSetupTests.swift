@@ -143,13 +143,27 @@ final class LocalMacSetupTests: XCTestCase {
     // MARK: - Isolated end-to-end with the real planloopd
 
     private func realPlanloopd() -> URL? {
-        let candidates = [
-            ProcessInfo.processInfo.environment["KIP_TEST_PLANLOOPD"],
-            "/Users/toddw/Code/gb55-rebuild/dd-mac/Build/Products/Debug/Kip.app/Contents/Helpers/planloopd",
-            "/opt/homebrew/bin/planloopd",
-            "/usr/local/bin/planloopd",
-        ].compactMap { $0 }
-        return candidates.map { URL(fileURLWithPath: $0) }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+        var candidates: [String] = []
+        if let explicit = ProcessInfo.processInfo.environment["KIP_TEST_PLANLOOPD"] { candidates.append(explicit) }
+        candidates += ["/opt/homebrew/bin/planloopd", "/usr/local/bin/planloopd"]
+        // A sibling planloop checkout next to this kip checkout, if one was built.
+        var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        for _ in 0..<4 { dir.deleteLastPathComponent() }
+        for checkout in ["planloop", "planloop-wt-main"] {
+            for profile in ["release", "debug"] {
+                candidates.append(dir.appendingPathComponent("\(checkout)/target/\(profile)/planloopd").path)
+            }
+        }
+        // Newest first, so an old build without the devices command isn't picked over a current one.
+        return candidates
+            .map { URL(fileURLWithPath: $0) }
+            .filter { FileManager.default.isExecutableFile(atPath: $0.path) }
+            .sorted { lhs, rhs in
+                let l = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let r = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return l > r
+            }
+            .first
     }
 
     private func freePort() throws -> Int {
@@ -224,7 +238,11 @@ final class LocalMacSetupTests: XCTestCase {
         let fresh = ChatStore()
         XCTAssertFalse(fresh.isSetUp)
         XCTAssertEqual(LocalMacAutoPair.decide(isPaired: fresh.isSetUp, disconnectedByUser: false, localAgentRunning: manager.status.state(for: .planloopd).isRunning), .pair)
-        let address = try await manager.makeLocalAdminAddress()
+        let address = try await LocalMacPairing.makeLocalAdminDevice(
+            planloopd: helpers.appendingPathComponent("planloopd"),
+            configuration: config,
+            environment: environment
+        ).address
         XCTAssertEqual(address.url.absoluteString, "http://127.0.0.1:\(port)")
         let paired = try await fresh.connectIfUnpaired(to: address)
         XCTAssertTrue(paired)
@@ -247,6 +265,258 @@ final class LocalMacSetupTests: XCTestCase {
         XCTAssertEqual(fresh.address, address)
 
         fresh.stop()
+        await manager.stopAll()
+    }
+
+
+    // MARK: - Loopback enforcement on PLANLOOP_LISTEN
+
+    func testLocalURLAcceptsOnlyLoopbackListeners() {
+        let accepted: [(String, String)] = [
+            ("127.0.0.1:7878", "http://127.0.0.1:7878"),
+            (" 127.0.0.1:7878 ", "http://127.0.0.1:7878"),
+            ("127.0.0.2:7878", "http://127.0.0.2:7878"),
+            ("localhost:7878", "http://localhost:7878"),
+            ("LOCALHOST:7878", "http://localhost:7878"),
+            ("[::1]:7878", "http://[::1]:7878"),
+            (":7878", "http://127.0.0.1:7878"),
+            ("0.0.0.0:7878", "http://127.0.0.1:7878"),
+            ("[::]:7878", "http://[::1]:7878"),
+            ("127.0.0.1:1", "http://127.0.0.1:1"),
+            ("127.0.0.1:65535", "http://127.0.0.1:65535"),
+        ]
+        for (listen, expected) in accepted {
+            XCTAssertEqual(LocalMacPairing.localURL(listen: listen)?.absoluteString, expected, listen)
+        }
+
+        let rejected = [
+            "", "   ", "127.0.0.1", "localhost", ":0", "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:abc",
+            "127.0.0.1:", ":7878:1", "192.168.1.10:7878", "10.0.0.5:7878", "100.64.0.7:7878",
+            "evil.example:7878", "localhost.evil.example:7878", "127.0.0.1.evil.example:7878",
+            "127.0.0.1@evil.example:7878", "user@127.0.0.1:7878", "user:pass@localhost:7878",
+            "127.0.0.1:7878/path", "127.0.0.1:7878?x=1", "127.0.0.1:7878#frag",
+            "http://127.0.0.1:7878", "[::1]", "::1:7878", "[fe80::1]:7878", "[::ffff:127.0.0.1]:7878",
+            "127.0.0.256:7878", "0x7f.0.0.1:7878",
+        ]
+        for listen in rejected {
+            XCTAssertNil(LocalMacPairing.localURL(listen: listen), listen)
+        }
+    }
+
+    func testDeviceNameNeverStartsWithADash() {
+        XCTAssertEqual(LocalMacPairing.deviceName(hostName: "-rf"), "Mac -rf")
+        XCTAssertEqual(LocalMacPairing.deviceName(hostName: "--admin"), "Mac --admin")
+        XCTAssertEqual(LocalMacPairing.deviceName(hostName: "Studio"), "Studio")
+    }
+
+    func testDevicesAddOutputGivesDeviceID() {
+        let json = Data(##"{"device":{"id":"dev_42","name":"Mac","admin":true},"token":"abc123"}"##.utf8)
+        let parsed = LocalMacPairing.device(fromDevicesAddOutput: json)
+        XCTAssertEqual(parsed?.token, "abc123")
+        XCTAssertEqual(parsed?.id, "dev_42")
+    }
+
+    // MARK: - Failed auto-pair: retry bounding and orphan cleanup (fake planloopd)
+
+    /// A stand-in for planloopd's devices commands that keeps its devices in a JSON file.
+    private func makeFakePlanloopd(in root: URL, hangOnAdd: Bool = false) throws -> (binary: URL, devices: URL, log: URL) {
+        let devices = root.appendingPathComponent("fake-devices.json")
+        let log = root.appendingPathComponent("fake-planloopd.log")
+        try "[]".write(to: devices, atomically: true, encoding: .utf8)
+        let script = ##"""
+        #!/usr/bin/python3
+        import json, sys, os
+        devices_path = "##DEVICES##"
+        log_path = "##LOG##"
+        args = sys.argv[1:]
+        with open(log_path, "a") as f: f.write(" ".join(args) + "\n")
+        devices = json.load(open(devices_path))
+        if args[:2] == ["devices", "add"]:
+            if ##HANG##:
+                import time; time.sleep(120)
+            n = len(devices) + 1
+            dev = {"id": "dev_%d" % n, "name": args[3], "admin": "--admin" in args}
+            devices.append(dev)
+            json.dump(devices, open(devices_path, "w"))
+            print(json.dumps({"device": dev, "token": "tok_%d" % n}))
+        elif args[:2] == ["devices", "remove"]:
+            devices = [d for d in devices if d["id"] != args[2]]
+            json.dump(devices, open(devices_path, "w"))
+        elif args[:2] == ["devices", "list"]:
+            print(json.dumps({"devices": devices}))
+        """##
+            .replacingOccurrences(of: "##DEVICES##", with: devices.path)
+            .replacingOccurrences(of: "##LOG##", with: log.path)
+            .replacingOccurrences(of: "##HANG##", with: hangOnAdd ? "True" : "False")
+        let binary = root.appendingPathComponent("planloopd")
+        try script.write(to: binary, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        return (binary, devices, log)
+    }
+
+    private func deviceCount(_ file: URL) throws -> Int {
+        let data = try Data(contentsOf: file)
+        return (try JSONSerialization.jsonObject(with: data) as? [[String: Any]])?.count ?? -1
+    }
+
+    private func addCount(_ log: URL) -> Int {
+        ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").filter { $0.hasPrefix("devices add") }.count
+    }
+
+    /// An unpaired store that keeps its address in memory only (never the Keychain).
+    private func unpairedStore() -> ChatStore { ChatStore() }
+
+    func testFailedPairRemovesTheMintedDeviceAndDoesNotMintAgainUntilTheAgentRestarts() async throws {
+        let root = try makeTempDir()
+        let fake = try makeFakePlanloopd(in: root)
+        // Nothing listens on port 1, so the minted token can never connect.
+        let config = makeConfig(root: root, port: 1)
+        let pairer = LocalMacAutoPairer(
+            configuration: config,
+            planloopd: fake.binary,
+            environment: ["PATH": "/usr/bin:/bin"],
+            httpAnswers: { _ in true } // the address answers, but rejects the token
+        )
+        let store = unpairedStore()
+
+        let first = await pairer.pairIfNeeded(store: store, localAgentRunning: true)
+        XCTAssertEqual(first, .failedAndCleanedUp)
+        XCTAssertFalse(store.isSetUp)
+        XCTAssertEqual(addCount(fake.log), 1)
+        XCTAssertEqual(try deviceCount(fake.devices), 0, "the minted device is removed again")
+
+        // Later activations don't mint more devices while the agent keeps running.
+        for _ in 0..<3 {
+            pairer.noteLocalAgentRunning(true)
+            let again = await pairer.pairIfNeeded(store: store, localAgentRunning: true)
+            XCTAssertEqual(again, .waitingForAgentRestart)
+        }
+        XCTAssertEqual(addCount(fake.log), 1)
+        XCTAssertEqual(try deviceCount(fake.devices), 0)
+
+        // After the agent stops and runs again, one more attempt is allowed.
+        pairer.noteLocalAgentRunning(false)
+        pairer.noteLocalAgentRunning(true)
+        let afterRestart = await pairer.pairIfNeeded(store: store, localAgentRunning: true)
+        XCTAssertEqual(afterRestart, .failedAndCleanedUp)
+        XCTAssertEqual(addCount(fake.log), 2)
+        XCTAssertEqual(try deviceCount(fake.devices), 0)
+    }
+
+    func testNoDeviceIsMintedWhenTheLocalHTTPAddressDoesNotAnswer() async throws {
+        let root = try makeTempDir()
+        let fake = try makeFakePlanloopd(in: root)
+        let pairer = LocalMacAutoPairer(
+            configuration: makeConfig(root: root, port: 1),
+            planloopd: fake.binary,
+            environment: ["PATH": "/usr/bin:/bin"],
+            httpAnswers: { _ in false }
+        )
+        let store = unpairedStore()
+        for _ in 0..<3 {
+            let outcome = await pairer.pairIfNeeded(store: store, localAgentRunning: true)
+            XCTAssertEqual(outcome, .localHTTPUnreachable)
+        }
+        XCTAssertEqual(addCount(fake.log), 0)
+        XCTAssertEqual(try deviceCount(fake.devices), 0)
+
+        // The real probe agrees that nothing answers on port 1.
+        let answers = await LocalMacPairing.localHTTPAnswers(URL(string: "http://127.0.0.1:1")!, timeout: 1)
+        XCTAssertFalse(answers)
+    }
+
+    func testNonLoopbackListenNeverMintsADevice() async throws {
+        let root = try makeTempDir()
+        let fake = try makeFakePlanloopd(in: root)
+        let base = makeConfig(root: root)
+        let config = DaemonConfiguration(
+            exeatStateDir: base.exeatStateDir,
+            musterbookHome: base.musterbookHome,
+            planloopHome: base.planloopHome,
+            planloopListen: "127.0.0.1@evil.example:7878",
+            runtimeDir: base.runtimeDir
+        )
+        let pairer = LocalMacAutoPairer(configuration: config, planloopd: fake.binary, environment: [:], httpAnswers: { _ in true })
+        let outcome = await pairer.pairIfNeeded(store: unpairedStore(), localAgentRunning: true)
+        XCTAssertEqual(outcome, .notLoopback)
+        XCTAssertEqual(addCount(fake.log), 0)
+    }
+
+    func testHangingDevicesAddTimesOutEvenWhenStdoutStaysOpen() async throws {
+        let root = try makeTempDir()
+        let fake = try makeFakePlanloopd(in: root, hangOnAdd: true)
+        let started = Date()
+        do {
+            _ = try await LocalMacPairing.makeLocalAdminDevice(
+                planloopd: fake.binary,
+                configuration: makeConfig(root: root, port: 7878),
+                environment: ["PATH": "/usr/bin:/bin"],
+                timeout: 1
+            )
+            XCTFail("expected a timeout")
+        } catch {
+            XCTAssertEqual(error as? LocalMacPairing.Failure, .timedOut)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+    }
+
+    func testE2ESuccessfulAutoPairKeepsItsDeviceAndPairedStoreIsLeftAlone() async throws {
+        guard let binary = realPlanloopd() else { throw XCTSkip("no planloopd binary available for the isolated E2E test") }
+        let root = try makeTempDir()
+        let bundle = root.appendingPathComponent("Kip.app", isDirectory: true)
+        let helpers = bundle.appendingPathComponent("Contents/Helpers", isDirectory: true)
+        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: binary, to: helpers.appendingPathComponent("planloopd"))
+        for name in ["exeat", "musterbook"] {
+            let bin = helpers.appendingPathComponent(name)
+            try "#!/bin/sh\nsleep 600\n".write(to: bin, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        }
+        let socketDir = URL(fileURLWithPath: "/tmp/kipap-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: socketDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: socketDir) }
+        let socket = socketDir.appendingPathComponent("planloop.sock")
+        let port = try freePort()
+        let config = makeConfig(root: root, port: port, socket: socket, healthTimeout: .seconds(15))
+        let environment = [
+            "PATH": "/usr/bin:/bin",
+            "HOME": root.path,
+            "PLANLOOP_HOME": config.planloopHome.path,
+            "PLANLOOP_SOCKET": socket.path,
+            "PLANLOOP_LISTEN": "127.0.0.1:\(port)",
+        ]
+        let manager = LocalDaemonManager(
+            configuration: config,
+            locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: environment),
+            launcher: LiveDaemonProcessLauncher()
+        )
+        await manager.startAll()
+        XCTAssertTrue(manager.status.state(for: .planloopd).isRunning)
+
+        let url = try XCTUnwrap(LocalMacPairing.localURL(listen: config.planloopListen))
+        let answers = await LocalMacPairing.localHTTPAnswers(url)
+        XCTAssertTrue(answers, "a running planloopd answers on its loopback HTTP address")
+
+        let pairer = LocalMacAutoPairer(configuration: config, planloopd: helpers.appendingPathComponent("planloopd"), environment: environment)
+        let store = unpairedStore()
+        let outcome = await pairer.pairIfNeeded(store: store, localAgentRunning: true)
+        XCTAssertEqual(outcome, .paired)
+        XCTAssertTrue(store.isSetUp)
+        XCTAssertEqual(store.address?.url, url)
+
+        func listedDevices() throws -> [[String: Any]] {
+            let text = try String(contentsOf: socketDir.appendingPathComponent("devices.json"), encoding: .utf8)
+            let object = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+            return object?["devices"] as? [[String: Any]] ?? []
+        }
+        XCTAssertEqual(try listedDevices().count, 1, "a successful auto-pair keeps its device")
+
+        // Already paired: nothing new is minted.
+        let again = await pairer.pairIfNeeded(store: store, localAgentRunning: true)
+        XCTAssertEqual(again, .skipped)
+        XCTAssertEqual(try listedDevices().count, 1)
+
+        store.stop()
         await manager.stopAll()
     }
 

@@ -941,20 +941,6 @@ public final class LocalDaemonManager {
         self.states = Dictionary(uniqueKeysWithValues: DaemonKind.allCases.map { ($0, .stopped) })
     }
 
-    /// This Mac's own admin address on the local agent, made with
-    /// "planloopd devices add --name <this Mac> --admin" (the README's manual step for pairing
-    /// the Mac itself). Uses the same binary and paths Kip uses for the local agent.
-    public func makeLocalAdminAddress() async throws -> AgentAddress {
-        guard let planloopd = locator.locate(.planloopd) else {
-            throw LocalMacPairing.Failure.commandFailed(-1)
-        }
-        return try await LocalMacPairing.makeLocalAdminAddress(
-            planloopd: planloopd,
-            configuration: configuration,
-            environment: locator.environment
-        )
-    }
-
     /// Starts all three helpers in dependency order (exeat -> musterbook -> planloopd).
     /// Safe to call repeatedly; already-running helpers are adopted without spawning duplicates.
     public func startAll() async {

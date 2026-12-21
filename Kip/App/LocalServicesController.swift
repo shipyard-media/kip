@@ -17,8 +17,7 @@ final class LocalServicesController {
     private(set) var demoStatus: LocalServicesStatus = .allRunning
     private(set) var startAtLogin: Bool = false
     private(set) var loginItemError: String?
-    /// True while an auto-pair attempt runs, so overlapping attempts never add two devices.
-    private var localPairingInFlight = false
+    private let autoPairer: LocalMacAutoPairer?
 
     var status: LocalServicesStatus {
         if isDemo { return demoStatus }
@@ -30,12 +29,18 @@ final class LocalServicesController {
         self.isDemo = demo
         if demo {
             self.manager = nil
+            self.autoPairer = nil
             self.startAtLogin = true
         } else {
             let config = DaemonConfiguration.standard(environment: environment)
             let locator = DaemonBinaryLocator(environment: environment)
             let mgr = LocalDaemonManager(configuration: config, locator: locator)
             self.manager = mgr
+            self.autoPairer = LocalMacAutoPairer(
+                configuration: config,
+                planloopd: locator.locate(.planloopd),
+                environment: locator.environment
+            )
             self.startAtLogin = SMAppService.mainApp.status == .enabled
             self.terminateObserver = NotificationCenter.default.addObserver(
                 forName: NSApplication.willTerminateNotification,
@@ -64,25 +69,13 @@ final class LocalServicesController {
     /// so a fresh install opens straight into the working Mac experience instead of
     /// "Pair with Your Mac". Does nothing in demo mode, when an agent is already paired, when
     /// the person chose Disconnect on this Mac, or while the local agent isn't running.
+    /// See LocalMacAutoPairer for the checks before a device is minted, retry bounding, and
+    /// cleanup of a device whose pairing didn't complete.
     func pairWithLocalAgentIfNeeded(store: ChatStore) async {
-        guard !isDemo, let manager, store.persistsAddress, !localPairingInFlight else { return }
-        localPairingInFlight = true
-        defer { localPairingInFlight = false }
+        guard !isDemo, let autoPairer, store.persistsAddress else { return }
         let running = status.state(for: .planloopd).isRunning
-        guard LocalMacAutoPair.decide(
-            isPaired: store.isSetUp,
-            disconnectedByUser: store.localAgentDisconnectedByUser,
-            localAgentRunning: running
-        ) == .pair else { return }
-        let disconnectsBefore = store.localDisconnectCount
-        do {
-            let address = try await manager.makeLocalAdminAddress()
-            // The person may have paired by hand, or disconnected, while the device was made.
-            guard store.localDisconnectCount == disconnectsBefore else { return }
-            try await store.connectIfUnpaired(to: address)
-        } catch {
-            // Leave the pairing screen as it is; the person can still pair by hand.
-        }
+        autoPairer.noteLocalAgentRunning(running)
+        await autoPairer.pairIfNeeded(store: store, localAgentRunning: running)
     }
 
     func restart() async {
