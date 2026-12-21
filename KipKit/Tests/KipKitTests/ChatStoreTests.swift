@@ -197,6 +197,154 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(store.messages["a"]?.filter { $0.role == .assistant }.map(\.text), ["Checking that now.", "Here's what I found."])
     }
 
+    func testAgentAgyTurnDoesNotDuplicateStreamedReplyOnFinalContent() {
+        let store = ChatStore()
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "agent.agy", state: "running", ok: nil, summary: nil, agent: "Antigravity"))
+        XCTAssertEqual(store.activity["c"], "agent.agy")
+        XCTAssertEqual(store.activityAgent["c"], "Antigravity")
+
+        store.apply(.message(conv: "c", run: "r", delta: "All tests ", content: nil))
+        store.apply(.message(conv: "c", run: "r", delta: "passed.\n", content: nil))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "agent.agy", state: "done", ok: true, summary: "ok", agent: "Antigravity"))
+        XCTAssertNil(store.activity["c"])
+        XCTAssertNil(store.activityAgent["c"])
+        let steps = store.work(in: "c", run: "r")
+        XCTAssertEqual(steps.count, 1)
+        XCTAssertTrue(steps.allSatisfy(\.finished))
+        XCTAssertEqual(steps.first?.ok, true)
+
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "All tests passed."))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "success")))
+
+        let msgs = store.messages["c"] ?? []
+        XCTAssertEqual(msgs.map(\.text), ["All tests passed."])
+        XCTAssertEqual(msgs.map(\.status), [.sent])
+    }
+
+    func testMultiChunkDeltasWithWhitespaceAndCRLFDoNotDuplicateAfterToolDone() {
+        let store = ChatStore()
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "agent.agy", state: "running", ok: nil, summary: nil))
+        store.apply(.message(conv: "c", run: "r", delta: "  Line one\r\n", content: nil))
+        store.apply(.message(conv: "c", run: "r", delta: "Line two\r\n  ", content: nil))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "agent.agy", state: "done", ok: true, summary: nil))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "Line one\nLine two"))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "success")))
+
+        let msgs = store.messages["c"] ?? []
+        XCTAssertEqual(msgs.map(\.text), ["Line one\nLine two"])
+        XCTAssertEqual(msgs.map(\.status), [.sent])
+    }
+
+    func testAgentAgyTurnWithAppendedNoteLinesReplacesStreamedReply() {
+        let store = ChatStore()
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "agent.agy", state: "running", ok: nil, summary: nil))
+        store.apply(.message(conv: "c", run: "r", delta: "I'll check back on the deploy.\n", content: nil))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "agent.agy", state: "done", ok: true, summary: nil))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "I'll check back on the deploy.\n\nReminder set for 3:00 PM."))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "success")))
+
+        let msgs = store.messages["c"] ?? []
+        XCTAssertEqual(msgs.map(\.text), ["I'll check back on the deploy.\n\nReminder set for 3:00 PM."])
+        XCTAssertEqual(msgs.map(\.status), [.sent])
+    }
+
+    func testToolClosedStreamedReplyReplacedByTrimmedAndAppendedFinalContent() {
+        let store = ChatStore()
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "agent.agy", state: "running", ok: nil, summary: nil))
+        store.apply(.message(conv: "c", run: "r", delta: "  Line one\r\nLine two\r\n", content: nil))
+        // A mid-stream non-terminal tool event closes the streaming row into .sent.
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "agent.agy", state: "running", ok: nil, summary: nil))
+        XCTAssertEqual(store.messages["c"]?.last?.status, .sent)
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "agent.agy", state: "done", ok: true, summary: nil))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "Line one\nLine two\n\nReminder set for 3:00 PM."))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "success")))
+
+        let msgs = store.messages["c"] ?? []
+        XCTAssertEqual(msgs.map(\.text), ["Line one\nLine two\n\nReminder set for 3:00 PM."])
+        XCTAssertEqual(msgs.map(\.status), [.sent])
+    }
+
+    func testPreToolCommentaryAndDistinctPostToolFinalContentWithoutPostDeltasKept() {
+        let store = ChatStore()
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.message(conv: "c", run: "r", delta: "Let me check the files.", content: nil))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "exeat.read", state: "started", ok: nil, summary: nil))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "exeat.read", state: "finished", ok: true, summary: nil))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "The config looks good."))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "success")))
+
+        let msgs = store.messages["c"] ?? []
+        XCTAssertEqual(msgs.map(\.text), ["Let me check the files.", "The config looks good."])
+        XCTAssertEqual(msgs.map(\.status), [.sent, .sent])
+    }
+
+    func testPreToolWordPrefixAndDistinctPostToolFinalContentBothKept() {
+        let store = ChatStore()
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.message(conv: "c", run: "r", delta: "Checking", content: nil))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "exeat.exec", state: "started", ok: nil, summary: nil))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "exeat.exec", state: "finished", ok: true, summary: nil))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "Checking the logs showed no errors."))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "success")))
+
+        let msgs = store.messages["c"] ?? []
+        XCTAssertEqual(msgs.map(\.text), ["Checking", "Checking the logs showed no errors."])
+        XCTAssertEqual(msgs.map(\.status), [.sent, .sent])
+    }
+
+    func testFinalContentWithSegmentAfterToolDoneDeduplicatesUnsegmentedStream() {
+        let store = ChatStore()
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "agent.agy", state: "running", ok: nil, summary: nil))
+        store.apply(.message(conv: "c", run: "r", delta: "Build succeeded.\n", content: nil))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "agent.agy", state: "running", ok: nil, summary: nil))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "agent.agy", state: "done", ok: true, summary: nil))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "Build succeeded.", segment: 1))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "success")))
+
+        let msgs = store.messages["c"] ?? []
+        XCTAssertEqual(msgs.map(\.text), ["Build succeeded."])
+        XCTAssertEqual(msgs.map(\.segment), [1])
+        XCTAssertEqual(msgs.map(\.status), [.sent])
+    }
+
+    func testContentDoesNotMatchNotifyOrFileAttachmentRows() {
+        let store = ChatStore()
+        let attachment = Attachment(id: "att_1", name: "shot.png", type: "image/png", size: 512, kind: .image)
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.notify(conv: "c", run: "r", message: "Done"))
+        store.apply(.file(conv: "c", run: "r", tc: "tc_file", text: "Summary", attachments: [attachment]))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "Done"))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "Summary", segment: 1))
+
+        let msgs = store.messages["c"] ?? []
+        XCTAssertEqual(msgs.count, 4)
+        XCTAssertEqual(msgs.filter(ReplySegments.isReplyText).map(\.text), ["Done", "Summary"])
+    }
+
+    func testAgentAgyReplyIsNotDuplicatedWhenAScheduleCardFollowsIt() async {
+        let agent = FakeAgent()
+        agent.stubbedHistory["a"] = ConversationHistory(id: "a", messages: [])
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        store.apply(.run(RunInfo(id: "r", conv: "a", state: "running")))
+        store.apply(.tool(conv: "a", run: "r", tc: "tc_1", tool: "agent.agy", state: "running", ok: nil, summary: nil))
+        store.apply(.message(conv: "a", run: "r", delta: "I'll remind you.\n", content: nil))
+        store.apply(.tool(conv: "a", run: "r", tc: "tc_2", tool: "schedule.add", state: "started", ok: nil, summary: nil))
+        store.apply(.schedule(change: "added", item: ScheduledItem(id: "s1", conv: "a", kind: .reminder, text: "Reminder set for 9 AM."), run: "r"))
+        store.apply(.tool(conv: "a", run: "r", tc: "tc_2", tool: "schedule.add", state: "finished", ok: true, summary: nil))
+        store.apply(.tool(conv: "a", run: "r", tc: "tc_1", tool: "agent.agy", state: "done", ok: true, summary: nil))
+        store.apply(.message(conv: "a", run: "r", delta: nil, content: "I'll remind you.\n\nReminder set for 9 AM."))
+        store.apply(.run(RunInfo(id: "r", conv: "a", state: "success")))
+        let list = store.messages["a"] ?? []
+        XCTAssertEqual(list.filter(\.isScheduleCard).count, 1)
+        XCTAssertEqual(list.filter(ReplySegments.isReplyText).map(\.text), ["I'll remind you.\n\nReminder set for 9 AM."])
+    }
+
     func testAFailedRunLeavesItsError() {
         let store = ChatStore()
         store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))

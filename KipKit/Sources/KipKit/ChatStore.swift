@@ -29,6 +29,13 @@ public final class ChatStore {
     /// Runs seen waiting behind another run (a queued event, a queued receipt, or history's
     /// queued list). When one of these starts, it is a follow-up being promoted, not a new send.
     @ObservationIgnored private var queuedRuns: Set<String> = []
+    /// Assistant reply rows closed by a tool event rather than settled by their own content event.
+    @ObservationIgnored private var toolClosedMessages: Set<String> = []
+    /// Runs where a subscription-agent tool (`agent.agy`, `agent.<agent>`) ran. That tool wraps the
+    /// whole reply, so text streamed while it ran is the reply itself, not pre-tool commentary.
+    @ObservationIgnored private var subscriptionAgentRuns: Set<String> = []
+    /// Tool-closed reply rows whose text streamed while a subscription-agent tool was running.
+    @ObservationIgnored private var agentStreamedMessages: Set<String> = []
     /// What the agent is doing right now in a conversation ("Using shell.exec").
     public private(set) var activity: [String: String] = [:]
     /// What the agent did in each conversation, reply by reply, oldest first.
@@ -228,6 +235,9 @@ public final class ChatStore {
         opened = []
         approvals = []
         timedOut = []
+        toolClosedMessages = []
+        subscriptionAgentRuns = []
+        agentStreamedMessages = []
         // The previous Mac's reminders: its list, and whether it was read.
         pairing += 1
         scheduled = []
@@ -409,6 +419,9 @@ public final class ChatStore {
         thumbnails = [:]
         outgoing = [:]
         files = [:]
+        toolClosedMessages = []
+        subscriptionAgentRuns = []
+        agentStreamedMessages = []
         pairing += 1
         scheduled = []
         scheduleLoaded = false
@@ -1129,6 +1142,9 @@ public final class ChatStore {
     /// Drops everything kept about a conversation that no longer exists.
     private func forget(_ conv: String) {
         conversations.removeAll { $0.id == conv }
+        if let ids = messages[conv]?.map(\.id) { toolClosedMessages.subtract(ids) }
+        if let ids = messages[conv]?.map(\.id) { agentStreamedMessages.subtract(ids) }
+        if let runs = messages[conv]?.compactMap(\.run) { subscriptionAgentRuns.subtract(runs) }
         messages[conv] = nil
         opened.remove(conv)
         activeRuns[conv] = nil
@@ -1390,7 +1406,8 @@ public final class ChatStore {
             receiveUserMessage(conv: conv, run: run, content: content, attachments: attachments, scheduled: scheduled)
         case .tool(let conv, let run, let tc, let tool, let target, let state, let ok, _, let agent):
             guard let conv else { return }
-            if state == "finished" {
+            let isTerminal = state == "finished" || state == "done"
+            if isTerminal {
                 activity[conv] = nil
                 activityAgent[conv] = nil
             } else {
@@ -1398,12 +1415,18 @@ public final class ChatStore {
                 activity[conv] = tool
                 if let agent { activityAgent[conv] = agent }
             }
+            // Text closed by this event streamed before this tool, so it belongs to the agent
+            // only if an `agent.*` tool was already running for the run.
+            let agentWasRunning = run.map { subscriptionAgentRuns.contains($0) } ?? false
+            if let run, tool.hasPrefix("agent.") {
+                subscriptionAgentRuns.insert(run)
+            }
             // Close any streaming segment before noting a tool event, which is the fallback
             // for planloop versions that don't send segment or intermediate content.
             if let run {
-                closeSegment(run: run, in: conv)
+                closeSegment(run: run, in: conv, byTool: true, duringAgent: agentWasRunning)
             }
-            note(step: tool, tc: tc, run: run, target: target, finished: state == "finished", ok: ok, agent: agent, in: conv)
+            note(step: tool, tc: tc, run: run, target: target, finished: isTerminal, ok: ok, agent: agent, in: conv)
         case .approval(let approval):
             let known = approvals.first { $0.id == approval.id }
             approvals.removeAll { $0.id == approval.id }
@@ -1579,7 +1602,7 @@ public final class ChatStore {
 
     private func receive(conv: String, run: String, delta: String?, content: String?, segment: Int?) {
         var list = messages[conv] ?? []
-        var streaming = list.lastIndex { $0.run == run && $0.role == .assistant && $0.status == .streaming }
+        var streaming = list.lastIndex { $0.run == run && ReplySegments.isReplyText($0) && $0.status == .streaming }
 
         // If a delta arrives for a different segment, close the current streaming message first.
         // Scoped to delta events so a late content for an earlier segment can't split a newer one.
@@ -1589,34 +1612,42 @@ public final class ChatStore {
            let newSegment = segment,
            existingSegment != newSegment {
             closeSegment(run: run, in: &list)
-            streaming = list.lastIndex { $0.run == run && $0.role == .assistant && $0.status == .streaming }
+            streaming = list.lastIndex { $0.run == run && ReplySegments.isReplyText($0) && $0.status == .streaming }
         }
 
         if let content {
             // Content event closes one segment.
             if let i = streaming,
                segment == nil || list[i].segment == nil || list[i].segment == segment {
-                list[i].text = content
-                list[i].status = .sent
-                list[i].segment = segment ?? list[i].segment
+                settleReplyRow(at: i, in: &list, content: content, segment: segment)
             } else if let segment {
                 // For an intermediate or final content with a segment, look for an existing
                 // message with that segment to replace (idempotent for duplicates).
                 if let existingIdx = list.firstIndex(where: {
-                    $0.run == run && $0.role == .assistant && $0.segment == segment
+                    $0.run == run && ReplySegments.isReplyText($0) && $0.segment == segment
                 }) {
-                    list[existingIdx].text = content
-                    list[existingIdx].status = .sent
+                    settleReplyRow(at: existingIdx, in: &list, content: content, segment: segment)
+                } else if let lastIdx = lastReplyIndex(of: run, in: list),
+                          list[lastIdx].segment == nil,
+                          reconciles(list, lastIdx, with: content) {
+                    // The streamed text of this segment, closed by a tool event (for example
+                    // `agent.agy` done) before its final content arrived.
+                    settleReplyRow(at: lastIdx, in: &list, content: content, segment: segment)
                 } else if !list.contains(where: {
-                    $0.run == run && $0.role == .assistant && $0.kind == .message && $0.text == content && $0.segment == nil
+                    $0.run == run && ReplySegments.isReplyText($0) && $0.text == content && $0.segment == nil
                 }) {
                     // Only append if no matching history/unsegmented row already holds this text.
                     let message = ChatMessage(id: messageID(run: run, segment: segment, in: list), role: .assistant, text: content, run: run, date: Date(), segment: segment)
                     list.insert(message, at: insertionIndex(for: run, in: list))
                 }
             } else {
-                // No segment: dedupe by text, like before.
-                if !list.contains(where: { $0.run == run && $0.role == .assistant && $0.kind == .message && $0.text == content }) {
+                // No segment: when the run's last reply text is the streamed text this content
+                // finishes (closed early by a tool event such as `agent.agy` done), settle that
+                // row in place. Otherwise dedupe by exact text, like before.
+                if let lastIdx = lastReplyIndex(of: run, in: list),
+                   reconciles(list, lastIdx, with: content) {
+                    settleReplyRow(at: lastIdx, in: &list, content: content, segment: nil)
+                } else if !list.contains(where: { $0.run == run && ReplySegments.isReplyText($0) && $0.text == content }) {
                     let message = ChatMessage(id: messageID(run: run, segment: nil, in: list), role: .assistant, text: content, run: run, date: Date())
                     list.insert(message, at: insertionIndex(for: run, in: list))
                 }
@@ -1631,6 +1662,60 @@ public final class ChatStore {
             }
         }
         messages[conv] = list
+    }
+
+    /// Index of the run's last assistant reply-text row. Cards, files, or notes placed after it
+    /// (for example a schedule card) don't change which row a final content finishes.
+    private func lastReplyIndex(of run: String, in list: [ChatMessage]) -> Int? {
+        list.lastIndex(where: { $0.run == run && ReplySegments.isReplyText($0) })
+    }
+
+    /// Whether final `content` finishes the reply row at `index` instead of adding a new one:
+    /// the row was closed by a tool event, and the content is the same text apart from
+    /// surrounding whitespace/line endings, or (when the text streamed while a subscription-agent tool ran) the streamed text
+    /// followed by appended lines. A row settled by its own intermediate content reconciles only
+    /// when the content repeats it apart from surrounding whitespace.
+    private func reconciles(_ list: [ChatMessage], _ index: Int, with content: String) -> Bool {
+        let row = list[index]
+        guard row.status == .sent else { return false }
+        if toolClosedMessages.contains(row.id) {
+            if Self.matchesNormalizedReply(row.text, content) { return true }
+            return agentStreamedMessages.contains(row.id)
+                && Self.isPrefixWithNewlineAppend(prefix: row.text, full: content)
+        }
+        return row.text != content && Self.matchesNormalizedReply(row.text, content)
+    }
+
+    private func settleReplyRow(at index: Int, in list: inout [ChatMessage], content: String, segment: Int?) {
+        list[index].text = content
+        list[index].status = .sent
+        list[index].segment = segment ?? list[index].segment
+        toolClosedMessages.remove(list[index].id)
+        agentStreamedMessages.remove(list[index].id)
+    }
+
+    private static func normalizedReplyText(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func matchesNormalizedReply(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs == rhs { return true }
+        let a = normalizedReplyText(lhs)
+        let b = normalizedReplyText(rhs)
+        return !a.isEmpty && a == b
+    }
+
+    private static func isPrefixWithNewlineAppend(prefix existing: String, full content: String) -> Bool {
+        let trimmedExisting = normalizedReplyText(existing)
+        let trimmedContent = normalizedReplyText(content)
+        guard !trimmedExisting.isEmpty,
+              trimmedContent.count > trimmedExisting.count,
+              trimmedContent.hasPrefix(trimmedExisting) else { return false }
+        let remainder = trimmedContent.dropFirst(trimmedExisting.count)
+        let afterSpaces = remainder.drop { $0 == " " || $0 == "\t" }
+        return afterSpaces.first?.isNewline == true
     }
 
     /// Something the agent sent you. It goes before the reply it's still writing, which is
@@ -1651,27 +1736,31 @@ public final class ChatStore {
     /// Closes the current streaming message for a run in `list`: marks it sent if non-empty,
     /// removes it if whitespace-only. Returns true when `list` changed.
     @discardableResult
-    private func closeSegment(run: String, in list: inout [ChatMessage]) -> Bool {
-        guard let i = list.lastIndex(where: { $0.run == run && $0.role == .assistant && $0.status == .streaming }) else { return false }
+    private func closeSegment(run: String, in list: inout [ChatMessage], byTool: Bool = false, duringAgent: Bool = false) -> Bool {
+        guard let i = list.lastIndex(where: { $0.run == run && ReplySegments.isReplyText($0) && $0.status == .streaming }) else { return false }
         if list[i].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             list.remove(at: i)
         } else {
             list[i].status = .sent
+            if byTool {
+                toolClosedMessages.insert(list[i].id)
+                if duringAgent { agentStreamedMessages.insert(list[i].id) }
+            }
         }
         return true
     }
 
     /// Closes the current streaming message for a run in `conv`.
-    private func closeSegment(run: String, in conv: String) {
+    private func closeSegment(run: String, in conv: String, byTool: Bool = false, duringAgent: Bool = false) {
         guard var list = messages[conv] else { return }
-        guard closeSegment(run: run, in: &list) else { return }
+        guard closeSegment(run: run, in: &list, byTool: byTool, duringAgent: duringAgent) else { return }
         messages[conv] = list
     }
 
     private func finish(run: String, in conv: String) {
         guard var list = messages[conv] else { return }
         for i in list.indices.reversed() where list[i].run == run && list[i].status == .streaming {
-            if list[i].role == .assistant && list[i].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if ReplySegments.isReplyText(list[i]) && list[i].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 list.remove(at: i)
             } else {
                 list[i].status = .sent
