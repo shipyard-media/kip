@@ -4,6 +4,11 @@ import SwiftUI
 struct ProfileFooter: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
+    /// Turns clicks on the bar into opening and closing the menu. See `PopoverToggle`.
+    @State private var toggle = PopoverToggle()
+    /// The menu's GitHub line, kept between openings so the menu opens on what it showed last
+    /// rather than "Not connected" until the Mac answers.
+    @State private var github: GitHubConnection?
 
     /// On iPhone the Search field sits at the bottom of the screen, right under the profile
     /// bar, so a popover opening downward from the bar lands on it and gets clipped. There the
@@ -18,7 +23,6 @@ struct ProfileFooter: View {
     }
 
     var body: some View {
-        @Bindable var navigator = navigator
         #if os(macOS)
         let name = ProfileSummary.name(profile: store.profile, localFullName: NSFullUserName())
         let status = ProfileStatus(connection: store.connection, isMac: true)
@@ -27,9 +31,7 @@ struct ProfileFooter: View {
         let status = ProfileStatus(connection: store.connection, isMac: false)
         #endif
         let words = ProfileSummary.statusWords(status)
-        Button {
-            navigator.showingProfileMenu = true
-        } label: {
+        Button(action: activated) {
             HStack {
                 ProfileAvatar(name: name, seed: store.profile?.userID ?? "")
                 VStack(alignment: .leading, spacing: 2) {
@@ -49,6 +51,11 @@ struct ProfileFooter: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        #if os(macOS)
+        // Opens and closes the menu on mouse-down, like a menu, rather than waiting for the
+        // button's mouse-up.
+        .background(MouseDownReporter(onMouseDown: pressed))
+        #endif
         // Its own background on every platform, so nothing behind the bar can show through.
         // It reaches under the home indicator on iPhone.
         .background {
@@ -62,7 +69,7 @@ struct ProfileFooter: View {
         .accessibilityLabel("\(name), \(words)")
         .accessibilityHint("Opens Settings and connection details.")
         .modifier(ProfileMenuPresentation(name: name, status: status, asSheet: showsMenuAsSheet,
-                                          isPresented: $navigator.showingProfileMenu,
+                                          isPresented: menuShown, github: $github,
                                           onDismiss: openSettingsAfterMenu))
         .task {
             // AppKit and iPadOS split-view skip presenting a popover whose binding starts true
@@ -74,6 +81,47 @@ struct ProfileFooter: View {
             guard !Task.isCancelled else { return }
             navigator.showingProfileMenu = true
         }
+    }
+
+    /// Whether the menu shows. When the popover closes itself (a click outside it, Escape),
+    /// `toggle` hears when, so the click that closed it doesn't open it again.
+    private var menuShown: Binding<Bool> {
+        Binding {
+            navigator.showingProfileMenu
+        } set: { shown in
+            if !shown, navigator.showingProfileMenu { toggle.popoverClosedItself(at: Self.now) }
+            navigator.showingProfileMenu = shown
+        }
+    }
+
+    /// The button's action: a click's mouse-up, the keyboard, VoiceOver or a tap.
+    private func activated() {
+        #if os(macOS)
+        let release = NSApp.currentEvent.flatMap { $0.type == .leftMouseUp ? $0.timestamp : nil }
+        #else
+        let release: TimeInterval? = nil
+        #endif
+        if let shown = toggle.activated(pointerReleaseAt: release, isPresented: navigator.showingProfileMenu) {
+            navigator.showingProfileMenu = shown
+        }
+    }
+
+    #if os(macOS)
+    private func pressed(_ event: NSEvent) {
+        if let shown = toggle.pressBegan(at: event.timestamp, isPresented: navigator.showingProfileMenu) {
+            navigator.showingProfileMenu = shown
+        }
+    }
+    #endif
+
+    /// The time of what's happening now, on `NSEvent.timestamp`'s clock: the event being
+    /// handled when there is one, so everything one click causes has the same time.
+    private static var now: TimeInterval {
+        #if os(macOS)
+        NSApp.currentEvent?.timestamp ?? ProcessInfo.processInfo.systemUptime
+        #else
+        ProcessInfo.processInfo.systemUptime
+        #endif
     }
 
     /// Opens Settings once the profile popover has finished closing. On iPhone and iPad,
@@ -105,13 +153,14 @@ private struct ProfileMenuPresentation: ViewModifier {
     let status: ProfileStatus
     let asSheet: Bool
     @Binding var isPresented: Bool
+    @Binding var github: GitHubConnection?
     let onDismiss: () -> Void
 
     func body(content: Content) -> some View {
         #if os(iOS)
         if asSheet {
             content.sheet(isPresented: $isPresented) {
-                ProfileMenu(name: name, status: status, fillsWidth: true)
+                ProfileMenu(name: name, status: status, github: $github, fillsWidth: true)
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
                     // Runs once the sheet has left the screen, after it closes.
@@ -119,7 +168,7 @@ private struct ProfileMenuPresentation: ViewModifier {
             }
         } else {
             content.popover(isPresented: $isPresented, arrowEdge: .top) {
-                ProfileMenu(name: name, status: status)
+                ProfileMenu(name: name, status: status, github: $github)
                     // The iPad sidebar can report a compact width, where a popover would
                     // otherwise turn into a sheet.
                     .presentationCompactAdaptation(.popover)
@@ -129,11 +178,61 @@ private struct ProfileMenuPresentation: ViewModifier {
         }
         #else
         content.popover(isPresented: $isPresented, arrowEdge: .top) {
-            ProfileMenu(name: name, status: status)
+            ProfileMenu(name: name, status: status, github: $github)
         }
         #endif
     }
 }
+
+#if os(macOS)
+/// Reports each left mouse-down inside its bounds as it happens, before the view under it
+/// handles it, and passes it on. Sits behind the profile bar; it never takes clicks itself.
+private struct MouseDownReporter: NSViewRepresentable {
+    let onMouseDown: (NSEvent) -> Void
+
+    func makeNSView(context: Context) -> ReporterView { ReporterView() }
+
+    func updateNSView(_ view: ReporterView, context: Context) { view.onMouseDown = onMouseDown }
+
+    static func dismantleNSView(_ view: ReporterView, coordinator: ()) { view.stop() }
+
+    final class ReporterView: NSView {
+        var onMouseDown: ((NSEvent) -> Void)?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil { stop() } else { start() }
+        }
+
+        private func start() {
+            guard monitor == nil else { return }
+            // Mouse events arrive on the main thread.
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                MainActor.assumeIsolated { self?.report(event) }
+                return event
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        private func report(_ event: NSEvent) {
+            // Only a click this window takes: not one under a sheet or an alert, and not one
+            // while the sidebar is hidden.
+            guard let window, event.window === window, window.attachedSheet == nil,
+                  NSApp.modalWindow == nil, !isHiddenOrHasHiddenAncestor,
+                  visibleRect.contains(convert(event.locationInWindow, from: nil))
+            else { return }
+            onMouseDown?(event)
+        }
+    }
+}
+#endif
 
 struct ProfileAvatar: View {
     let name: String
@@ -165,9 +264,10 @@ struct ProfileMenu: View {
     #endif
     let name: String
     let status: ProfileStatus
+    /// Kept by the footer, so it lasts from one opening to the next.
+    @Binding var github: GitHubConnection?
     /// True in the iPhone sheet, where the menu stretches to the sheet's width.
     var fillsWidth = false
-    @State private var github: GitHubConnection?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
