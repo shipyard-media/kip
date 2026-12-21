@@ -2044,7 +2044,7 @@ final class LocalDaemonsTests: XCTestCase {
     private static let subSecretItem = "  - id: claude-subscription\n    kind: claude-subscription\n    env: CLAUDE_CODE_OAUTH_TOKEN\n    header: authorization\n"
 
     func testNestedRoutesActionDoesNotOverrideHostAction() throws {
-        let routes = "    routes:\n      - path: /blocked\n        action: deny"
+        let routes = "    routes:\n      - prefix_path: /blocked\n        action: deny"
         let anthropic = Self.subscriptionPolicy(
             secrets: Self.subSecretItem + Self.anthropicSecretItem,
             hosts: "  - host: api.anthropic.com\n    action: allow\n    secrets: [\"claude-subscription\"]\n" + routes
@@ -2062,7 +2062,7 @@ final class LocalDaemonsTests: XCTestCase {
         // A nested routes allow must not turn a denied host into an allow host.
         let denied = Self.subscriptionPolicy(
             secrets: Self.subSecretItem + Self.anthropicSecretItem,
-            hosts: "  - host: api.anthropic.com\n    action: deny\n    secrets: [\"claude-subscription\"]\n    routes:\n      - path: /open\n        action: allow"
+            hosts: "  - host: api.anthropic.com\n    action: deny\n    secrets: [\"claude-subscription\"]\n    routes:\n      - prefix_path: /open\n        action: allow"
         )
         if let out = try generatedPolicy(from: denied) {
             // The host is denied, so an emptied list there is not an open pass-through.
@@ -2255,6 +2255,62 @@ final class LocalDaemonsTests: XCTestCase {
         XCTAssertTrue(reason.contains("sandbox policy"), reason)
         XCTAssertFalse(FileManager.default.fileExists(atPath: ExeatPlanloopPolicy.managedPolicyURL(stateDir: config.exeatStateDir).path))
         await manager.stopAll()
+    }
+
+    // MARK: - Review 6434159370 (deny host with allow/ask routes)
+
+    func testDeniedHostWithNonDenyRouteIsNotTreatedAsDenied() throws {
+        let secrets = Self.subSecretItem + Self.anthropicSecretItem
+        for routeAction in ["allow", "ask"] {
+            let routes = "    routes:\n      - prefix_path: /v1/open\n        action: \(routeAction)"
+            let other = Self.subscriptionPolicy(
+                secrets: secrets,
+                hosts: "  - host: example.com\n    action: deny\n    secrets: [\"claude-subscription\"]\n" + routes
+            )
+            XCTAssertNil(try generatedPolicy(from: other), "example.com deny + route \(routeAction)")
+            XCTAssertFalse(
+                ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - host: example.com\n    action: deny\n    secrets: []\n" + routes + "\n"),
+                "guard: example.com deny + route \(routeAction)"
+            )
+
+            let anthropic = Self.subscriptionPolicy(
+                secrets: secrets,
+                hosts: "  - host: api.anthropic.com\n    action: deny\n    secrets: [\"claude-subscription\"]\n" + routes
+            )
+            let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+            try writePolicy(anthropic, stateDir: state)
+            let validator = realExeatBinary().map { ExeatPlanloopPolicy.exeatPolicyValidator(executable: URL(fileURLWithPath: $0)) }
+            guard case .ready(let chosen) = ExeatPlanloopPolicy.prepare(stateDir: state, validator: validator) else {
+                return XCTFail("api.anthropic.com deny + route \(routeAction) should bind anthropic")
+            }
+            XCTAssertEqual(chosen.lastPathComponent, "planloop.yaml")
+            let out = flowView(try String(contentsOf: chosen, encoding: .utf8))
+            assertNoSubscription(out, "anthropic deny + route \(routeAction)")
+            XCTAssertTrue(out.contains("secrets: [anthropic]") || out.contains("secrets: [\"anthropic\"]"), out)
+            XCTAssertTrue(ExeatPlanloopPolicy.secretIDs(in: out).contains("anthropic"), out)
+            if let validator { XCTAssertTrue(validator(chosen), "exeat policy check, route \(routeAction)") }
+        }
+
+        // Scalar secret reference behaves the same way.
+        let scalar = Self.subscriptionPolicy(
+            secrets: secrets,
+            hosts: "  - host: example.com\n    action: deny\n    secret: claude-subscription\n    routes:\n      - prefix_path: /open\n        action: allow"
+        )
+        XCTAssertNil(try generatedPolicy(from: scalar))
+
+        // Every route denied: the emptied list is allowed.
+        let allDeny = Self.subscriptionPolicy(
+            secrets: secrets,
+            hosts: "  - host: example.com\n    action: deny\n    secrets: [\"claude-subscription\"]\n    routes:\n      - prefix_path: /a\n        action: deny\n      - prefix_path: /b\n        action: deny"
+        )
+        let out = try XCTUnwrap(generatedPolicy(from: allDeny))
+        XCTAssertFalse(out.contains("claude-subscription"), out)
+        XCTAssertTrue(ExeatPlanloopPolicy.subscriptionFree(out), out)
+        XCTAssertTrue(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - host: example.com\n    action: deny\n    secrets: []\n    routes:\n      - prefix_path: /a\n        action: deny\n"))
+        XCTAssertTrue(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - host: example.com\n    action: deny\n    secrets: []\n    routes: []\n"))
+        // Routes that are not a list of mappings, or a route without an action, are not plainly denied.
+        XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - host: example.com\n    action: deny\n    secrets: []\n    routes:\n      - prefix_path: /a\n"))
+        XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - host: example.com\n    action: deny\n    secrets: []\n    routes: {path: /a}\n"))
     }
 #endif
 }

@@ -430,9 +430,10 @@ public enum ExeatPlanloopPolicy {
                 }
 
                 if emptied || scalarRemoved {
-                    if action == "deny" {
+                    if Self.plainlyDenied(Node.mapping(host)) {
                         if scalarRemoved { host["secret"] = nil }
-                    } else if hostName == "api.anthropic.com", action == "allow" || action == "ask" {
+                    } else if hostName == "api.anthropic.com", action == "allow" || action == "ask" || action == "deny" {
+                        // action deny with a non-deny route is not plainly denied.
                         if emptied { host["secrets"] = Node.sequence(Node.Sequence(["anthropic"])) }
                         if scalarRemoved { host["secret"] = "anthropic" }
                         hostsNeedingAnthropic = true
@@ -455,17 +456,23 @@ public enum ExeatPlanloopPolicy {
             }
         }
 
-        guard var text = serialize(root) else { return .refused }
-        // Comment lines that mention the subscription sign-in or its token variable. The
-        // emitter drops comments anyway; this also covers any that survive.
-        text = text.components(separatedBy: "\n").filter { line in
-            let t = line.trimmingCharacters(in: .whitespaces)
-            guard t.hasPrefix("#") else { return true }
-            return !(t.contains(subscriptionSecretID) || t.contains(subscriptionTokenEnv) || t.contains("setup-token")
-                     || removedIDs.contains(where: { t.contains($0) }))
-        }.joined(separator: "\n")
+        guard let text = serialize(root) else { return .refused }
         guard subscriptionFree(text, removedIDs: removedIDs) else { return .refused }
         return .stripped(text, removedIDs: removedIDs)
+    }
+
+    /// True only when a host is denied on every path: its own action is plainly "deny" and it
+    /// either has no routes (or an empty routes list) or every route is a mapping whose own
+    /// action is plainly "deny". A matching route's allow/ask overrides the host's deny in exeat,
+    /// so such a host can still pass requests through with no credential.
+    static func plainlyDenied(_ hostNode: Node) -> Bool {
+        guard let host = hostNode.mapping, stringValue(host["action"]) == "deny" else { return false }
+        guard let routes = host["routes"] else { return true }
+        if isNull(routes) { return false }
+        guard let list = routes.sequence else { return false }
+        return list.allSatisfy { route in
+            route.mapping != nil && stringValue(route["action"]) == "deny"
+        }
     }
 
     /// Final fail-closed guard, on the re-parsed document: no subscription secret, token
@@ -497,15 +504,15 @@ public enum ExeatPlanloopPolicy {
             guard let hosts = hostsNode.sequence else { return false }
             for item in hosts {
                 guard let host = item.mapping else { return false }
-                let action = stringValue(host["action"])
+                let denied = plainlyDenied(item)
                 if let secrets = host["secrets"], !isNull(secrets) {
                     guard let list = secrets.sequence else { return false }
-                    if list.isEmpty && action != "deny" { return false }
+                    if list.isEmpty && !denied { return false }
                 } else if host["secrets"] != nil {
                     // secrets: with no value
-                    if action != "deny" { return false }
+                    if !denied { return false }
                 }
-                if let secret = host["secret"], isNull(secret), action != "deny" { return false }
+                if let secret = host["secret"], isNull(secret), !denied { return false }
             }
         }
         return true
