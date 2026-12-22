@@ -1312,14 +1312,31 @@ public final class ChatStore {
         into uploadedIDs: inout [String?],
         using service: any AgentService
     ) async throws {
-        try await withThrowingTaskGroup(of: (Int, String, Attachment).self) { group in
+        // Collect every upload's outcome instead of using a throwing group: when one upload
+        // fails, a throwing group stops iterating and cancels its siblings, which dropped
+        // attachments that had already reached your Mac (or were about to) and made the retry
+        // upload them again.
+        var firstFailure: (index: Int, error: any Error)?
+        await withTaskGroup(of: (Int, String, Result<Attachment, any Error>).self) { group in
             for item in items {
                 group.addTask {
-                    let uploaded = try await service.upload(item.pending, to: conv)
-                    return (item.index, item.localID, uploaded)
+                    do {
+                        let uploaded = try await service.upload(item.pending, to: conv)
+                        return (item.index, item.localID, .success(uploaded))
+                    } catch {
+                        return (item.index, item.localID, .failure(error))
+                    }
                 }
             }
-            for try await (index, localID, uploaded) in group {
+            for await (index, localID, result) in group {
+                let uploaded: Attachment
+                switch result {
+                case .success(let attachment):
+                    uploaded = attachment
+                case .failure(let error):
+                    if firstFailure == nil || index < firstFailure!.index { firstFailure = (index, error) }
+                    continue
+                }
                 uploadedIDs[index] = uploaded.id
                 if let preview = thumbnails[localID] { thumbnails[uploaded.id] = preview }
                 outgoing[localID] = nil
@@ -1330,6 +1347,7 @@ public final class ChatStore {
                 }
             }
         }
+        if let firstFailure { throw firstFailure.error }
     }
 
     private func applyReceipt(_ receipt: SendReceipt, to id: String, in conv: String, clientMessageID: String? = nil) {

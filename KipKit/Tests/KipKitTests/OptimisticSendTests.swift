@@ -177,21 +177,41 @@ final class OptimisticSendTests: XCTestCase {
         XCTAssertEqual(store.messages["a"]?.last?.sentWhileBusy, true)
     }
 
+    /// Polls until the message shows the slow-sending indicator, up to the timeout. Returns the
+    /// time it was first observed, or nil if it never appeared. Polling avoids racing a fixed
+    /// sleep against timer scheduling on slow CI runners.
+    private func waitForSlowSending(_ store: ChatStore, _ id: String, timeout: Duration = .seconds(5)) async -> ContinuousClock.Instant? {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if store.isSlowSending(id) { return .now }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return store.isSlowSending(id) ? .now : nil
+    }
+
     func testSlowSendingIndicatorThresholdAndClearing() async {
         let agent = FakeAgent()
         agent.holdSends = true
         let store = await store(agent)
-        store.slowSendThreshold = .milliseconds(50)
+        // Long enough that the time between staging and the timestamp taken right after it is
+        // negligible, so the lower-bound check below stays reliable on a loaded runner.
+        let threshold = Duration.milliseconds(500)
+        store.slowSendThreshold = threshold
         await store.open("a")
 
         let staged = store.stage("Slow one", in: "a")!
+        let stagedAt = ContinuousClock.now
         XCTAssertFalse(store.isSlowSending(staged), "must not show Sending... immediately")
 
         let sending = Task { _ = await store.send("Slow one", in: "a", staged: staged) }
-        for _ in 0..<200 where agent.heldCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<400 where agent.heldCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
 
-        try? await Task.sleep(for: .milliseconds(100))
-        XCTAssertTrue(store.isSlowSending(staged), "should show Sending... once held past threshold")
+        guard let shownAt = await waitForSlowSending(store, staged) else {
+            XCTFail("should show Sending... once held past threshold")
+            agent.releaseSends(); _ = await sending.value
+            return
+        }
+        XCTAssertGreaterThanOrEqual(shownAt - stagedAt, threshold, "Sending... appeared before the threshold")
 
         agent.holdSends = false
         agent.releaseSends()
@@ -201,22 +221,31 @@ final class OptimisticSendTests: XCTestCase {
         // SSE echo before receipt also clears slow sending.
         agent.holdSends = true
         let staged2 = store.stage("Slow two", in: "a")!
+        let staged2At = ContinuousClock.now
         let cid2 = store.messages["a"]?.last?.clientMessageID
         let sending2 = Task { _ = await store.send("Slow two", in: "a", staged: staged2) }
-        for _ in 0..<200 where agent.heldCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
-        try? await Task.sleep(for: .milliseconds(100))
-        XCTAssertTrue(store.isSlowSending(staged2))
+        for _ in 0..<400 where agent.heldCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+        if let shown2At = await waitForSlowSending(store, staged2) {
+            XCTAssertGreaterThanOrEqual(shown2At - staged2At, threshold, "Sending... appeared before the threshold")
+        } else {
+            XCTFail("should show Sending... once held past threshold")
+        }
         store.apply(.userMessage(conv: "a", run: "run_2", content: "Slow two", clientMessageID: cid2, disposition: .started))
         XCTAssertFalse(store.isSlowSending(staged2))
         agent.holdSends = false
         agent.releaseSends()
         _ = await sending2.value
 
-        // Error clears slow sending too.
+        // Error clears slow sending too, and it stays cleared past the threshold.
         agent.failSends = true
         let staged3 = store.stage("Slow fail", in: "a")!
         await store.send("Slow fail", in: "a", staged: staged3)
-        try? await Task.sleep(for: .milliseconds(80))
+        let until = ContinuousClock.now + threshold + .milliseconds(300)
+        while ContinuousClock.now < until {
+            XCTAssertFalse(store.isSlowSending(staged3), "a failed send must not show Sending...")
+            if store.isSlowSending(staged3) { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertFalse(store.isSlowSending(staged3))
     }
 
@@ -353,6 +382,9 @@ final class OptimisticSendTests: XCTestCase {
         // Partial failure + retry only uploads the failed one.
         agent.uploadedNames.removeAll()
         agent.failUploadNames = ["second.txt"]
+        // second.txt fails right away while first.txt is still uploading, so the failure is
+        // always observed before the successful sibling finishes.
+        agent.failUploadsImmediately = true
         let b1 = OutgoingAttachment(name: "first.txt", type: "text/plain", kind: .file, data: Data("1".utf8))
         let b2 = OutgoingAttachment(name: "second.txt", type: "text/plain", kind: .file, data: Data("2".utf8))
         await store.send("Partial", attachments: [b1, b2], in: "a")
