@@ -87,14 +87,20 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
     /// nothing a person can act on. `address` is where Kip was going: this Mac's own agent
     /// (a loopback address) or a Mac elsewhere.
     public static func couldNotReach(_ error: URLError, at address: URL) -> AgentError {
-        .unreachable(reason(for: error.code, onThisMac: PrivateNetworkAddress.isLoopback(address)))
+        .unreachable(reason(for: error.code, onThisMac: PrivateNetworkAddress.isLoopback(address),
+                            fromAnotherLogin: FamilyMembership().joinedAnotherLogin))
     }
 
-    static func reason(for code: URLError.Code, onThisMac: Bool) -> String {
+    /// `fromAnotherLogin`: this Mac login joined the Kip another login on this Mac runs, so
+    /// the agent is only there while that login is.
+    static func reason(for code: URLError.Code, onThisMac: Bool, fromAnotherLogin: Bool = false) -> String {
         switch code {
         case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .callIsActive:
             return "This device is offline. Check Wi-Fi or cellular data, then try again."
         default:
+            if onThisMac && fromAnotherLogin {
+                return "Kip runs in the Mac login of the person who set it up, so it only works while they're logged in. Switching users is fine, but logging out stops Kip for everyone on this Mac."
+            }
             return onThisMac
                 ? "Kip's agent on this Mac isn't answering. Quit Kip and open it again."
                 : "Make sure your Mac is on, awake and connected to the internet, then try again."

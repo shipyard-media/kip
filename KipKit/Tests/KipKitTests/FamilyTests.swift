@@ -48,4 +48,10 @@ final class FamilyTests: XCTestCase {
         membership.setJoinedAnotherLogin(false)
         XCTAssertFalse(membership.joinedAnotherLogin)
     }
+
+    func testAJoinedLoginSaysTheOwnersLoginMustStayOpen() {
+        let text = AgentError.reason(for: .cannotConnectToHost, onThisMac: true, fromAnotherLogin: true)
+        XCTAssertTrue(text.contains("logging out stops Kip"))
+        XCTAssertFalse(AgentError.reason(for: .cannotConnectToHost, onThisMac: true).contains("logging out"))
+    }
 }
