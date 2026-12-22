@@ -57,7 +57,7 @@ final class SettingsOfferTests: XCTestCase {
         let fake = FakeAgent()
         fake.settingsError = AgentError.server(409, "That model isn't set up on this Mac.")
         let store = await makeStore(fake)
-        store.apply(.settingsOffer(SettingsOffer(conv: "a", run: "r", id: "tc_1", changes: [limit])))
+        store.apply(.settingsOffer(SettingsOffer(conv: "a", run: "r", id: "tc_1", changes: [limit, agent])))
         await store.accept(store.settingsOffers(in: "a")[0])
         guard case .failed(let why)? = store.settingsOffers(in: "a").first?.state else {
             return XCTFail("the card should say why")
@@ -65,9 +65,11 @@ final class SettingsOfferTests: XCTestCase {
         XCTAssertFalse(why.isEmpty)
 
         fake.settingsError = nil
-        fake.settingsResult = SettingsOfferResult(ok: false, changes: [], error: "Choose an amount between 10K and 1B tokens.")
+        // One setting changed and the next didn't: the card keeps both for Try Again.
+        fake.settingsResult = SettingsOfferResult(ok: false, changes: [limit], error: "Choose an amount between 10K and 1B tokens.")
         await store.accept(store.settingsOffers(in: "a")[0])
         XCTAssertEqual(store.settingsOffers(in: "a").first?.state, .failed("Choose an amount between 10K and 1B tokens."))
+        XCTAssertEqual(store.settingsOffers(in: "a").first?.changes, [limit, agent])
 
         fake.settingsResult = SettingsOfferResult(ok: true, changes: [limit])
         await store.accept(store.settingsOffers(in: "a")[0])

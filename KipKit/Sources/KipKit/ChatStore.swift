@@ -841,10 +841,10 @@ public final class ChatStore {
             codingAgentsRevision += 1
         }
         guard let i = settingsOffers[conv]?.firstIndex(where: { $0.id == id }) else { return }
-        if !result.changes.isEmpty {
-            settingsOffers[conv]?[i].changes = result.changes
-        }
         if result.ok {
+            // What actually changed, from your Mac. A card that stopped part way keeps every
+            // setting, since Try Again applies the rest.
+            if !result.changes.isEmpty { settingsOffers[conv]?[i].changes = result.changes }
             settingsOffers[conv]?[i].state = .changed
         } else {
             let why = result.error ?? String(localized: "These settings couldn't be changed.")
