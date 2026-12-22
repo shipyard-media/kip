@@ -190,13 +190,14 @@ public protocol AgentService: Sendable {
 
     /// A file from the project folder on your Mac. `range` is an HTTP Range value
     /// (`bytes=0-`), for video. A refusal comes back as a `ProjectFile` with its status, so the
-    /// viewer can say why in its own words.
-    func projectFile(_ path: String, range: String?) async throws -> ProjectFile
+    /// viewer can say why in its own words. `conv` is the conversation whose folder it's in; nil
+    /// for the shared folder.
+    func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile
     /// The picture your Mac took of a page it checked.
     func previewPicture(_ id: String) async throws -> Data
     /// A 24-hour link to a page's folder that a browser on your other devices can open. Only
-    /// the Mac itself may ask.
-    func share(_ path: String) async throws -> SharedLink
+    /// the Mac itself may ask. `conv` as in `projectFile`.
+    func share(_ path: String, in conv: String?) async throws -> SharedLink
     func stopSharing(_ id: String) async throws
     /// The next page the agent wants Kip on the Mac to look at, or nil when none came in a
     /// while. Only the Mac itself may ask.
@@ -359,9 +360,9 @@ public extension AgentService {
     func devices() async throws -> [PairedDevice] { throw AgentError.notAllowed }
     func newPairingCode() async throws -> PairingOffer { throw AgentError.notAllowed }
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
-    func projectFile(_ path: String, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
+    func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
     func previewPicture(_ id: String) async throws -> Data { throw AgentError.needsUpdate }
-    func share(_ path: String) async throws -> SharedLink { throw AgentError.notAllowed }
+    func share(_ path: String, in conv: String?) async throws -> SharedLink { throw AgentError.notAllowed }
     func stopSharing(_ id: String) async throws { throw AgentError.notAllowed }
     func nextPageCheck() async throws -> PageCheckRequest? { throw AgentError.notAllowed }
     func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws { throw AgentError.notAllowed }
@@ -1179,9 +1180,19 @@ public struct AgentClient: AgentService {
 
     // MARK: What the agent made
 
-    public func projectFile(_ path: String, range: String?) async throws -> ProjectFile {
+    public func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile {
+        guard let conv else { return try await file(path, under: "v1/files/", range: range) }
+        let own = try await file(path, under: "v1/conversations/\(Self.segment(conv))/files/", range: range)
+        // A Mac from before conversations had their own folders doesn't know the address, and its
+        // 404 has no code. One that does know it says so, and its answer stands: another
+        // conversation's file of the same name must never open instead.
+        guard own.status == 404, !own.hasProblemCode else { return own }
+        return try await file(path, under: "v1/files/", range: range)
+    }
+
+    private func file(_ path: String, under prefix: String, range: String?) async throws -> ProjectFile {
         guard let encoded = Self.filePath(path),
-              let url = Self.url(on: address.url, percentEncodedPath: "v1/files/" + encoded) else {
+              let url = Self.url(on: address.url, percentEncodedPath: prefix + encoded) else {
             return ProjectFile(data: Data(#"{"code":"bad_path"}"#.utf8), status: 400, headers: [:])
         }
         var request = makeRequest("GET", "", accept: "*/*", timeout: 120)
@@ -1217,8 +1228,9 @@ public struct AgentClient: AgentService {
         return data
     }
 
-    public func share(_ path: String) async throws -> SharedLink {
-        try await send("POST", "v1/shares", body: ["path": path])
+    public func share(_ path: String, in conv: String?) async throws -> SharedLink {
+        struct Body: Encodable { var path: String; var conv: String? }
+        return try await send("POST", "v1/shares", body: Body(path: path, conv: conv))
     }
 
     public func stopSharing(_ id: String) async throws {

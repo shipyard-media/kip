@@ -418,7 +418,7 @@ struct ConversationView: View {
                             work: store.work[conv] ?? []
                         )
                         ForEach(paths, id: \.self) { path in
-                            FallbackHTMLCard(path: path, run: message.run)
+                            FallbackHTMLCard(path: path, conv: conv, run: message.run)
                         }
                     }
                 }
@@ -792,6 +792,7 @@ struct RunErrorCard: View {
 private struct FallbackHTMLCard: View {
     @Environment(ChatStore.self) private var store
     let path: String
+    let conv: String
     let run: String?
 
     @State private var preview: AgentPreview?
@@ -812,7 +813,7 @@ private struct FallbackHTMLCard: View {
                 preview = nil
             }
             guard preview == nil else { return }
-            guard var verified = await store.verifyHTMLPath(path) else { return }
+            guard var verified = await store.verifyHTMLPath(path, in: conv) else { return }
             verified.run = run
             preview = verified
         }

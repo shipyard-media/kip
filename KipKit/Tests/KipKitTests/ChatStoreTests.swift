@@ -2350,7 +2350,7 @@ private actor RecordingAgent: AgentService {
     func deny(_ id: String) async throws { calls.append("deny \(id)") }
     func answer(_ id: String, with text: String) async throws {}
     func removeAllowedSite(_ site: String) async throws { calls.append("remove \(site)") }
-    func projectFile(_ path: String, range: String?) async throws -> ProjectFile {
+    func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile {
         calls.append("file \(path)")
         return ProjectFile(data: Data([0x89, 0x50, 0x4E, 0x47]), status: 200, headers: ["Content-Type": "image/png"])
     }
@@ -2580,10 +2580,10 @@ final class ChatStoreAssetsTests: XCTestCase {
         let copy = try await store.file(for: workspace, in: "c")
         XCTAssertEqual(copy.lastPathComponent, "data.csv")
         XCTAssertEqual(try Data(contentsOf: copy), Data("project out/data.csv".utf8))
-        // Kept: asked for once.
+        // Read again each time: the agent may have changed it.
         _ = try await store.file(for: workspace, in: "c")
         var calls = await agent.calls
-        XCTAssertEqual(calls.filter { $0 == "file out/data.csv" }.count, 1)
+        XCTAssertEqual(calls.filter { $0 == "file out/data.csv" }.count, 2)
 
         let unreachable = ConversationAsset(id: "asset_3", kind: .file, source: .upload, name: "x", relativePath: ".kip/uploads/x")
         do {
@@ -2604,16 +2604,16 @@ final class ChatStoreAssetsTests: XCTestCase {
 
         let picture = ConversationAsset(id: "asset_5", kind: .image, source: .workspace, name: "chart.png", mimeType: "image/png",
                                         relativePath: "out/chart.png")
-        XCTAssertNil(store.thumbnail(for: picture))
+        XCTAssertNil(store.thumbnail(for: picture, in: "c"))
         await store.loadThumbnail(of: picture, in: "c")
-        XCTAssertNotNil(store.thumbnail(for: picture))
+        XCTAssertNotNil(store.thumbnail(for: picture, in: "c"))
         calls = await agent.calls
         XCTAssertTrue(calls.contains("file out/chart.png"))
 
         let photo = ConversationAsset(id: "asset_6", kind: .image, source: .upload, name: "p.png", mimeType: "image/png",
                                       url: "/v1/conversations/c/attachments/att_photo")
         await store.loadThumbnail(of: photo, in: "c")
-        XCTAssertNotNil(store.thumbnail(for: photo))
+        XCTAssertNotNil(store.thumbnail(for: photo, in: "c"))
         XCTAssertNotNil(store.thumbnails["att_photo"])
     }
 }
@@ -2644,7 +2644,7 @@ private actor AssetsAgent: AgentService {
         return Data("attachment \(id)".utf8)
     }
 
-    func projectFile(_ path: String, range: String?) async throws -> ProjectFile {
+    func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile {
         calls.append("file \(path)")
         if path == "gone.txt" { return ProjectFile(data: Data(), status: 404, headers: [:]) }
         return ProjectFile(data: Data("project \(path)".utf8), status: 200, headers: [:])
