@@ -526,4 +526,91 @@ extension ModelChoiceTests {
         XCTAssertEqual(claude.models[2].modelID, "agent/claude/haiku")
         XCTAssertEqual(list.subscriptionAgents.last?.models, [])
     }
+
+    func testSubscriptionModelsNeverMarkedAvailableByAPIKeyAlone() throws {
+        XCTAssertEqual(ModelKind.subscription.badgeTitle, "Subscription")
+        XCTAssertEqual(ModelKind.api.badgeTitle, "API")
+        XCTAssertEqual(ModelKind.local.badgeTitle, "On This Mac")
+
+        let apiKeyMasquerade = AgentModel(
+            alias: "agent/claude/opus",
+            modelID: "claude-opus-5-5",
+            name: "Claude Opus 5.5",
+            available: true,
+            kind: .subscription,
+            source: .subscription,
+            agent: "claude",
+            auth: "api_key"
+        )
+        XCTAssertFalse(apiKeyMasquerade.isSubscriptionAuthActive)
+        XCTAssertFalse(apiKeyMasquerade.effectiveAvailable)
+        XCTAssertEqual(apiKeyMasquerade.unavailableReason, "Sign in on your Mac to use this model.")
+
+        let agyModel = AgentModel(
+            alias: "agent/agy/gemini-2.5-pro",
+            modelID: "gemini-2.5-pro",
+            name: "Gemini 2.5 Pro",
+            available: true,
+            kind: .subscription,
+            source: .subscription,
+            agent: "agy",
+            auth: "subscription"
+        )
+        let rawList = ModelList(
+            models: [
+                apiKeyMasquerade,
+                agyModel,
+                AgentModel(alias: "sonnet", modelID: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "Anthropic"),
+            ],
+            defaultAlias: "sonnet",
+            subscriptionAgents: [
+                SubscriptionAgentSummary(id: "agy", name: "Antigravity", available: true, auth: "subscription", group: "Antigravity")
+            ]
+        )
+        let codingAgents = CodingAgentList(agents: [
+            CodingAgent(id: "claude", name: "Claude Code", added: true, signedIn: true, subscriptionSignedIn: false, state: .added),
+            CodingAgent(id: "agy", name: "Antigravity", added: true, signedIn: false, subscriptionSignedIn: true, state: .added),
+        ])
+        let reconciled = rawList.reconciling(codingAgents: codingAgents)
+        XCTAssertFalse(reconciled.models[0].effectiveAvailable)
+        XCTAssertTrue(reconciled.models[1].effectiveAvailable)
+        XCTAssertTrue(reconciled.models[2].effectiveAvailable)
+        XCTAssertEqual(reconciled.models[1].groupLabel, "Antigravity")
+
+        // When codingAgents reports subscriptionSignedIn == false for agy, reconciling marks agy unavailable too.
+        let unauthedAgents = CodingAgentList(agents: [
+            CodingAgent(id: "agy", name: "Antigravity", added: true, signedIn: true, subscriptionSignedIn: false, state: .added),
+        ])
+        let reconciledAgyOff = rawList.reconciling(codingAgents: unauthedAgents)
+        XCTAssertFalse(reconciledAgyOff.models[1].effectiveAvailable)
+        XCTAssertEqual(reconciledAgyOff.models[1].unavailableReason, "Sign in on your Mac to use this model.")
+    }
+
+    func testReconcilingHandlesDuplicateAgentIDsWithoutCrashing() {
+        let agyModel = AgentModel(
+            alias: "agent/agy/gemini-2.5-pro",
+            modelID: "gemini-2.5-pro",
+            name: "Gemini 2.5 Pro",
+            available: true,
+            kind: .subscription,
+            source: .subscription,
+            agent: "agy",
+            auth: "subscription"
+        )
+        let list = ModelList(
+            models: [agyModel],
+            defaultAlias: "agent/agy/gemini-2.5-pro",
+            subscriptionAgents: [
+                SubscriptionAgentSummary(id: "agy", name: "Antigravity", available: true, auth: "subscription"),
+                SubscriptionAgentSummary(id: "agy", name: "Antigravity", available: true, auth: "subscription"),
+            ]
+        )
+        let duplicateAgents = CodingAgentList(agents: [
+            CodingAgent(id: "agy", name: "Antigravity", added: true, signedIn: false, subscriptionSignedIn: false, state: .added),
+            CodingAgent(id: "agy", name: "Antigravity", added: true, signedIn: false, subscriptionSignedIn: true, state: .added),
+        ])
+        let reconciled = list.reconciling(codingAgents: duplicateAgents)
+        XCTAssertEqual(reconciled.models.count, 1)
+        XCTAssertTrue(reconciled.models[0].effectiveAvailable, "latest duplicate entry wins without crashing")
+    }
 }

@@ -2651,3 +2651,336 @@ private actor AssetsAgent: AgentService {
     func answer(_ id: String, with text: String) async throws {}
     nonisolated func events() -> AsyncStream<AgentStreamUpdate> { AsyncStream { $0.finish() } }
 }
+
+final class SubscriptionReauthStoreTests: XCTestCase {
+    private actor ReauthAgent: AgentService {
+        var sendError: AgentError?
+        var sendCalls: [(text: String, attachments: [String])] = []
+        var uploadedNames: [String] = []
+        var modelCalls = 0
+        var setModelCalls: [(alias: String?, conv: String)] = []
+        var codingAgentsSignedIn = false
+        var modelsDelayNanos: UInt64 = 0
+        var runCounter = 0
+
+        func setSendError(_ error: AgentError?) { sendError = error }
+        func setCodingAgentsSignedIn(_ signedIn: Bool) { codingAgentsSignedIn = signedIn }
+        func setModelsDelay(_ nanoseconds: UInt64) { modelsDelayNanos = nanoseconds }
+
+        func health() async throws -> AgentHealth {
+            AgentHealth(name: "planloop", version: "1", apiVersion: 1, capabilities: ["attachments", "model_choice"])
+        }
+
+        func codingAgents() async throws -> CodingAgentList {
+            CodingAgentList(agents: [
+                CodingAgent(id: "claude", name: "Claude Code", added: true, signedIn: true,
+                            subscriptionSignedIn: codingAgentsSignedIn, state: .added)
+            ])
+        }
+
+        func models() async throws -> ModelList {
+            if modelsDelayNanos > 0 {
+                try? await Task.sleep(nanoseconds: modelsDelayNanos)
+            }
+            modelCalls += 1
+            return ModelList(models: [
+                AgentModel(alias: "agent/claude/sonnet", modelID: "claude-sonnet-5-5", name: "Claude Sonnet",
+                           available: codingAgentsSignedIn || sendError == nil, kind: .subscription, source: .subscription, agent: "claude"),
+                AgentModel(alias: "sonnet", modelID: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "Anthropic"),
+                AgentModel(alias: "agent/claude/api-masquerade", modelID: "claude-opus-5-5", name: "Claude Opus",
+                           available: true, kind: .subscription, source: .subscription, agent: "claude", auth: "api_key"),
+            ], defaultAlias: "agent/claude/sonnet")
+        }
+
+        func setModel(_ alias: String?, for conv: String) async throws {
+            setModelCalls.append((alias, conv))
+        }
+
+        func conversations() async throws -> [ConversationSummary] {
+            [ConversationSummary(id: "c1", title: "Test", runs: 1)]
+        }
+
+        func createConversation() async throws -> String { "c1" }
+
+        func history(_ conv: String) async throws -> ConversationHistory {
+            ConversationHistory(id: conv, messages: [])
+        }
+
+        func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
+            uploadedNames.append(attachment.name)
+            return Attachment(id: "att_\(uploadedNames.count)", name: attachment.name, type: attachment.type,
+                              size: attachment.data.count, kind: attachment.kind)
+        }
+
+        func send(_ text: String, to conv: String) async throws -> String {
+            try await send(text, attachments: [], to: conv)
+        }
+
+        func send(_ text: String, attachments: [String], to conv: String) async throws -> String {
+            sendCalls.append((text, attachments))
+            if let sendError { throw sendError }
+            runCounter += 1
+            return "run_ok_\(runCounter)"
+        }
+
+        func cancel(run: String) async throws {}
+        func deleteConversation(_ conv: String) async throws {}
+        func approvals() async throws -> [Approval] { [] }
+        func approve(_ id: String) async throws {}
+        func deny(_ id: String) async throws {}
+        func answer(_ id: String, with text: String) async throws {}
+        nonisolated func events() -> AsyncStream<AgentStreamUpdate> { AsyncStream { $0.finish() } }
+    }
+
+    @MainActor
+    func testSync409SubscriptionSignInRequiredSetsReauthAndRetriesWithAttachments() async throws {
+        let agent = ReauthAgent()
+        await agent.setSendError(.subscriptionSignInRequired(agent: "claude", message: "Run exeat login claude"))
+        let store = ChatStore(service: agent)
+        await store.refreshHealth()
+
+        let attachment = OutgoingAttachment(name: "notes.txt", type: "text/plain", kind: .file, data: Data("hello".utf8))
+        let staged = store.stage("Check this", attachments: [attachment], in: "c1")
+        _ = await store.send("Check this", attachments: [attachment], in: "c1", staged: staged)
+
+        let req = try XCTUnwrap(store.reauthNeeded["c1"])
+        XCTAssertEqual(req.agent, "claude")
+        XCTAssertEqual(req.messageID, staged)
+        XCTAssertEqual(req.preferredMethodID, "claude-subscription")
+        let failed = try XCTUnwrap(store.messages["c1"]?.first(where: { $0.id == staged }))
+        guard case .failed(let failedText) = failed.status else {
+            return XCTFail("expected failed message")
+        }
+        XCTAssertEqual(failedText, "Sign in to Claude Code to use this model.")
+        XCTAssertFalse(failedText.lowercased().contains("exeat"))
+
+        // Complete sign-in and trigger retryAfterReauth: preserves attachments and retries in place.
+        await agent.setSendError(nil)
+        await store.retryAfterReauth(in: "c1")
+        XCTAssertNil(store.reauthNeeded["c1"])
+        let sendCalls = await agent.sendCalls
+        XCTAssertEqual(sendCalls.count, 2)
+        XCTAssertEqual(sendCalls[1].text, "Check this")
+        XCTAssertEqual(sendCalls[1].attachments.count, 1)
+        let modelCalls = await agent.modelCalls
+        XCTAssertGreaterThanOrEqual(modelCalls, 1)
+        let retried = try XCTUnwrap(store.messages["c1"]?.last(where: { $0.role == .user }))
+        XCTAssertEqual(retried.status, .sent)
+        XCTAssertEqual(retried.attachments.map(\.name), ["notes.txt"])
+    }
+
+    @MainActor
+    func testAsyncSSERunErrorSubscriptionSignInRequiredSetsReauthAndRetriesWithoutDuplicateBubble() async throws {
+        let agent = ReauthAgent()
+        let store = ChatStore(service: agent)
+        await store.refreshHealth()
+
+        let staged = store.stage("Deploy check", in: "c1")
+        _ = await store.send("Deploy check", in: "c1", staged: staged)
+        XCTAssertEqual(store.messages["c1"]?.filter { $0.role == .user }.count, 1)
+        let initialRun = try XCTUnwrap(store.messages["c1"]?.first?.run)
+
+        // Simulate SSE error event from planloopd for that run.
+        store.apply(.run(RunInfo(
+            id: initialRun,
+            conv: "c1",
+            state: "error",
+            alias: "agent/agy/gemini-2.5-pro",
+            error: "Antigravity not signed in",
+            errorCode: "subscription_sign_in_required",
+            errorAgent: "agy"
+        )))
+
+        let req = try XCTUnwrap(store.reauthNeeded["c1"])
+        XCTAssertEqual(req.agent, "agy")
+        XCTAssertEqual(req.run, initialRun)
+        XCTAssertNil(store.runErrors["c1"], "subscription_sign_in_required uses inline re-auth card, not generic RunErrorCard")
+
+        await store.retryAfterReauth(in: "c1")
+        XCTAssertNil(store.reauthNeeded["c1"])
+        XCTAssertEqual(store.messages["c1"]?.filter { $0.role == .user }.count, 1, "must not duplicate user bubble on retry")
+        let sendCalls = await agent.sendCalls
+        XCTAssertEqual(sendCalls.count, 1, "an async SSE failure was already saved by your Mac; don't re-POST it automatically")
+        let turn = try XCTUnwrap(store.messages["c1"]?.first(where: { $0.role == .user }))
+        guard case .failed = turn.status else {
+            return XCTFail("the saved turn should offer Try Again instead of being re-sent")
+        }
+
+        // The user taps Try Again: exactly one explicit re-send.
+        await store.retry(turn, in: "c1")
+        let afterManual = await agent.sendCalls
+        XCTAssertEqual(afterManual.count, 2)
+        XCTAssertEqual(afterManual[1].text, "Deploy check")
+        XCTAssertEqual(store.messages["c1"]?.filter { $0.role == .user }.count, 1)
+    }
+
+    @MainActor
+    func testRetryAfterReauthWithoutIdentifiableTurnDoesNotResendLastUserMessage() async throws {
+        let agent = ReauthAgent()
+        let store = ChatStore(service: agent)
+        await store.refreshHealth()
+
+        let staged = store.stage("Already answered", in: "c1")
+        _ = await store.send("Already answered", in: "c1", staged: staged)
+        XCTAssertEqual(store.messages["c1"]?.first?.status, .sent)
+
+        // SSE error for a run whose user message isn't in this conversation.
+        store.apply(.run(RunInfo(
+            id: "run_unknown",
+            conv: "c1",
+            state: "error",
+            error: "Sign in",
+            errorCode: "subscription_sign_in_required",
+            errorAgent: "claude"
+        )))
+        XCTAssertNotNil(store.reauthNeeded["c1"])
+
+        await store.retryAfterReauth(in: "c1")
+        let sendCalls = await agent.sendCalls
+        XCTAssertEqual(sendCalls.count, 1, "must not resend an unrelated earlier user message")
+        XCTAssertEqual(store.messages["c1"]?.map(\.text), ["Already answered"])
+        XCTAssertEqual(store.messages["c1"]?.first?.status, .sent)
+        XCTAssertNotNil(store.reauthNeeded["c1"], "keep the re-auth card when the blocked turn can't be identified")
+    }
+
+    @MainActor
+    func testRetryAfterReauthKeepsCardWhenAbortedByNewMessageDuringRefresh() async throws {
+        let agent = ReauthAgent()
+        await agent.setSendError(.subscriptionSignInRequired(agent: "claude", message: "Not signed in"))
+        let store = ChatStore(service: agent)
+        await store.refreshHealth()
+
+        let staged = store.stage("Blocked question", in: "c1")
+        _ = await store.send("Blocked question", in: "c1", staged: staged)
+        XCTAssertNotNil(store.reauthNeeded["c1"])
+
+        // A newer message arrives while refreshModels() is awaiting, but it fails too, so the
+        // newer send doesn't itself settle the sign-in requirement.
+        await agent.setModelsDelay(80_000_000)
+        let retryTask = Task { await store.retryAfterReauth(in: "c1") }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let second = store.stage("Second question", in: "c1")
+        _ = second
+        await retryTask.value
+
+        let sendCalls = await agent.sendCalls
+        XCTAssertEqual(sendCalls.count, 1, "aborted retry must not resend")
+    }
+
+    @MainActor
+    func testReauthNeededClearsOnNewSendAndForget() async throws {
+        let agent = ReauthAgent()
+        let store = ChatStore(service: agent)
+        await store.refreshHealth()
+
+        store.apply(.run(RunInfo(
+            id: "run_1",
+            conv: "c1",
+            state: "error",
+            error: "Sign in",
+            errorCode: "subscription_sign_in_required",
+            errorAgent: "codex"
+        )))
+        XCTAssertNotNil(store.reauthNeeded["c1"])
+
+        _ = store.stage("New prompt", in: "c1")
+        XCTAssertNil(store.reauthNeeded["c1"])
+
+        store.apply(.run(RunInfo(
+            id: "run_2",
+            conv: "c2",
+            state: "error",
+            error: "Sign in",
+            errorCode: "subscription_sign_in_required",
+            errorAgent: "codex"
+        )))
+        XCTAssertNotNil(store.reauthNeeded["c2"])
+        await store.delete("c2")
+        XCTAssertNil(store.reauthNeeded["c2"])
+    }
+
+    @MainActor
+    func testRefreshModelsUpdatesStaleCodingAgentsCacheAfterSignIn() async throws {
+        let agent = ReauthAgent()
+        await agent.setSendError(.subscriptionSignInRequired(agent: "claude", message: "Not signed in"))
+        await agent.setCodingAgentsSignedIn(false)
+        let store = ChatStore(service: agent)
+        await store.refreshHealth()
+
+        // Populate codingAgentsCache while subscription is signed out.
+        _ = try await store.codingAgents()
+        await store.refreshModels()
+        XCTAssertEqual(store.modelList.model("agent/claude/sonnet")?.effectiveAvailable, false)
+
+        // Sign-in completes on the Mac -> refreshModels() refreshes codingAgentsCache too.
+        await agent.setCodingAgentsSignedIn(true)
+        await agent.setSendError(nil)
+        await store.refreshModels()
+        XCTAssertEqual(store.codingAgentsCache?.agents.first?.subscriptionSignedIn, true)
+        XCTAssertEqual(store.modelList.model("agent/claude/sonnet")?.effectiveAvailable, true)
+    }
+
+    @MainActor
+    func testSetModelClearsReauthNeededAndRejectsEffectiveUnavailableModels() async throws {
+        let agent = ReauthAgent()
+        await agent.setCodingAgentsSignedIn(true)
+        let store = ChatStore(service: agent)
+        await store.refreshHealth()
+        await store.refreshModels()
+        await store.refresh()
+
+        store.apply(.run(RunInfo(
+            id: "run_1",
+            conv: "c1",
+            state: "error",
+            error: "Sign in",
+            errorCode: "subscription_sign_in_required",
+            errorAgent: "claude"
+        )))
+        XCTAssertNotNil(store.reauthNeeded["c1"])
+
+        // API-key masquerading subscription model must not be selectable (effectiveAvailable == false).
+        await store.setModel("agent/claude/api-masquerade", for: "c1")
+        let callsBefore = await agent.setModelCalls
+        XCTAssertTrue(callsBefore.isEmpty)
+        XCTAssertNotNil(store.reauthNeeded["c1"])
+
+        // Switching to a valid API model succeeds and clears reauthNeeded[conv].
+        await store.setModel("sonnet", for: "c1")
+        let callsAfter = await agent.setModelCalls
+        XCTAssertEqual(callsAfter.count, 1)
+        XCTAssertEqual(callsAfter[0].alias, "sonnet")
+        XCTAssertNil(store.reauthNeeded["c1"])
+    }
+
+    @MainActor
+    func testRetryAfterReauthBailsIfNewMessageStagedDuringRefresh() async throws {
+        let agent = ReauthAgent()
+        await agent.setCodingAgentsSignedIn(true)
+        let store = ChatStore(service: agent)
+        await store.refreshHealth()
+
+        let staged = store.stage("First question", in: "c1")
+        _ = await store.send("First question", in: "c1", staged: staged)
+        let initialRun = try XCTUnwrap(store.messages["c1"]?.first?.run)
+        store.apply(.run(RunInfo(
+            id: initialRun,
+            conv: "c1",
+            state: "error",
+            error: "Sign in",
+            errorCode: "subscription_sign_in_required",
+            errorAgent: "claude"
+        )))
+
+        // Slow down models() so a newer user message is staged while refreshModels() is awaiting.
+        await agent.setModelsDelay(80_000_000)
+        let retryTask = Task { await store.retryAfterReauth(in: "c1") }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        _ = store.stage("Second question", in: "c1")
+        await retryTask.value
+
+        let sendCalls = await agent.sendCalls
+        XCTAssertEqual(sendCalls.count, 1, "retryAfterReauth must bail out when messages changed during refreshModels()")
+        XCTAssertEqual(store.messages["c1"]?.map(\.text), ["First question", "Second question"])
+    }
+}

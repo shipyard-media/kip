@@ -17,6 +17,15 @@ public enum ModelKind: String, Codable, CaseIterable, Hashable, Sendable {
         case .local: String(localized: "On This Mac")
         }
     }
+
+    /// Concise badge shown in model picker section headers to distinguish subscription vs API.
+    public var badgeTitle: String {
+        switch self {
+        case .subscription: String(localized: "Subscription")
+        case .api: String(localized: "API")
+        case .local: String(localized: "On This Mac")
+        }
+    }
 }
 
 /// Where the Mac discovered a model entry from.
@@ -357,14 +366,33 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
         return identifier.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ").capitalized
     }
 
+    /// Whether subscription auth is active for a subscription model (never satisfied by API key auth).
+    public var isSubscriptionAuthActive: Bool {
+        guard kind == .subscription else { return false }
+        guard available else { return false }
+        if let auth = auth?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           ["none", "api_key", "api-key", "key"].contains(auth) {
+            return false
+        }
+        return true
+    }
+
+    /// Effective availability taking subscription auth rules into account.
+    public var effectiveAvailable: Bool {
+        kind == .subscription ? isSubscriptionAuthActive : available
+    }
+
     /// Plain-words explanation shown when this model is unavailable, with internal jargon removed.
     public var unavailableReason: String? {
-        guard !available else { return nil }
+        guard !effectiveAvailable else { return nil }
         let trimmed = why?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !trimmed.isEmpty else {
-            return String(localized: "Not available right now.")
+        if !trimmed.isEmpty {
+            return AgentWords.error(trimmed)
         }
-        return AgentWords.error(trimmed)
+        if kind == .subscription {
+            return String(localized: "Sign in on your Mac to use this model.")
+        }
+        return String(localized: "Not available right now.")
     }
 
     private static func inferKind(
@@ -461,6 +489,52 @@ public struct ModelList: Decodable, Hashable, Sendable {
             return items.isEmpty ? nil : ModelGroup(kind: kind, models: items)
         }
     }
+
+    /// Cross-checks subscription models against `subscriptionAgents` and `codingAgents` so a
+    /// subscription model is never shown as signed in just because an API key is configured.
+    public func reconciling(codingAgents: CodingAgentList?) -> ModelList {
+        let agentStatusByID = Dictionary(
+            (codingAgents?.agents ?? []).map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        let summaryByID = Dictionary(
+            subscriptionAgents.map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        var copy = self
+        copy.models = models.map { model in
+            guard model.kind == .subscription else { return model }
+            var updated = model
+            let agentID = model.agent ?? model.alias.split(separator: "/").dropFirst().first.map(String.init)
+            if let agentID {
+                if let summary = summaryByID[agentID] {
+                    let authLower = summary.auth?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let summaryUnauthed = !summary.available
+                        || (authLower != nil && authLower != "subscription")
+                    if summaryUnauthed {
+                        updated.available = false
+                        if updated.why?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+                            updated.why = summary.why ?? "Sign in on your Mac to use this model."
+                        }
+                    }
+                }
+                if let codingAgent = agentStatusByID[agentID], codingAgent.subscriptionSignedIn == false {
+                    updated.available = false
+                    if updated.why?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+                        updated.why = "Sign in on your Mac to use this model."
+                    }
+                }
+            }
+            if !updated.effectiveAvailable {
+                updated.available = false
+                if updated.why?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+                    updated.why = "Sign in on your Mac to use this model."
+                }
+            }
+            return updated
+        }
+        return copy
+    }
 }
 
 /// The agent offering to move a conversation to another model, when you ask it to
@@ -502,7 +576,7 @@ public struct ModelPickerCatalog: Sendable {
             }
         }
         // Only a usable direct copy may hide the OpenRouter copy of the same model.
-        let direct = chat.filter { $0.kind == .api && $0.groupLabel != "OpenRouter" && $0.available }
+        let direct = chat.filter { $0.kind == .api && $0.groupLabel != "OpenRouter" && $0.effectiveAvailable }
         let directNames = Set(direct.map { Self.normalize($0.name) }).subtracting([""])
         let directIDs = Set(direct.compactMap { $0.modelID.map(Self.normalize) }).subtracting([""])
         let visible = chat.filter { model in
@@ -514,7 +588,7 @@ public struct ModelPickerCatalog: Sendable {
         let older = Set(visible.filter(Self.isOlder).map(\.alias))
         // Decide "all older" from the models people can actually pick, so a newer but
         // unavailable row doesn't push every usable model under "Older models".
-        let usable = visible.filter(\.available)
+        let usable = visible.filter(\.effectiveAvailable)
         let considered = usable.isEmpty ? visible : usable
         if considered.allSatisfy({ older.contains($0.alias) }) {
             primarySections = sections
