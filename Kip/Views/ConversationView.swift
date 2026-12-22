@@ -183,6 +183,7 @@ struct ConversationView: View {
                     agentID: req.agent,
                     agentName: req.agentDisplayName,
                     preferredMethod: req.preferredMethodID,
+                    refused: true,
                     onSignedIn: {
                         Task { await store.retryAfterReauth(in: conv) }
                     }

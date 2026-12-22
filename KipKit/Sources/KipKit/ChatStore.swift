@@ -26,6 +26,9 @@ public final class ChatStore {
     /// doesn't mark a message queued after its run has already started or finished.
     @ObservationIgnored private var startedRuns: Set<String> = []
     @ObservationIgnored private var endedRuns: Set<String> = []
+    /// Runs that ended because an agent wasn't signed in. Getting one back for a message sent
+    /// again means it wasn't really sent again.
+    @ObservationIgnored private var refusedRuns: Set<String> = []
     /// Runs seen waiting behind another run (a queued event, a queued receipt, or history's
     /// queued list). When one of these starts, it is a follow-up being promoted, not a new send.
     @ObservationIgnored private var queuedRuns: Set<String> = []
@@ -302,6 +305,7 @@ public final class ChatStore {
         agentStreamedMessages = []
         startedRuns = []
         endedRuns = []
+        refusedRuns = []
         queuedRuns = []
         activeRuns = [:]
         activity = [:]
@@ -564,6 +568,7 @@ public final class ChatStore {
         agentStreamedMessages = []
         startedRuns = []
         endedRuns = []
+        refusedRuns = []
         queuedRuns = []
         activityAgent = [:]
         runErrors = [:]
@@ -808,65 +813,54 @@ public final class ChatStore {
         await deliver(again.id, in: conv, mode: .auto)
     }
 
-    /// Refreshes available models and retries the turn blocked by reauthNeeded[conv].
+    /// You signed in: sends the message that was waiting for it, once, without asking.
     ///
-    /// Only a message that never reached your Mac (a sync 409, left as failed) is sent
-    /// again. A turn that failed mid-run (async SSE error) was already saved by your Mac, so
-    /// sending it again would add a duplicate turn; instead its bubble becomes Not Delivered
-    /// so you can tap Try Again yourself. If the blocked turn can't be found, nothing is
-    /// re-sent. reauthNeeded[conv] is only cleared once the retry is committed, or once you
-    /// have moved on by sending something newer, so an aborted retry never hides the card.
-    public func retryAfterReauth(in conv: String) async {
-        let conv = resolvedConversationID(conv)
+    /// The message may never have reached your Mac (a sync 409, left as failed), or your Mac
+    /// may have saved it and then stopped its run at the sign-in. Both go out again under the
+    /// same `clientMessageID`, so your Mac shows it as one message. If the blocked message
+    /// can't be found, nothing is sent. reauthNeeded[conv] is only cleared once the message is
+    /// on its way, or once you have moved on by sending something newer, so the card never
+    /// goes away with the message still unsent.
+    public func retryAfterReauth(in started: String) async {
+        var conv = resolvedConversationID(started)
         guard let req = reauthNeeded[conv] else { return }
-
-        let snapshotIDs = (messages[conv] ?? []).map(\.id)
-        let list = messages[conv] ?? []
-        let target: ChatMessage?
-        if let messageID = req.messageID {
-            target = list.first { $0.id == messageID && $0.role == .user }
-        } else if let run = req.run {
-            target = request(for: run, in: conv)
-        } else {
-            target = nil
+        func blocked(in list: [ChatMessage]) -> ChatMessage? {
+            if let messageID = req.messageID {
+                return list.first { $0.id == messageID && $0.role == .user }
+            }
+            guard let run = req.run else { return nil }
+            return list.first {
+                $0.run == run && $0.role == .user && $0.kind == .message
+                    && $0.disposition != .steered && $0.disposition != .stopped
+            }
         }
+        let before = messages[conv] ?? []
 
         await refreshModels()
 
-        guard resolvedConversationID(conv) == conv else { return }
+        // A new conversation can get its real id while the models load.
+        conv = resolvedConversationID(conv)
         guard reauthNeeded[conv] == req else { return }
-        guard let target,
-              let currentMessages = messages[conv],
-              currentMessages.map(\.id) == snapshotIDs,
-              let current = currentMessages.first(where: { $0.id == target.id }) else {
-            // Couldn't find the blocked turn, or a newer message arrived while refreshing.
-            // If you sent something newer yourself, you've moved on: hide the card.
-            if let target,
-               let currentMessages = messages[conv],
-               let i = currentMessages.firstIndex(where: { $0.id == target.id }),
-               currentMessages[(i + 1)...].contains(where: { $0.role == .user }) {
-                reauthNeeded[conv] = nil
-            } else if target == nil,
-                      let currentMessages = messages[conv],
-                      currentMessages.map(\.id) != snapshotIDs {
-                reauthNeeded[conv] = nil
-            }
+        let list = messages[conv] ?? []
+        guard let target = blocked(in: list) else {
+            if list.map(\.id) != before.map(\.id) { reauthNeeded[conv] = nil }
             return
         }
-
-        if case .failed = current.status {
+        // You sent something newer yourself, so you've moved on: hide the card.
+        if let i = list.firstIndex(where: { $0.id == target.id }),
+           list[(i + 1)...].contains(where: { $0.role == .user }) {
             reauthNeeded[conv] = nil
-            runErrors[conv] = nil
-            await retry(current, in: conv)
             return
         }
 
-        // Already saved by your Mac (async SSE failure): don't re-POST automatically.
+        if case .failed = target.status {} else {
+            update(target.id, in: conv) {
+                $0.status = .failed(String(localized: "Signed in. Tap Try Again to send this again."))
+            }
+        }
         reauthNeeded[conv] = nil
         runErrors[conv] = nil
-        update(current.id, in: conv) {
-            $0.status = .failed(String(localized: "Signed in. Tap Try Again to send this again."))
-        }
+        await retry(target, in: conv)
     }
 
     /// Reloads the models your Mac can answer with.
@@ -1549,14 +1543,28 @@ public final class ChatStore {
                 try await uploadAttachments(localItems, for: id, in: conv, into: &uploadedIDs, using: service)
             }
             let ids = uploadedIDs.compactMap { $0 }
-            let receipt = try await service.sendMessage(
+            var clientMessageID = local.clientMessageID
+            var receipt = try await service.sendMessage(
                 local.text,
                 attachments: ids,
-                clientMessageID: local.clientMessageID,
+                clientMessageID: clientMessageID,
                 mode: mode,
                 to: conv
             )
-            applyReceipt(receipt, to: id, in: conv, clientMessageID: local.clientMessageID)
+            if refusedRuns.contains(receipt.run) {
+                // Your Mac answered with the run it stopped at the sign-in, so nothing is
+                // running and no reply would come. A new id makes it a new message.
+                clientMessageID = UUID().uuidString.lowercased()
+                update(id, in: conv) { $0.clientMessageID = clientMessageID }
+                receipt = try await service.sendMessage(
+                    local.text,
+                    attachments: ids,
+                    clientMessageID: clientMessageID,
+                    mode: mode,
+                    to: conv
+                )
+            }
+            applyReceipt(receipt, to: id, in: conv, clientMessageID: clientMessageID)
         } catch {
             clearSlowSending(for: id)
             if case AgentError.subscriptionSignInRequired(let agent, let raw) = error {
@@ -2807,6 +2815,7 @@ public final class ChatStore {
                         limitHits[run.conv] = hit
                         Task { await refreshUsage() }
                     } else if let req = run.subscriptionSignInRequirement {
+                        refusedRuns.insert(run.id)
                         reauthNeeded[run.conv] = req
                     } else if run.state == "error" {
                         runErrors[run.conv] = AgentWords.error(run.error ?? "")

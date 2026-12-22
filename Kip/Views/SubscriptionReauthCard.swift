@@ -69,6 +69,7 @@ struct SubscriptionReauthCard: View {
                 agentID: requirement.agent,
                 agentName: requirement.agentDisplayName,
                 preferredMethod: requirement.preferredMethodID,
+                refused: true,
                 onSignedIn: { retry() }
             )
             .environment(store)

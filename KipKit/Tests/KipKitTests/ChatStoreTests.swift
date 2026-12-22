@@ -2673,8 +2673,22 @@ final class SubscriptionReauthStoreTests: XCTestCase {
         var codingAgentsSignedIn = false
         var modelsDelayNanos: UInt64 = 0
         var runCounter = 0
+        var clientMessageIDs: [String?] = []
+        /// An older Mac: the same clientMessageID gets its first run back, whatever became of it.
+        var replaysRuns = false
+        var runsByClientMessageID: [String: String] = [:]
 
         func setSendError(_ error: AgentError?) { sendError = error }
+        func setReplaysRuns(_ replays: Bool) { replaysRuns = replays }
+
+        func sendMessage(_ text: String, attachments: [String], clientMessageID: String?, mode: SendMode?, to conv: String) async throws -> SendReceipt {
+            clientMessageIDs.append(clientMessageID)
+            let run = try await send(text, attachments: attachments, to: conv)
+            guard let clientMessageID else { return SendReceipt(run: run) }
+            if replaysRuns, let first = runsByClientMessageID[clientMessageID] { return SendReceipt(run: first, disposition: .started) }
+            runsByClientMessageID[clientMessageID] = run
+            return SendReceipt(run: run, disposition: .started)
+        }
         func setCodingAgentsSignedIn(_ signedIn: Bool) { codingAgentsSignedIn = signedIn }
         func setModelsDelay(_ nanoseconds: UInt64) { modelsDelayNanos = nanoseconds }
 
@@ -2811,17 +2825,79 @@ final class SubscriptionReauthStoreTests: XCTestCase {
         XCTAssertNil(store.reauthNeeded["c1"])
         XCTAssertEqual(store.messages["c1"]?.filter { $0.role == .user }.count, 1, "must not duplicate user bubble on retry")
         let sendCalls = await agent.sendCalls
-        XCTAssertEqual(sendCalls.count, 1, "an async SSE failure was already saved by your Mac; don't re-POST it automatically")
+        XCTAssertEqual(sendCalls.map(\.text), ["Deploy check", "Deploy check"], "the waiting message goes out by itself, once")
+        let ids = await agent.clientMessageIDs
+        XCTAssertEqual(ids[0], ids[1], "the same id, so your Mac shows it as one message")
         let turn = try XCTUnwrap(store.messages["c1"]?.first(where: { $0.role == .user }))
-        guard case .failed = turn.status else {
-            return XCTFail("the saved turn should offer Try Again instead of being re-sent")
-        }
+        XCTAssertEqual(turn.status, .sent)
+        XCTAssertNotEqual(turn.run, initialRun)
+        XCTAssertEqual(store.activeRuns["c1"], turn.run, "a reply is on its way")
 
-        // The user taps Try Again: exactly one explicit re-send.
-        await store.retry(turn, in: "c1")
-        let afterManual = await agent.sendCalls
-        XCTAssertEqual(afterManual.count, 2)
-        XCTAssertEqual(afterManual[1].text, "Deploy check")
+        // Signing in once more doesn't send it a third time.
+        await store.retryAfterReauth(in: "c1")
+        let afterwards = await agent.sendCalls
+        XCTAssertEqual(afterwards.count, 2)
+    }
+
+    /// kip#142: the first message of a brand new conversation, sent before signing in.
+    @MainActor
+    func testFirstMessageOfANewConversationIsSentAfterSignIn() async throws {
+        let agent = ReauthAgent()
+        let store = ChatStore(service: agent)
+        await store.refreshHealth()
+
+        let started = try XCTUnwrap(store.startConversation("Hello, is this thing on?"))
+        let created = await store.finishStartingConversation(started.convID, stagedMessageID: started.stagedID)
+        let conv = try XCTUnwrap(created)
+        let refused = try XCTUnwrap(store.messages[conv]?.first?.run)
+        store.apply(.run(RunInfo(
+            id: refused,
+            conv: conv,
+            state: "error",
+            error: "subscription agent `agent/claude` is not signed in, or its sign-in expired."
+        )))
+        XCTAssertNotNil(store.reauthNeeded[conv])
+
+        // The card may still hold the id the conversation had on this device.
+        await store.retryAfterReauth(in: started.convID)
+        let sendCalls = await agent.sendCalls
+        XCTAssertEqual(sendCalls.count, 2)
+        XCTAssertNil(store.reauthNeeded[conv])
+        let turn = try XCTUnwrap(store.messages[conv]?.first(where: { $0.role == .user }))
+        XCTAssertEqual(turn.status, .sent)
+        XCTAssertNotEqual(turn.run, refused)
+        XCTAssertEqual(store.activeRuns[conv], turn.run)
+    }
+
+    /// kip#142: a Mac that hands back the run it refused would leave the message unanswered.
+    @MainActor
+    func testRefusedRunHandedBackIsSentAsANewMessage() async throws {
+        let agent = ReauthAgent()
+        await agent.setReplaysRuns(true)
+        let store = ChatStore(service: agent)
+        await store.refreshHealth()
+
+        let staged = store.stage("Hello", in: "c1")
+        _ = await store.send("Hello", in: "c1", staged: staged)
+        let refused = try XCTUnwrap(store.messages["c1"]?.first?.run)
+        store.apply(.run(RunInfo(
+            id: refused,
+            conv: "c1",
+            state: "error",
+            error: "Sign in",
+            errorCode: "subscription_sign_in_required",
+            errorAgent: "claude"
+        )))
+
+        await store.retryAfterReauth(in: "c1")
+        let ids = await agent.clientMessageIDs
+        XCTAssertEqual(ids.count, 3)
+        XCTAssertEqual(ids[0], ids[1])
+        XCTAssertNotEqual(ids[1], ids[2])
+        let turn = try XCTUnwrap(store.messages["c1"]?.first(where: { $0.role == .user }))
+        XCTAssertNotEqual(turn.run, refused)
+        XCTAssertEqual(turn.clientMessageID, ids[2])
+        XCTAssertEqual(store.activeRuns["c1"], turn.run)
         XCTAssertEqual(store.messages["c1"]?.filter { $0.role == .user }.count, 1)
     }
 
