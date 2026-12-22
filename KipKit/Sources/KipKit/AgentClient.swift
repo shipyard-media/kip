@@ -174,6 +174,13 @@ public protocol AgentService: Sendable {
     func allowedSoftware() async throws -> [AllowedSoftware]
     /// Ask again before installing that kind of software.
     func removeAllowedSoftware(_ kind: String) async throws
+    /// Online services the agent can use (remote MCP servers your Mac keeps).
+    func connectors() async throws -> [Connector]
+    /// Adds or replaces one. Leave `token` nil to keep the current one while the address stays
+    /// the same. Only the Mac itself may ask.
+    func saveConnector(name: String, url: String, token: String?) async throws -> [Connector]
+    /// Removes one and forgets its token. Only the Mac itself may ask.
+    func removeConnector(_ name: String) async throws -> [Connector]
     /// Reminders and scheduled tasks: those waiting, and those that ended this week.
     func schedule() async throws -> [ScheduledItem]
     /// Cancels one that's still waiting. Gone already: no error.
@@ -339,6 +346,10 @@ public extension AgentService {
     // A test double or a Mac too old to install software.
     func allowedSoftware() async throws -> [AllowedSoftware] { throw AgentError.needsUpdate }
     func removeAllowedSoftware(_ kind: String) async throws { throw AgentError.needsUpdate }
+    // A test double or a Mac too old to use online services.
+    func connectors() async throws -> [Connector] { throw AgentError.needsUpdate }
+    func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] { throw AgentError.needsUpdate }
+    func removeConnector(_ name: String) async throws -> [Connector] { throw AgentError.needsUpdate }
     // A test double or a Mac too old to keep reminders.
     func schedule() async throws -> [ScheduledItem] { throw AgentError.needsUpdate }
     func cancelScheduled(_ id: String) async throws { throw AgentError.needsUpdate }
@@ -922,6 +933,61 @@ public struct AgentClient: AgentService {
             throw AgentError.couldNotReach(error, at: address.url)
         }
         try Self.check(response, body: nil)
+    }
+
+    // MARK: Connectors
+
+    private struct ConnectorList: Decodable { var servers: [Connector] }
+
+    public func connectors() async throws -> [Connector] {
+        try await (get("v1/connections/mcp") as ConnectorList).servers
+    }
+
+    /// Adding or removing a connector goes from this Mac straight to exeat's own socket, never
+    /// over the network and never through the agent, so the token stays on the Mac.
+    public func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] {
+        guard Connector.isPlainName(name) else { throw AgentError.badResponse }
+        struct Body: Encodable {
+            var url: String
+            var token: String?
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encode(url, forKey: .url)
+                // Absent keeps the current token; present sets it.
+                try c.encodeIfPresent(token, forKey: .token)
+            }
+            enum CodingKeys: String, CodingKey { case url, token }
+        }
+        let body = try JSONEncoder().encode(Body(url: url.trimmingCharacters(in: .whitespacesAndNewlines), token: token))
+        return try await exeatConnectors("PUT", name: name, body: body)
+    }
+
+    public func removeConnector(_ name: String) async throws -> [Connector] {
+        guard Connector.isPlainName(name) else { throw AgentError.badResponse }
+        return try await exeatConnectors("DELETE", name: name, body: nil)
+    }
+
+    private func exeatConnectors(_ method: String, name: String, body: Data?) async throws -> [Connector] {
+        #if os(macOS)
+        guard PrivateNetworkAddress.isLocalAgent(address.url) else { throw AgentError.notAllowed }
+        let socket = DaemonConfiguration.standard().exeatSocketURL.path
+        let (status, data) = try await Task.detached(priority: .userInitiated) {
+            try ExeatSocket.request(method: method, path: "/v1/connections/mcp/\(name)", body: body, socketPath: socket)
+        }.value
+        guard (200..<300).contains(status) else {
+            struct Problem: Decodable { var error: String? }
+            let message = (try? JSONDecoder().decode(Problem.self, from: data))?.error
+                ?? HTTPURLResponse.localizedString(forStatusCode: status)
+            if status == 404, message == HTTPURLResponse.localizedString(forStatusCode: 404) {
+                throw AgentError.needsUpdate
+            }
+            throw AgentError.server(status, message)
+        }
+        guard let list = try? JSONDecoder().decode(ConnectorList.self, from: data) else { throw AgentError.badResponse }
+        return list.servers
+        #else
+        throw AgentError.notAllowed
+        #endif
     }
 
     // MARK: Connections

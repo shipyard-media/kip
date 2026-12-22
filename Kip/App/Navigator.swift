@@ -104,6 +104,13 @@ final class Navigator {
         case .subscriptionSignIn:
             nav.showingSettings = true
             nav.settingsTab = .codingAgents
+        case .connectors, .addConnector:
+            nav.showingSettings = true
+            #if os(macOS)
+            nav.settingsTab = .connections
+            #else
+            nav.showingModelsAndConnections = true
+            #endif
         case .connections:
             // UI tests: Models & Connections, the page the profile menu opens on iPhone.
             nav.showingSettings = true
