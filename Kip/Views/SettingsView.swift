@@ -80,6 +80,10 @@ struct SettingsView: View {
                 await store.refreshHealth()
                 await store.refreshProfile()
             }
+            .onChange(of: store.codingAgentsRevision) {
+                // The default coding agent changed from a card in a conversation.
+                Task { if let fresh = try? await store.codingAgents() { agents = fresh } }
+            }
             .onAppear(perform: takePairing)
             .onChange(of: navigator.pairing) { takePairing() }
     }

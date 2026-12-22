@@ -2318,6 +2318,17 @@ final class FakeAgent: AgentService, @unchecked Sendable {
         rows.sort { (ids.firstIndex(of: $0.id) ?? -1) < (ids.firstIndex(of: $1.id) ?? -1) }
         return rows
     }
+
+    var settingsResult = SettingsOfferResult(ok: true, changes: [])
+    var settingsError: Error?
+    func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult {
+        calls.append("applySettings \(conv) \(id)")
+        if let settingsError { throw settingsError }
+        return settingsResult
+    }
+    func dismissSettingsOffer(_ id: String, in conv: String) async throws {
+        calls.append("dismissSettings \(conv) \(id)")
+    }
 }
 
 

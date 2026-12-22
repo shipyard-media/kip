@@ -47,6 +47,24 @@ public struct DemoAgent: AgentService {
         return DemoScreen(environment: environment) == .reauthPrompt
     }
 
+    /// KIP_DEMO_SCREEN=settingsCard: the weather conversation with the card Kip shows after you
+    /// ask it to change settings (UI tests and screenshots).
+    static var showsSettingsCard: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return DemoScreen(environment: environment) == .settingsCard
+    }
+
+    static let demoSettingsChanges = [
+        SettingsChange(setting: "daily_limit", label: "Daily limit", from: "2M tokens", to: "3M tokens"),
+        SettingsChange(setting: "default_model", label: "Default model", from: "Claude Haiku 5.5", to: "Claude Opus 5.5"),
+    ]
+
+    public func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult {
+        SettingsOfferResult(ok: true, changes: Self.demoSettingsChanges)
+    }
+
+    public func dismissSettingsOffer(_ id: String, in conv: String) async throws {}
+
     /// KIP_DEMO_SCREEN=subscriptionSignIn: Settings › Coding Agents with SignInSheet open in needs_code state.
     static var showsSubscriptionSignIn: Bool {
         let environment = ProcessInfo.processInfo.environment
@@ -642,6 +660,11 @@ public struct DemoAgent: AgentService {
             continuation.yield(.connected)
             // The Studio update is waiting for your OK partway through its steps.
             continuation.yield(.event(.plan(conv: Self.brew, run: "run_demo_0", plan: Self.brewSteps)))
+            if Self.showsSettingsCard {
+                continuation.yield(.event(.settingsOffer(SettingsOffer(
+                    conv: Self.weather, run: "run_demo_settings", id: "tc_demo_settings",
+                    changes: Self.demoSettingsChanges))))
+            }
             if Self.showsReauthPrompt {
                 continuation.yield(.event(.run(RunInfo(
                     id: "run_demo_reauth",
