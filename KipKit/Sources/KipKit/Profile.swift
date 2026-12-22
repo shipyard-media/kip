@@ -71,7 +71,7 @@ public enum ProfileSummary {
 }
 
 public enum DemoScreen: String {
-    case list, conversation, approvals, settings, pairing, reminders, unpaired, profile, queued, connections, skills, modelPicker, modelPickerSearch
+    case list, conversation, approvals, settings, pairing, reminders, unpaired, profile, queued, steer, connections, skills, modelPicker, modelPickerSearch
     /// The weather conversation with the inspector open on Media & Files, or on Links.
     case inspector, inspectorLinks
 

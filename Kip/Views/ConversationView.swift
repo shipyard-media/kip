@@ -22,10 +22,6 @@ struct ConversationView: View {
     @State private var attachments: [OutgoingAttachment] = []
     @State private var dropping = false
     @FocusState private var composing: Bool
-    /// A new conversation's first message, shown while the conversation is being made.
-    @State private var pending: String?
-    /// The photos and files that go with it.
-    @State private var pendingFiles: [OutgoingAttachment] = []
     /// Whether you're reading the latest messages. Only then does the conversation follow new
     /// messages, the keyboard and a growing field; scroll up and it stays where you are.
     @State private var atBottom = true
@@ -80,7 +76,7 @@ struct ConversationView: View {
             }
         }
         .overlay {
-            if conv == nil, draft.isEmpty, attachments.isEmpty, pending == nil {
+            if conv == nil, draft.isEmpty, attachments.isEmpty {
                 WelcomeView { suggestion in
                     drafts.setText(suggestion, for: draftKey)
                     composing = true
@@ -89,7 +85,9 @@ struct ConversationView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Composer(text: draftBinding, fieldKey: composerInstance, draftKey: draftKey, attachments: $attachments, canAttach: store.canAttach,
-                     isWorking: conv.map(store.isWorking(in:)) ?? false, focus: $composing) {
+                     isWorking: conv.map(store.isWorking(in:)) ?? false,
+                     isCancelling: conv.map(store.isCancelling(in:)) ?? false,
+                     focus: $composing) {
                 send()
             } onStop: {
                 guard let conv else { return }
@@ -155,9 +153,9 @@ struct ConversationView: View {
         .task(id: conv) {
             if let conv { await store.open(conv) }
         }
-        // Read when it opens, and when you switch conversations with it open (each
-        // conversation gets its own view).
-        .task(id: navigator.showingInspector) {
+        // Read when it opens, when switching conversations, and once a local conversation
+        // promotes to a server conversation ID (view identity is preserved across promotion).
+        .task(id: "\(navigator.showingInspector)|\(conv ?? "")") {
             if navigator.showingInspector, let conv { await store.loadAssets(conv) }
         }
         .environment(opener)
@@ -216,14 +214,15 @@ struct ConversationView: View {
         /// Something the agent made, just before what it said about it.
         case preview(AgentPreview)
         /// What Kip did for a request, with what you allowed along the way, above its reply.
-        case work(run: String, records: [Record])
+        /// `run` is nil for an optimistic working indicator before the first run receipt arrives.
+        case work(run: String?, records: [Record])
 
         var id: String {
             switch self {
             case .time(let date): return "time-\(date.timeIntervalSince1970)"
             case .message(let m, _, _, _): return m.id
             case .preview(let p): return "preview-\(p.id)"
-            case .work(let run, _): return "work-\(run)"
+            case .work(let run, _): return "work-\(run ?? "optimistic")"
             }
         }
     }
@@ -232,11 +231,6 @@ struct ConversationView: View {
     /// A question still waiting for you shows as its card below, not here. What the agent showed
     /// in a run comes just before its last reply in that run.
     private var rows: [Row] {
-        if conv == nil, let pending {
-            let message = ChatMessage(id: "pending", role: .user, text: pending, status: .sending,
-                                      attachments: pendingFiles.map(\.attachment))
-            return [.message(message, bottomPadding: ReplySegments.bottomPadding(after: message, next: nil, groupedWithNext: false), actions: false, latest: false)]
-        }
         guard let conv, var messages = store.messages[conv] else { return [] }
         let waiting = Set(store.approvals(in: conv).map(\.id))
         messages.removeAll { $0.kind == .question && waiting.contains($0.about ?? "") }
@@ -249,6 +243,14 @@ struct ConversationView: View {
         }
         let newest = lastText.values.max()
         let live = store.activeRuns[conv]
+        let lastSteeredIndex: Int? = live.flatMap { active in
+            messages.lastIndex { $0.run == active && $0.role == .user && ($0.disposition == .steered || $0.steerState != nil) }
+        }
+        let hasAssistantAfterSteer: Bool = {
+            guard let live, let s = lastSteeredIndex, s + 1 < messages.count else { return false }
+            return messages[(s + 1)...].contains { $0.run == live && $0.role == .assistant && $0.isBubble }
+        }()
+        let deferLiveWorkLine = (live != nil && lastSteeredIndex != nil && !hasAssistantAfterSteer)
         var rows: [Row] = []
         var lastDate: Date?
         var worked = Set<String>()
@@ -268,8 +270,11 @@ struct ConversationView: View {
                 rows.append(.time(date))
             }
             if let date = message.date { lastDate = date }
-            // Kip's side of a request starts with one line on what it did.
-            if let run = message.run, !worked.contains(run), message.role == .assistant || !message.isBubble {
+            // Kip's side of a request starts with one line on what it did (unless deferred
+            // below a mid-run steer that hasn't produced a reply segment yet).
+            if let run = message.run, !worked.contains(run),
+               !(run == live && deferLiveWorkLine),
+               message.role == .assistant || !message.isBubble {
                 worked.insert(run)
                 let records = messages.compactMap { m -> Record? in
                     guard m.run == run, case .record(let record) = m.kind else { return nil }
@@ -280,9 +285,11 @@ struct ConversationView: View {
                 }
             }
             // What you decided along the way is in that line.
-            if !message.isBubble, let run = message.run, worked.contains(run),
-               rows.contains(where: { $0.id == "work-\(run)" }) {
-                continue
+            if !message.isBubble, let run = message.run {
+                if run == live && deferLiveWorkLine { continue }
+                if worked.contains(run), rows.contains(where: { $0.id == "work-\(run)" }) {
+                    continue
+                }
             }
             if let run = message.run, lastReply[run] == i {
                 for preview in store.previews(in: conv, run: run) {
@@ -295,6 +302,14 @@ struct ConversationView: View {
             let finished = message.run != live && message.status != .streaming
             let actions = finished && message.run.map { lastText[$0] == i } == true
             rows.append(.message(message, bottomPadding: bottomPadding, actions: actions, latest: newest == i))
+            if deferLiveWorkLine, i == lastSteeredIndex, let live, !worked.contains(live) {
+                worked.insert(live)
+                let records = messages.compactMap { m -> Record? in
+                    guard m.run == live, case .record(let record) = m.kind else { return nil }
+                    return record
+                }
+                rows.append(.work(run: live, records: records))
+            }
         }
         // Shown while the agent is still working, before it says anything about it.
         for preview in store.previewsWithoutReply(in: conv) {
@@ -332,10 +347,16 @@ struct ConversationView: View {
                     MessageBubble(
                         message: message,
                         conv: conv,
+                        isSlowSending: store.isSlowSending(message.id),
+                        isInterrupting: conv.map { store.isInterruptInProgress(for: message, in: $0) } ?? false,
                         onRetry: {
                             guard let conv else { return }
                             Task { await store.retry(message, in: conv) }
                         },
+                        onSendNow: (message.status == .queued && conv != nil && message.run != nil) ? {
+                            guard let conv else { return }
+                            Task { await store.sendQueuedNow(message, in: conv) }
+                        } : nil,
                         onCancelQueued: (message.status == .queued && conv != nil && message.run != nil) ? {
                             guard let conv, let run = message.run else { return }
                             Task { await store.cancelQueued(run: run, in: conv) }
@@ -385,6 +406,10 @@ struct ConversationView: View {
             WorkLine(conv: conv, run: run)
                 .padding(.top, 2)
                 .padding(.bottom, 10)
+        } else if store.activeRuns[conv] == nil, store.optimisticWorkingConversations.contains(conv) {
+            WorkLine(conv: conv, run: nil)
+                .padding(.top, 2)
+                .padding(.bottom, 10)
         }
         if let error = store.runErrors[conv] {
             RunErrorCard(error: error, conv: conv)
@@ -412,14 +437,31 @@ struct ConversationView: View {
 
     /// Changes whenever something new should scroll into view.
     private var scrollKey: [Int] {
-        guard let conv else { return [pending == nil ? 0 : 1] }
+        guard let conv else { return [0] }
         let messages = store.messages[conv] ?? []
+        let steerTransitions = messages.reduce(into: 0) { acc, m in
+            if let state = m.steerState {
+                switch state {
+                case .pending: acc += 1
+                case .applied: acc += 2
+                case .rejected: acc += 3
+                }
+            }
+            if m.disposition == .interrupted {
+                acc += store.isInterruptInProgress(for: m, in: conv) ? 5 : 11
+            }
+            if m.disposition == .stopped { acc += 7 }
+        }
         return [
             messages.count,
             messages.last(where: { $0.status == .streaming })?.text.count ?? messages.last?.text.count ?? 0,
             messages.filter { $0.status == .queued }.count,
             store.previews[conv]?.count ?? 0,
             store.isThinking(in: conv) ? 1 : 0,
+            store.optimisticWorkingConversations.contains(conv) ? 1 : 0,
+            store.isCancelling(in: conv) ? 1 : 0,
+            store.slowSendingIDs.count,
+            steerTransitions,
             store.work[conv]?.count ?? 0,
             store.approvals(in: conv).count,
             store.modelOffers(in: conv).count,
@@ -433,8 +475,6 @@ struct ConversationView: View {
     /// Sending always brings you back to the newest messages, as in Messages.
     private func send() {
         let files = attachments
-        // While a new conversation is being made, a second Send would make a second one.
-        guard pending == nil else { return }
         // Settle anything the keyboard is still composing (marked text, autocorrect) first, and
         // send what's on screen if the draft hasn't caught up with it.
         if let shown = ComposerField.visibleText(for: composerInstance), shown != draft,
@@ -450,27 +490,22 @@ struct ConversationView: View {
             DispatchQueue.main.async { composing = true }
         }
         atBottom = true
-        let current = conv
-        // A new conversation shows its first message straight away (below); an existing one
-        // gets yours in the chat now, before anything is sent to your Mac.
-        var staged: String?
-        if let current {
-            staged = store.stage(text, attachments: files, in: current)
-        }
-        if current == nil {
-            pending = text
-            pendingFiles = files
-        }
-        Task {
-            let sentTo = await store.send(text, attachments: files, in: current, staged: staged)
-            guard current == nil else { return }
-            pending = nil
-            pendingFiles = []
-            if let sentTo {
-                navigator.selection = .conversation(sentTo)
-            } else if draft.isEmpty {
-                drafts.restore(text, for: draftKey)
-                attachments = files
+        if let current = conv {
+            let staged = store.stage(text, attachments: files, in: current)
+            Task {
+                await store.send(text, attachments: files, in: current, staged: staged)
+            }
+        } else {
+            guard let started = store.startConversation(text, attachments: files) else {
+                if draft.isEmpty {
+                    drafts.restore(text, for: draftKey)
+                    attachments = files
+                }
+                return
+            }
+            navigator.selection = .conversation(started.convID)
+            Task {
+                await store.finishStartingConversation(started.convID, stagedMessageID: started.stagedID)
             }
         }
     }
@@ -696,7 +731,10 @@ struct RunErrorCard: View {
 
     /// The request the error is about: your newest message that started something.
     private var lastRequestRun: String? {
-        guard let message = store.messages[conv]?.last(where: { $0.role == .user && $0.kind == .message && $0.run != nil && $0.status != .queued }),
+        guard let message = store.messages[conv]?.last(where: {
+            $0.role == .user && $0.kind == .message && $0.run != nil && $0.status != .queued
+                && $0.disposition != .steered && $0.disposition != .stopped
+        }),
               let run = message.run, store.request(for: run, in: conv) != nil else { return nil }
         return run
     }
