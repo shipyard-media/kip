@@ -117,7 +117,11 @@ main() {
       -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$derived" \
       -allowProvisioningUpdates ONLY_ACTIVE_ARCH=YES build
   local built="$derived/Build/Products/Release/Kip.app"
-  [ -x "$built/Contents/Helpers/planloopd" ] || die "The build has no helpers in it. See $ROOT/logs/xcodebuild-mac.log."
+  local helper
+  for helper in exeat musterbook planloopd; do
+    [ -x "$built/Contents/Helpers/$helper" ] \
+      || die "The build is missing $helper in Contents/Helpers. See $ROOT/logs/xcodebuild-mac.log."
+  done
 
   # Step 4: install over the top and restart.
   if [ "$no_open" = 0 ]; then
@@ -393,13 +397,25 @@ stop_leftover_helpers() {
 wait_for_agent() {
   note "Waiting for Kip to start its helpers"
 
+  local up=0
   for _ in $(seq 1 60); do
     if curl -s -o /dev/null --max-time 2 --unix-socket "$PLANLOOP_SOCK" http://localhost/v1/health; then
-      return 0
+      up=1
+      break
     fi
     sleep 1
   done
-  warn "The agent didn't answer within a minute. Kip > Settings shows what's wrong; the helpers' logs are in $RUN_DIR."
+  if [ "$up" = 0 ]; then
+    warn "The agent didn't answer within a minute. Kip > Settings shows what's wrong; the helpers' logs are in $RUN_DIR."
+    return 0
+  fi
+  # All three should be running from the new Kip, not just the agent.
+  local helper running
+  running=$(helper_processes | cut -f2-)
+  for helper in exeat musterbook planloopd; do
+    printf '%s\n' "$running" | grep -F "$APP_DEST/Contents/Helpers/$helper" >/dev/null \
+      || warn "$helper isn't running from the new Kip. Kip > Settings > Background Services shows why; its log is $RUN_DIR/$helper.log."
+  done
 }
 
 # MARK: - iPhone and iPad
