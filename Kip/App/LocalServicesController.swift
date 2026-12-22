@@ -18,10 +18,26 @@ final class LocalServicesController {
     private(set) var startAtLogin: Bool = false
     private(set) var loginItemError: String?
     private let autoPairer: LocalMacAutoPairer?
+    /// Why Kip on this Mac isn't connected to the agent it runs, after an attempt (by itself or
+    /// Connect to This Mac) didn't pair. nil once paired, or before any attempt.
+    private(set) var pairingProblem: String?
+    /// Connect to This Mac is under way.
+    private(set) var connecting = false
 
     var status: LocalServicesStatus {
         if isDemo { return demoStatus }
         return manager?.status ?? .stopped
+    }
+
+    /// Whether the agent on this Mac runs, so Kip can pair with it as soon as it does (kip#108).
+    var localAgentRunning: Bool {
+        status.state(for: .planloopd).isRunning
+    }
+
+    /// The agent Kip found was already running when Kip opened, so Kip didn't start it.
+    private var localAgentStartedElsewhere: Bool {
+        if case .running(ownership: .external) = status.state(for: .planloopd) { return true }
+        return false
     }
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
@@ -73,9 +89,41 @@ final class LocalServicesController {
     /// cleanup of a device whose pairing didn't complete.
     func pairWithLocalAgentIfNeeded(store: ChatStore) async {
         guard !isDemo, let autoPairer, store.persistsAddress else { return }
-        let running = status.state(for: .planloopd).isRunning
+        let running = localAgentRunning
         autoPairer.noteLocalAgentRunning(running)
-        await autoPairer.pairIfNeeded(store: store, localAgentRunning: running)
+        let outcome = await autoPairer.pairIfNeeded(store: store, localAgentRunning: running)
+        // Only an attempt that ran says something new; a skipped one (disconnected by the
+        // person, agent not running yet) leaves Settings' wording as it was.
+        if outcome != .skipped || store.isSetUp { notePairingProblem(store: store) }
+    }
+
+    /// Connect to This Mac in Settings: pairs Kip with the agent on this Mac now, even after
+    /// the person chose Disconnect. Starts the background services first if they aren't
+    /// running. When it can't pair, `pairingProblem` says why in plain words.
+    func connectToThisMac(store: ChatStore) async {
+        guard !isDemo, let autoPairer, store.persistsAddress, !connecting else { return }
+        connecting = true
+        defer { connecting = false }
+        pairingProblem = nil
+        if !localAgentRunning {
+            await start()
+            await refresh()
+        }
+        let running = localAgentRunning
+        autoPairer.noteLocalAgentRunning(running)
+        _ = await autoPairer.connectNow(store: store, localAgentRunning: running)
+        notePairingProblem(store: store)
+        if store.isSetUp, status.isHealthy {
+            await store.refreshHealth()
+        }
+    }
+
+    private func notePairingProblem(store: ChatStore) {
+        if store.isSetUp {
+            pairingProblem = nil
+        } else {
+            pairingProblem = autoPairer?.lastProblem?.message(agentStartedElsewhere: localAgentStartedElsewhere)
+        }
     }
 
     func restart() async {

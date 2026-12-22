@@ -385,6 +385,48 @@ final class OutputCollector: @unchecked Sendable {
 
 }
 
+/// Why Kip on this Mac couldn't connect to the agent it runs, in words for the person: never
+/// naming the pieces the agent is built from.
+public enum LocalMacPairingProblem: Equatable, Sendable {
+    /// The agent on this Mac isn't running.
+    case agentNotRunning
+    /// The agent runs, but nothing answers on the address Kip connects to.
+    case agentNotAnswering
+    /// Something else answers on the agent's address and doesn't know this Mac's new device.
+    case addressTakenByAnotherAgent(URL)
+    /// The agent is set up to listen somewhere other than this Mac.
+    case notLoopback
+    /// This copy of Kip is missing its helpers.
+    case helpersMissing
+    /// Pairing didn't complete; the detail is the error, when there was one.
+    case couldNotFinish(String?)
+
+    /// What Settings shows under Connect to This Mac. `agentStartedElsewhere` is true when the
+    /// agent Kip found was already running when Kip opened (Kip didn't start it).
+    public func message(agentStartedElsewhere: Bool = false) -> String {
+        switch self {
+        case .agentNotRunning:
+            return "Kip\u{2019}s background services aren\u{2019}t running on this Mac. Start them below, then choose Connect to This Mac."
+        case .agentNotAnswering:
+            if agentStartedElsewhere {
+                return "Kip found its background services already running on this Mac, but they don\u{2019}t accept connections from Kip. Quit the copy that was started outside Kip (or restart your Mac), then choose Connect to This Mac."
+            }
+            return "Kip\u{2019}s background services are running but aren\u{2019}t answering yet. Wait a moment, or choose Restart Services below, then choose Connect to This Mac."
+        case .addressTakenByAnotherAgent(let url):
+            let host = url.host().map { h in url.port.map { "\(h):\($0)" } ?? h } ?? url.absoluteString
+            return "Another app on this Mac is using the address Kip needs (\(host)). Quit it, choose Restart Services below, then choose Connect to This Mac."
+        case .notLoopback:
+            return "This Mac\u{2019}s background services are set to listen on another network address, so Kip won\u{2019}t connect to them by itself. Paste this Mac\u{2019}s pairing link below instead."
+        case .helpersMissing:
+            return "This copy of Kip is missing its background services. Reinstall Kip, then choose Connect to This Mac."
+        case .couldNotFinish(let detail):
+            let base = "Kip couldn\u{2019}t finish connecting to this Mac."
+            guard let detail, !detail.isEmpty else { return base + " Try again in a moment." }
+            return base + " " + detail
+        }
+    }
+}
+
 /// Pairs Mac Kip with the local agent it supervises, without leaving unused admin devices
 /// behind and without minting a new device on every retry.
 ///
@@ -408,7 +450,13 @@ public final class LocalMacAutoPairer {
         case failedAndCleanedUp
         /// planloopd isn't installed, so nothing was minted.
         case agentBinaryMissing
+        /// Connect to This Mac was chosen while the local agent wasn't running.
+        case localAgentNotRunning
     }
+
+    /// Why the last attempt didn't end paired, for Settings to explain. nil after a pairing, or
+    /// before any attempt.
+    public private(set) var lastProblem: LocalMacPairingProblem?
 
     private let configuration: DaemonConfiguration
     private let planloopd: URL?
@@ -436,27 +484,76 @@ public final class LocalMacAutoPairer {
         if !running { mintedWithoutPairing = false }
     }
 
+    /// Pairs by itself: only when nothing is paired, the person didn't choose Disconnect on this
+    /// Mac, the local agent runs, and no earlier attempt this agent run minted a device.
     public func pairIfNeeded(store: ChatStore, localAgentRunning: Bool) async -> Outcome {
+        await attempt(store: store, localAgentRunning: localAgentRunning, chosenByPerson: false)
+    }
+
+    /// Connect to This Mac: the person asked, so it pairs even after they chose Disconnect,
+    /// and even when an earlier attempt this agent run didn't complete. Still mints at most one
+    /// device per attempt, only after the local HTTP address answers, and removes it again if
+    /// pairing doesn't complete. Clears the remembered Disconnect only by pairing.
+    public func connectNow(store: ChatStore, localAgentRunning: Bool) async -> Outcome {
+        await attempt(store: store, localAgentRunning: localAgentRunning, chosenByPerson: true)
+    }
+
+    private func eligible(store: ChatStore, localAgentRunning: Bool, chosenByPerson: Bool) -> Outcome? {
+        switch LocalMacAutoPair.decide(
+            isPaired: store.isSetUp,
+            disconnectedByUser: chosenByPerson ? false : store.localAgentDisconnectedByUser,
+            localAgentRunning: localAgentRunning
+        ) {
+        case .pair: return nil
+        case .localAgentNotRunning where chosenByPerson: return .localAgentNotRunning
+        case .alreadyPaired, .disconnectedByUser, .localAgentNotRunning: return .skipped
+        }
+    }
+
+    private func attempt(store: ChatStore, localAgentRunning: Bool, chosenByPerson: Bool) async -> Outcome {
         guard !inFlight else { return .skipped }
         inFlight = true
         defer { inFlight = false }
+        let outcome = await attemptOnce(store: store, localAgentRunning: localAgentRunning, chosenByPerson: chosenByPerson)
+        switch outcome {
+        case .paired:
+            lastProblem = nil
+        case .skipped:
+            // Already paired, or not eligible: an earlier problem no longer applies once paired.
+            if store.isSetUp { lastProblem = nil }
+        case .waitingForAgentRestart:
+            break // keeps the problem from the attempt that's waiting
+        case .notLoopback:
+            lastProblem = .notLoopback
+        case .localHTTPUnreachable:
+            lastProblem = .agentNotAnswering
+        case .agentBinaryMissing:
+            lastProblem = .helpersMissing
+        case .localAgentNotRunning:
+            lastProblem = .agentNotRunning
+        case .failedAndCleanedUp:
+            lastProblem = lastAttemptProblem ?? .couldNotFinish(nil)
+        }
+        return outcome
+    }
 
-        guard LocalMacAutoPair.decide(
-            isPaired: store.isSetUp,
-            disconnectedByUser: store.localAgentDisconnectedByUser,
-            localAgentRunning: localAgentRunning
-        ) == .pair else { return .skipped }
+    /// Set by attemptOnce when it ends in failedAndCleanedUp.
+    private var lastAttemptProblem: LocalMacPairingProblem?
+
+    private func attemptOnce(store: ChatStore, localAgentRunning: Bool, chosenByPerson: Bool) async -> Outcome {
+        lastAttemptProblem = nil
+        if let notEligible = eligible(store: store, localAgentRunning: localAgentRunning, chosenByPerson: chosenByPerson) {
+            return notEligible
+        }
         guard let url = LocalMacPairing.localURL(listen: configuration.planloopListen) else { return .notLoopback }
-        guard !mintedWithoutPairing else { return .waitingForAgentRestart }
+        guard chosenByPerson || !mintedWithoutPairing else { return .waitingForAgentRestart }
         guard let planloopd else { return .agentBinaryMissing }
         guard await httpAnswers(url) else { return .localHTTPUnreachable }
 
         // Re-check after the await: the person may have paired or disconnected meanwhile.
-        guard LocalMacAutoPair.decide(
-            isPaired: store.isSetUp,
-            disconnectedByUser: store.localAgentDisconnectedByUser,
-            localAgentRunning: localAgentRunning
-        ) == .pair else { return .skipped }
+        if let notEligible = eligible(store: store, localAgentRunning: localAgentRunning, chosenByPerson: chosenByPerson) {
+            return notEligible
+        }
 
         let disconnectsBefore = store.localDisconnectCount
         // If "devices add" fails or times out after writing the device, its id is unknown;
@@ -473,6 +570,7 @@ public final class LocalMacAutoPairer {
             // A failed or timed-out add may still have written a device whose id we never saw,
             // so don't try again until the agent restarts.
             mintedWithoutPairing = true
+            lastAttemptProblem = .couldNotFinish(nil)
             if let idsBefore,
                let idsAfter = await LocalMacPairing.deviceIDs(planloopd: planloopd, configuration: configuration, environment: environment) {
                 for id in idsAfter.subtracting(idsBefore) {
@@ -492,12 +590,24 @@ public final class LocalMacAutoPairer {
         }
 
         var paired = false
+        var connectError: Error?
         if store.localDisconnectCount == disconnectsBefore {
-            paired = (try? await store.connectIfUnpaired(to: device.address)) ?? false
+            do {
+                paired = try await store.connectIfUnpaired(to: device.address)
+            } catch {
+                connectError = error
+            }
         }
         if paired { return .paired }
 
         mintedWithoutPairing = true
+        // The token was just minted for this Mac's agent, so a rejected token means whatever
+        // answers on that address isn't this Mac's agent: something else holds its address.
+        if let agentError = connectError as? AgentError, agentError == .unauthorized {
+            lastAttemptProblem = .addressTakenByAnotherAgent(device.address.url)
+        } else {
+            lastAttemptProblem = .couldNotFinish(connectError.map { ($0 as? LocalizedError)?.errorDescription ?? $0.localizedDescription })
+        }
         if let id = device.deviceID {
             await LocalMacPairing.removeDevice(
                 id: id,
