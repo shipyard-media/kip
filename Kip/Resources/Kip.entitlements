@@ -10,5 +10,13 @@
 	<!-- The microphone, only while you dictate. -->
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
+	<!-- Apple Contacts, Notes and Reminders, once you turn them on in Settings › Connections.
+	     Needed with the hardened runtime; macOS still asks you first. -->
+	<key>com.apple.security.personal-information.addressbook</key>
+	<true/>
+	<key>com.apple.security.personal-information.calendars</key>
+	<true/>
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
 </dict>
 </plist>

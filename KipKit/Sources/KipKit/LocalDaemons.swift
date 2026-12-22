@@ -241,6 +241,14 @@ public struct DaemonBinaryLocator: Sendable {
         return nil
     }
 
+    /// Kip's own helper for Apple Contacts, Notes and Reminders, in this app only
+    /// (`Contents/Helpers/kip-connections`). The agent starts it, so Kip tells it where.
+    public func connectionsHelper(fileManager: FileManager = .default) -> URL? {
+        guard let bundleURL else { return nil }
+        let helper = bundleURL.appendingPathComponent("Contents/Helpers/kip-connections", isDirectory: false)
+        return fileManager.isExecutableFile(atPath: helper.path) ? helper : nil
+    }
+
     /// Builds a PATH string with the directories of resolved binaries prepended so planloopd
     /// automatically discovers bundled exeat and musterbook binaries.
     public func augmentedPath(for resolved: [DaemonKind: URL]) -> String {
@@ -589,11 +597,13 @@ public struct LiveDaemonHealthProbe: DaemonHealthProbing {
             return false
 
         case .planloopd:
-            // Probe the local Unix domain socket FIRST: planloopd serves /v1/health with 200 OK
+            // Probe the local Unix domain socket: planloopd serves /v1/health with 200 OK
             // without bearer auth on its Unix socket, whereas its TCP listener requires a token.
-            if let socket = configuration.planloopSocket,
-               await Self.probeUnixSocketHealthAsync(path: socket.path) {
-                return true
+            // With a socket configured, only the socket counts: another planloopd (a test one, or
+            // one with its own folder) answering on the same TCP port isn't this Mac's agent, and
+            // counting it as running left Kip unable to pair while showing "Running" (kip#108).
+            if let socket = configuration.planloopSocket {
+                return await Self.probeUnixSocketHealthAsync(path: socket.path)
             }
             return await probeHTTPHealth(url: configuration.planloopHealthURL, acceptPlanloopUnauthorized: true)
 
@@ -1212,11 +1222,14 @@ public final class LocalDaemonManager {
 
         states[kind] = .starting
 
-        let env = configuration.launchEnvironment(
+        var env = configuration.launchEnvironment(
             for: kind,
             baseEnvironment: locator.environment,
             augmentedPath: augmentedPath
         )
+        if kind == .planloopd, env["KIP_CONNECTIONS_BIN"]?.isEmpty ?? true, let helper = locator.connectionsHelper() {
+            env["KIP_CONNECTIONS_BIN"] = helper.path
+        }
 
         if let preflightArgs = configuration.preflightArguments(for: kind) {
             _ = try? await launcher.runPreflight(

@@ -34,6 +34,8 @@ struct SettingsView: View {
     @State private var github: GitHubConnection?
     /// The Connect GitHub code sheet, shown over the page that holds Connections.
     @State private var gitHubSignIn: GitHubConnection.SignIn?
+    /// Contacts, Notes and Reminders on your Mac, when your Mac knows about them.
+    @State private var apple: AppleConnections?
     /// The coding agents your Mac can use. Any device may look and choose the default; only
     /// the Mac adds them and signs in.
     @State private var agents: CodingAgentList?
@@ -62,9 +64,11 @@ struct SettingsView: View {
                 if store.isConnected {
                     // A failed reload keeps the last status; being disconnected clears it.
                     if let fresh = await ConnectionsSection.load(from: store) { github = fresh }
+                    if let fresh = await AppleConnectionsSection.load(from: store) { apple = fresh }
                 } else {
                     github = nil
                     gitHubSignIn = nil
+                    apple = nil
                 }
                 if store.isConnected {
                     agents = try? await store.codingAgents()
@@ -122,6 +126,7 @@ struct SettingsView: View {
                 Form {
                     DefaultModelSection()
                     ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                    AppleConnectionsSection(status: $apple)
                     AllowedSitesSection(sites: $sites)
                     AllowedSoftwareSection(software: $software)
                 }
@@ -137,6 +142,7 @@ struct SettingsView: View {
             .frame(width: 520, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
         } else {
             Form {
+                ConnectThisMacSection()
                 pairing
                 LocalServicesSection()
                 PrivateNetworkSection()
@@ -196,6 +202,7 @@ struct SettingsView: View {
                     SettingsLink(title: "Connections", symbol: "link", color: .green) {
                         Form {
                             ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                            AppleConnectionsSection(status: $apple)
                             AllowedSitesSection(sites: $sites)
                             AllowedSoftwareSection(software: $software)
                         }
@@ -305,11 +312,16 @@ struct SettingsView: View {
                     Task { @MainActor in fill(from: text) }
                 }
             } header: {
+                #if os(macOS)
+                Text("Pair with Another Mac")
+                #else
                 Text("Pair with Your Mac")
+                #endif
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     #if os(macOS)
-                    Text("Paste the pairing link for this Mac.")
+                    // This Mac connects with Connect to This Mac above; a link is only for another Mac.
+                    Text("To use Kip with another Mac, copy the pairing link from Kip on that Mac and paste it here.")
                     #else
                     Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Then tap Scan Code and point this device at the code, or copy the link on your Mac and paste it here.")
                     #endif
@@ -445,3 +457,50 @@ private struct YourNameSection: View {
         }
     }
 }
+
+#if os(macOS)
+/// On the Mac that runs Kip's agent, before Kip is connected to it: one click connects, and
+/// when that can't work, the footer says why in plain words (kip#108). The person never needs
+/// a pairing link for their own Mac.
+struct ConnectThisMacSection: View {
+    @Environment(ChatStore.self) private var store
+    @Environment(LocalServicesController.self) private var services
+
+    var body: some View {
+        Section {
+            ConnectThisMacButton()
+        } header: {
+            Text("This Mac")
+        } footer: {
+            if let problem = services.pairingProblem {
+                Text(problem).foregroundStyle(.red)
+            } else if store.localAgentDisconnectedByUser {
+                Text("You disconnected Kip from this Mac. Choose Connect to This Mac to connect again.")
+            } else {
+                Text("Kip connects to this Mac by itself once its background services are running.")
+            }
+        }
+    }
+}
+
+/// Connects Kip on this Mac to the agent it runs, with a spinner while it works.
+struct ConnectThisMacButton: View {
+    @Environment(ChatStore.self) private var store
+    @Environment(LocalServicesController.self) private var services
+
+    var body: some View {
+        Button {
+            Task { await services.connectToThisMac(store: store) }
+        } label: {
+            HStack {
+                Text("Connect to This Mac")
+                if services.connecting {
+                    Spacer()
+                    ProgressView().controlSize(.small)
+                }
+            }
+        }
+        .disabled(services.connecting)
+    }
+}
+#endif

@@ -1,7 +1,11 @@
 #!/bin/sh
-# Copies local helper binaries (exeat, musterbook, planloopd) into Kip.app/Contents/Helpers
-# on macOS builds when present in KIP_BUNDLE_DAEMONS_DIR or Vendor/Helpers. Exits cleanly when
-# absent so CI and developer builds without prebuilt helpers still succeed.
+# Copies Kip's own kip-connections helper, and local helper binaries (exeat, musterbook,
+# planloopd) when present in KIP_BUNDLE_DAEMONS_DIR or Vendor/Helpers, into
+# Kip.app/Contents/Helpers on macOS builds. Does nothing for iPhone and iPad builds, and exits
+# cleanly when the prebuilt helpers are absent so builds without them still succeed. A
+# versions.txt beside them (scripts/run-latest.sh writes one) goes to
+# Contents/Resources/HelperVersions.txt, so `run-latest.sh --status` can say which commit of
+# each helper the app carries.
 set -eu
 
 if [ "${PLATFORM_NAME:-macosx}" != "macosx" ]; then
@@ -10,12 +14,21 @@ fi
 
 repo="${SRCROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 src_dir="${KIP_BUNDLE_DAEMONS_DIR:-$repo/Vendor/Helpers}"
+dest_dir="${TARGET_BUILD_DIR:?}/${CONTENTS_FOLDER_PATH:?}/Helpers"
+
+# Kip's own helper for Contacts, Notes and Reminders, built (and signed) by its own target
+# just before this one. ditto keeps its signature.
+connections="${BUILT_PRODUCTS_DIR:-$TARGET_BUILD_DIR}/kip-connections"
+if [ -f "$connections" ]; then
+  mkdir -p "$dest_dir"
+  ditto "$connections" "$dest_dir/kip-connections"
+  echo "Bundled helper: kip-connections -> $dest_dir/kip-connections"
+fi
 
 if [ ! -d "$src_dir" ]; then
   exit 0
 fi
 
-dest_dir="${TARGET_BUILD_DIR:?}/${CONTENTS_FOLDER_PATH:?}/Helpers"
 mkdir -p "$dest_dir"
 
 for bin in exeat musterbook planloopd; do
@@ -32,3 +45,7 @@ for bin in exeat musterbook planloopd; do
     echo "Bundled helper: $bin -> $dest_dir/$bin"
   fi
 done
+
+if [ -f "$src_dir/versions.txt" ]; then
+  cp -f "$src_dir/versions.txt" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH:?}/HelperVersions.txt"
+fi
