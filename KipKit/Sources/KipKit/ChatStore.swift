@@ -381,6 +381,26 @@ public final class ChatStore {
         try await connected().refreshGitHubRepositories()
     }
 
+    public func google() async throws -> GoogleConnection {
+        try await connected().google()
+    }
+
+    public func startGoogleSignIn() async throws -> GoogleConnection {
+        try await connected().startGoogleSignIn()
+    }
+
+    public func finishGoogleSignIn(callback: URL) async throws -> GoogleConnection {
+        try await connected().finishGoogleSignIn(callback: callback)
+    }
+
+    public func cancelGoogleSignIn() async throws -> GoogleConnection {
+        try await connected().cancelGoogleSignIn()
+    }
+
+    public func disconnectGoogle() async throws -> GoogleConnection {
+        try await connected().disconnectGoogle()
+    }
+
     public func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus {
         try await connected().pullRequest(ref)
     }

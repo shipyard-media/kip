@@ -140,6 +140,19 @@ public enum ExeatPlanloopPolicy {
                   parseRoot(text) != nil else {
                 return .failed("policies/\(managedPolicyFileName) cannot be read as a YAML mapping.")
             }
+            if let upgraded = addingConnectionProviders(text) {
+                // Kip's own file from before connections: add GitHub, Google and search to
+                // planloopd's list, through a checked temp file, or keep the old file.
+                let temp = managedURL.deletingLastPathComponent()
+                    .appendingPathComponent(".planloop.yaml.\(UUID().uuidString)", isDirectory: false)
+                if (try? Data(upgraded.utf8).write(to: temp, options: [.atomic])) != nil {
+                    try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temp.path)
+                    if validator?(temp) ?? true {
+                        _ = try? fileManager.replaceItemAt(managedURL, withItemAt: temp)
+                    }
+                    try? fileManager.removeItem(at: temp)
+                }
+            }
             if let validator, !validator(managedURL) {
                 return .failed("The sandbox rejected policies/\(managedPolicyFileName).")
             }
@@ -868,11 +881,49 @@ public enum ExeatPlanloopPolicy {
         """),
     ]
 
+    /// The models planloopd's client rule listed before it also listed connections and search.
+    static let olderModelProviders = ["anthropic", "openai", "xai", "groq", "openrouter", "gemini"]
+    /// What planloopd reaches besides models: GitHub and Google (Gmail and Calendar) through
+    /// exeat's connections, and web search. Without them exeat refuses those calls.
+    static let connectionProviders = ["github", "google", "tavily", "exa", "brave"]
+
+    /// A planloop.yaml Kip wrote before connections, its planloopd providers still exactly the
+    /// six models Kip put there, with the connection providers added. Only that one list
+    /// changes, in place, so the person's other edits and comments stay. nil when the file
+    /// isn't Kip's, the list was changed, or there's nothing to add.
+    public static func addingConnectionProviders(_ text: String) -> String? {
+        guard text.hasPrefix(managedHeader),
+              let root = parseRoot(text),
+              let clients = root["clients"]?.mapping else { return nil }
+        let entry = clients["planloopd"] ?? clients[Node(legacyClientAlias)]
+        guard let providers = entry?["providers"]?.sequence else { return nil }
+        let listed = providers.compactMap { stringValue($0) }
+        guard listed == olderModelProviders else { return nil }
+        let added = connectionProviders.joined(separator: ", ")
+        let flow = "providers: [" + olderModelProviders.joined(separator: ", ") + "]"
+        if text.components(separatedBy: flow).count == 2 {
+            let replaced = text.replacingOccurrences(of: flow, with: "providers: [" + olderModelProviders.joined(separator: ", ") + ", " + added + "]")
+            return parseRoot(replaced) != nil ? replaced : nil
+        }
+        // Block style: "- gemini" is the last item; add the rest after it, same indent.
+        let lines = text.components(separatedBy: "\n")
+        guard let last = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "- gemini" }),
+              lines.filter({ $0.trimmingCharacters(in: .whitespaces) == "- gemini" }).count == 1 else { return nil }
+        let indent = String(lines[last].prefix { $0 == " " })
+        var out = lines
+        out.insert(contentsOf: connectionProviders.map { indent + "- " + $0 }, at: last + 1)
+        let replaced = out.joined(separator: "\n")
+        guard let check = parseRoot(replaced)?["clients"]?.mapping,
+              let seq = (check["planloopd"] ?? check[Node(legacyClientAlias)])?["providers"]?.sequence,
+              seq.compactMap({ stringValue($0) }) == olderModelProviders + connectionProviders else { return nil }
+        return replaced
+    }
+
     /// The planloopd client. No daily caps, so a fresh install is not stopped mid-day;
     /// the person can add daily_token_cap or daily_cost_cap_usd in planloop.yaml.
     /// The planloopd client entry, as a mapping.
     static let planloopdClientYAML = """
-        providers: [anthropic, openai, xai, groq, openrouter, gemini]
+        providers: [anthropic, openai, xai, groq, openrouter, gemini, github, google, tavily, exa, brave]
         models: ["claude-*", "gpt-*", "o1*", "o3*", "o4*", "grok-*", "qwen/*", "meta-llama/*", "openai/gpt-oss-*", "moonshotai/*", "deepseek/*", "mistralai/*", "gemini-*"]
 
     """

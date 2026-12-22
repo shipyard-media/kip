@@ -1281,6 +1281,43 @@ final class LocalDaemonsTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: managed, encoding: .utf8), custom)
     }
 
+    func testNewPlanloopdRuleListsConnectionsAndSearch() throws {
+        let text = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady(Self.stockExeatClaudePolicy))
+        for provider in ["github", "google", "tavily", "exa", "brave", "anthropic"] {
+            XCTAssertTrue(text.contains(provider), "\(provider) missing:\n\(text)")
+        }
+    }
+
+    func testKipsOlderManagedPolicyGetsConnectionProvidersOnly() throws {
+        let older = ExeatPlanloopPolicy.managedHeader + "\n# my note stays\nversion: 1\nclients:\n  planloopd:\n    providers: [anthropic, openai, xai, groq, openrouter, gemini]\n    daily_token_cap: 5000 # mine\n"
+        let upgraded = try XCTUnwrap(ExeatPlanloopPolicy.addingConnectionProviders(older))
+        XCTAssertEqual(upgraded, older.replacingOccurrences(of: "gemini]", with: "gemini, github, google, tavily, exa, brave]"))
+        XCTAssertNil(ExeatPlanloopPolicy.addingConnectionProviders(upgraded), "already has them")
+
+        let block = ExeatPlanloopPolicy.managedHeader + "\nversion: 1\nclients:\n  planloopd:\n    providers:\n    - anthropic\n    - openai\n    - xai\n    - groq\n    - openrouter\n    - gemini\n    models: [\"claude-*\"]\n"
+        let blockUp = try XCTUnwrap(ExeatPlanloopPolicy.addingConnectionProviders(block))
+        XCTAssertTrue(blockUp.contains("    - gemini\n    - github\n    - google\n    - tavily\n    - exa\n    - brave\n    models:"), blockUp)
+
+        // The person's own file, or a list they changed, is left alone.
+        XCTAssertNil(ExeatPlanloopPolicy.addingConnectionProviders("# my own\n" + older))
+        XCTAssertNil(ExeatPlanloopPolicy.addingConnectionProviders(older.replacingOccurrences(of: "xai, ", with: "")))
+    }
+
+    func testPrepareUpgradesKipsOlderManagedPolicyInPlace() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try writePolicy(Self.stockExeatClaudePolicy, stateDir: state)
+        let ready = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady(Self.stockExeatClaudePolicy))
+        let older = ExeatPlanloopPolicy.managedHeader + "\n" + ready.replacingOccurrences(of: ", github, google, tavily, exa, brave", with: "")
+        XCTAssertFalse(older.contains("gemini, github"), older)
+        let managed = try writePolicy(older, stateDir: state, name: "planloop.yaml")
+        let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+        XCTAssertEqual(chosen.standardizedFileURL, managed.standardizedFileURL)
+        let now = try String(contentsOf: managed, encoding: .utf8)
+        XCTAssertTrue(now.contains("gemini, github, google, tavily, exa, brave]"), now)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: managed.deletingLastPathComponent().path)
+        XCTAssertFalse(leftovers.contains { $0.hasPrefix(".planloop.yaml.") }, "\(leftovers)")
+    }
+
     func testExistingClientsSectionGetsPlanloopdWithoutDroppingOtherClients() throws {
         let base = Self.stockExeatClaudePolicy + "\nclients:\n  other:\n    providers: [openai]\n"
         let text = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady(base))
