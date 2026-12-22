@@ -81,6 +81,17 @@ Ask Kip to remind you of something, or to do something later or on a schedule ("
 
 Notifications are local, with no push server or Apple setup: each device puts every upcoming time on its own clock (`UNTimeIntervalNotificationTrigger`, up to 60 at once) and keeps that list in step with the Mac's whenever it hears of a change (`Kip/App/Notifications.swift`). So a reminder rings on the iPhone even when it can't reach the Mac. The cost is that one cancelled on another device while this one was closed can still ring here once. Kip never asks for notifications out of the blue: the first reminder's card says why and offers **Turn On Notifications** and **Not Now**, and only that tap brings up the system's question. With notifications off in Settings, the card says so and offers **Open Settings**.
 
+## Contacts, Notes and Reminders
+
+Settings › Connections › On Your Mac has a switch for each of Contacts, Notes and Reminders. They're the Mac's own, so a paired iPhone or iPad uses the Mac's contacts, notes and reminders (which iCloud syncs anyway).
+
+- **Turning one on** on the Mac that runs the agent asks macOS first, with macOS's own dialog. On an iPhone or iPad the switch works too, and the row says when access still needs to be given on the Mac. If access was turned off in System Settings › Privacy & Security, the row says so and opens that page.
+- **What the agent can do:** look things up without asking (find a contact's email or phone number, search and read notes, read Reminders lists), and, with your OK each time, add a contact, make a note or add to the end of one, and add, check off, change or delete a reminder. There's no Always Allow for these. The card shows exactly what will happen, read from the request itself, and the helper checks the reminder's or note's title against the real one before it changes anything.
+- **Not done on purpose:** deleting or rewriting notes, changing notes that have pictures, files or drawings, reading locked notes, editing or deleting contacts.
+- **Apple Reminders and Kip's own reminders** are separate. Kip's own (above) are a message and a notification from Kip at a time. Apple Reminders are your lists in the Reminders app.
+
+How it fits together: Kip for Mac bundles a small helper, `Kip.app/Contents/Helpers/kip-connections` (`KipKit/Sources/KipConnections`, the stores in `AppleStores.swift`). The agent starts it once per connection that's on, as a local tool server over stdio, and Kip tells the agent where it is (`KIP_CONNECTIONS_BIN`). It has no network and no keys, and never asks macOS for access itself: Kip does that in the foreground. Because Kip starts the agent, which starts the helper, macOS counts the helper as Kip, so Kip's access covers it. Notes is reached through Apple events with a fixed, compiled script; what the agent sends is passed in as typed values, never as script. An agent started from Terminal instead counts as Terminal, and macOS asks for Terminal. Builds signed ad hoc get a new identity each build, so macOS may ask again after a rebuild.
+
 ## Building
 
 You need Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
@@ -111,15 +122,22 @@ Kip is signed with the same team as the copy already in `/Applications` (or `KIP
 
 It needs Xcode, XcodeGen, Rust and Go, and says which is missing. It doesn't sign in to anything or touch Kip's sign-ins and keys.
 
-KipKit, the model and networking, builds and tests on its own:
+### Check a change
+
+GitHub doesn't build or test pull requests: its Mac runners were a bottleneck, so the checks run on a Mac. Before merging, from the branch:
 
 ```sh
-swift test --package-path KipKit
+swift test --package-path KipKit     # KipKit, the model and networking, on its own
+xcodebuild build -project Kip.xcodeproj -scheme Kip -destination 'platform=macOS' -derivedDataPath build/DerivedData
+xcodebuild build -project Kip.xcodeproj -scheme Kip -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData
+scripts/test-screenshots.sh          # the screenshot script's own tests
 ```
+
+`scripts/screenshots.sh` then takes demo-mode screenshots from those two builds, into `build/shots`.
 
 ### Demo mode
 
-`KIP_DEMO=1` swaps the agent for a pretend one with a few conversations, so you can see the app without a running agent. `KIP_DEMO_SCREEN` (`list`, `conversation`, `approvals`, `settings`) picks where it opens; `unpaired` and `pairing` start with nothing paired, on the first window and on Settings. `scripts/screenshots.sh` uses it to take the screenshots the Screenshots workflow keeps.
+`KIP_DEMO=1` swaps the agent for a pretend one with a few conversations, so you can see the app without a running agent. `KIP_DEMO_SCREEN` (`list`, `conversation`, `approvals`, `settings`) picks where it opens; `unpaired` and `pairing` start with nothing paired, on the first window and on Settings. `scripts/screenshots.sh` uses it to take its screenshots.
 
 ## Layout
 

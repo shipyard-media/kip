@@ -241,6 +241,14 @@ public struct DaemonBinaryLocator: Sendable {
         return nil
     }
 
+    /// Kip's own helper for Apple Contacts, Notes and Reminders, in this app only
+    /// (`Contents/Helpers/kip-connections`). The agent starts it, so Kip tells it where.
+    public func connectionsHelper(fileManager: FileManager = .default) -> URL? {
+        guard let bundleURL else { return nil }
+        let helper = bundleURL.appendingPathComponent("Contents/Helpers/kip-connections", isDirectory: false)
+        return fileManager.isExecutableFile(atPath: helper.path) ? helper : nil
+    }
+
     /// Builds a PATH string with the directories of resolved binaries prepended so planloopd
     /// automatically discovers bundled exeat and musterbook binaries.
     public func augmentedPath(for resolved: [DaemonKind: URL]) -> String {
@@ -1214,11 +1222,14 @@ public final class LocalDaemonManager {
 
         states[kind] = .starting
 
-        let env = configuration.launchEnvironment(
+        var env = configuration.launchEnvironment(
             for: kind,
             baseEnvironment: locator.environment,
             augmentedPath: augmentedPath
         )
+        if kind == .planloopd, env["KIP_CONNECTIONS_BIN"]?.isEmpty ?? true, let helper = locator.connectionsHelper() {
+            env["KIP_CONNECTIONS_BIN"] = helper.path
+        }
 
         if let preflightArgs = configuration.preflightArguments(for: kind) {
             _ = try? await launcher.runPreflight(

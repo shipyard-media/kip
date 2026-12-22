@@ -64,6 +64,11 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
     public init(tool: String) {
         let name = tool.lowercased()
         let verb = name.components(separatedBy: ".").last?.components(separatedBy: "__").last ?? name
+        // Contacts, Notes and Reminders aren't files: they read as what they do (ToolLabel).
+        if AppleConnectionAsk.isAppleTool(name) {
+            self = .other
+            return
+        }
         if let skill = ToolLabel.skillAction(name) {
             switch skill {
             case .save: self = .skillWrite
