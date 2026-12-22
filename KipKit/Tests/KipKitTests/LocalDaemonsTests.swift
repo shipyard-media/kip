@@ -429,6 +429,16 @@ final class LocalDaemonsTests: XCTestCase {
         XCTAssertTrue(externalResult, "An externally started musterbook watch of Kip's folder must be detected even without a Kip PID file")
     }
 
+    func testSandboxDropsCompanionPoliciesOnlyWhenItDiesStarting() {
+        // exeat#59: one conflicting companion policy stops the sandbox at startup.
+        XCTAssertTrue(LocalDaemonManager.shouldDropCompanions(loadedPolicyCount: 3, stateWhenItExited: .starting, alreadyDropped: false))
+        XCTAssertFalse(LocalDaemonManager.shouldDropCompanions(loadedPolicyCount: 1, stateWhenItExited: .starting, alreadyDropped: false),
+                       "with the main policy alone there is nothing to leave out")
+        XCTAssertFalse(LocalDaemonManager.shouldDropCompanions(loadedPolicyCount: 3, stateWhenItExited: .running(ownership: .managed), alreadyDropped: false),
+                       "a crash after it was running isn't a policy conflict")
+        XCTAssertFalse(LocalDaemonManager.shouldDropCompanions(loadedPolicyCount: 3, stateWhenItExited: .starting, alreadyDropped: true))
+    }
+
     func testMusterbookRootMatchingNeedsTheExactFolder() {
         let line = "/opt/homebrew/bin/musterbook --root /Users/todd/Musterbook watch"
         XCTAssertTrue(LiveDaemonProcessInspector.commandLine(line, passesRoot: "/Users/todd/Musterbook"))

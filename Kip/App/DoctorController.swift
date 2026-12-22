@@ -129,6 +129,7 @@ final class DoctorController {
                 }
             }
         }
+        inputs.agentsLeftOut = services.exeatPoliciesLeftOut.map { KipDoctor.agentName(forPolicyFile: $0) }
         if !services.isDemo {
             inputs.settingsUpdate = await currentSettingsPlan()?.providers ?? []
         }
@@ -356,6 +357,9 @@ final class DoctorController {
                 body += line + "\n"
             }
             body += "address in use by another app: \(lastAddressInUse)\n"
+            if !services.exeatPoliciesLeftOut.isEmpty {
+                body += "sandbox started without companion policies (they conflict with the main one): \(services.exeatPoliciesLeftOut.joined(separator: ", "))\n"
+            }
             if let plan = settingsPlan?.plan {
                 body += "settings update available: \(plan.providers.joined(separator: ", ")) in \(plan.file.lastPathComponent)\n"
             }

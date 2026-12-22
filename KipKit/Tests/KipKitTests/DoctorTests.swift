@@ -165,6 +165,20 @@ final class DoctorTests: XCTestCase {
         assertPlain(report)
     }
 
+    func testCodingAgentsLeftOutOfTheWorkspaceAreNamed() {
+        let names = ["agy.yaml", "codex.yaml"].map { KipDoctor.agentName(forPolicyFile: $0) }
+        XCTAssertEqual(names, ["agy", "Codex"])
+        let report = KipDoctor.evaluate(DoctorInputs(services: .allRunning, agentsLeftOut: names))
+        let check = try! XCTUnwrap(report.checks.first { $0.id == "agents-left-out" })
+        XCTAssertEqual(check.summary, "agy and Codex are off")
+        XCTAssertEqual(check.status, .notice)
+        XCTAssertEqual(check.fix?.action, .restartServices)
+        XCTAssertEqual(check.fix?.label, "Try Again")
+        assertPlain(report)
+        let one = KipDoctor.evaluate(DoctorInputs(services: .allRunning, agentsLeftOut: ["agy"]))
+        XCTAssertEqual(one.checks.first { $0.id == "agents-left-out" }?.summary, "agy is off")
+    }
+
     func testStoppedServicesOfferStart() {
         let report = KipDoctor.evaluate(DoctorInputs(services: .stopped))
         let assistant = report.checks.first { $0.id == "assistant" }!

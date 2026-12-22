@@ -364,6 +364,9 @@ public struct DoctorInputs: Equatable, Sendable {
     public var thisMacConnected: Bool?
     /// Why Kip couldn't connect to this Mac's assistant, already in plain words.
     public var connectionProblem: String?
+    /// Coding agents the workspace started without, because their settings disagree with
+    /// Kip's (by name: "agy", "Codex").
+    public var agentsLeftOut: [String]
 
     public init(
         services: LocalServicesStatus,
@@ -376,7 +379,8 @@ public struct DoctorInputs: Equatable, Sendable {
         autoRepairing: Bool = false,
         settingsUpdate: [String] = [],
         thisMacConnected: Bool? = nil,
-        connectionProblem: String? = nil
+        connectionProblem: String? = nil,
+        agentsLeftOut: [String] = []
     ) {
         self.services = services
         self.missingParts = missingParts
@@ -389,6 +393,7 @@ public struct DoctorInputs: Equatable, Sendable {
         self.settingsUpdate = settingsUpdate
         self.thisMacConnected = thisMacConnected
         self.connectionProblem = connectionProblem
+        self.agentsLeftOut = agentsLeftOut
     }
 }
 
@@ -455,6 +460,16 @@ public enum KipDoctor {
             }
         }
 
+        if !inputs.agentsLeftOut.isEmpty, inputs.services.state(for: .exeat).isRunning {
+            let names = joined(inputs.agentsLeftOut)
+            let one = inputs.agentsLeftOut.count == 1
+            checks.append(DoctorCheck(
+                id: "agents-left-out", title: "Coding agents", status: .notice,
+                summary: "\(names) \(one ? "is" : "are") off",
+                explanation: "\(one ? "Its" : "Their") settings on this Mac disagree with the workspace\u{2019}s, so Kip started the workspace without \(one ? "it" : "them"). This can happen after an update. Try Again checks once more.",
+                fix: DoctorFix(action: .restartServices, label: "Try Again", remote: true)
+            ))
+        }
         if let settings = settingsCheck(inputs.settingsUpdate) {
             checks.append(settings)
         }
@@ -568,6 +583,18 @@ public enum KipDoctor {
             ))
         }
         return checks
+    }
+
+    /// What people call the coding agent a companion policy file is for.
+    public static func agentName(forPolicyFile file: String) -> String {
+        let stem = (file as NSString).deletingPathExtension
+        switch stem.lowercased() {
+        case "agy": return "agy"
+        case "codex": return "Codex"
+        case "claude": return "Claude"
+        case "grok": return "Grok Build"
+        default: return stem
+        }
     }
 
     /// What turning on these providers gets people, in their words.

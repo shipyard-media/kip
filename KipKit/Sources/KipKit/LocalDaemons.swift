@@ -994,6 +994,11 @@ public final class LocalDaemonManager {
 
     private var activeLaunches: [DaemonKind: ManagedLaunch] = [:]
     private var loadedExeatPolicies: [URL] = []
+    /// The sandbox wouldn't start with its companion policies (one disagrees with the main
+    /// policy, exeat#59), so it runs with the main policy alone until the next restart.
+    private var exeatWithoutCompanions = false
+    /// Companion policies (like `agy.yaml`) left out of the running sandbox, by file name.
+    public private(set) var exeatPoliciesLeftOut: [String] = []
     private var restartTasks: [DaemonKind: (id: UUID, task: Task<Void, Never>)] = [:]
     private var stabilityTasks: [DaemonKind: Task<Void, Never>] = [:]
     private var restartAttempts: [DaemonKind: Int] = [:]
@@ -1120,7 +1125,8 @@ public final class LocalDaemonManager {
             stateDir: configuration.exeatStateDir,
             executable: executable
         )
-        guard case .ready(let target) = result else { return }
+        guard case .ready(let prepared) = result else { return }
+        let target = usableExeatPolicies(prepared)
         let targetPaths = target.map { $0.standardizedFileURL.path }
         let currentPaths = loadedExeatPolicies.map { $0.standardizedFileURL.path }
         guard targetPaths != currentPaths else { return }
@@ -1142,6 +1148,8 @@ public final class LocalDaemonManager {
     /// Restarts Kip-managed helpers and re-probes any external ones.
     public func restartAll() async {
         guard !isTerminating else { return }
+        // A restart tries the companion policies again; they may agree by now.
+        exeatWithoutCompanions = false
         let generationBeforeStop = lifecycleGeneration
         await stopAll()
         // If quit (stopAllSynchronously) or another stop/start happened while stopping, don't
@@ -1294,7 +1302,8 @@ public final class LocalDaemonManager {
                 stateDir: configuration.exeatStateDir,
                 executable: executable
             ) {
-            case .ready(let urls):
+            case .ready(let prepared):
+                let urls = usableExeatPolicies(prepared)
                 exeatPolicies = urls
                 loadedExeatPolicies = urls
             case .failed(let reason):
@@ -1479,6 +1488,24 @@ public final class LocalDaemonManager {
         }
     }
 
+    /// The sandbox exited before it ever answered while it had companion policies: one of them
+    /// most likely disagrees with the main policy, and exeat refuses the whole set (exeat#59).
+    /// The next start leaves them out, so the workspace runs.
+    nonisolated static func shouldDropCompanions(loadedPolicyCount: Int, stateWhenItExited: DaemonState, alreadyDropped: Bool) -> Bool {
+        guard !alreadyDropped, loadedPolicyCount > 1 else { return false }
+        return stateWhenItExited == .starting
+    }
+
+    /// The prepared policies, or only the main one while the companions are left out.
+    private func usableExeatPolicies(_ prepared: [URL]) -> [URL] {
+        guard exeatWithoutCompanions, prepared.count > 1 else {
+            exeatPoliciesLeftOut = []
+            return prepared
+        }
+        exeatPoliciesLeftOut = prepared.dropFirst().map(\.lastPathComponent)
+        return [prepared[0]]
+    }
+
     private func handleProcessTermination(kind: DaemonKind, launchID: UUID, exitStatus: Int32) {
         // Ignore late exit callbacks from superseded or already-stopped launches.
         guard let current = activeLaunches[kind], current.id == launchID else { return }
@@ -1488,7 +1515,16 @@ public final class LocalDaemonManager {
         }
         let generation = current.generation
         activeLaunches.removeValue(forKey: kind)
-        if kind == .exeat { loadedExeatPolicies = [] }
+        if kind == .exeat {
+            if Self.shouldDropCompanions(
+                loadedPolicyCount: loadedExeatPolicies.count,
+                stateWhenItExited: states[kind] ?? .stopped,
+                alreadyDropped: exeatWithoutCompanions
+            ) {
+                exeatWithoutCompanions = true
+            }
+            loadedExeatPolicies = []
+        }
         stabilityTasks.removeValue(forKey: kind)?.cancel()
         removePIDFile(for: kind, ownedBy: current.handle.processIdentifier)
 

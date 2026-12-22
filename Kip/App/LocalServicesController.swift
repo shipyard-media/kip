@@ -95,6 +95,9 @@ final class LocalServicesController {
         return Set(DaemonKind.allCases.filter { locator.locate($0) == nil })
     }
 
+    /// Companion sandbox policies left out because the workspace wouldn't start with them.
+    var exeatPoliciesLeftOut: [String] { manager?.exeatPoliciesLeftOut ?? [] }
+
     /// Where a helper is, or nil.
     func locate(_ kind: DaemonKind) -> URL? { locator?.locate(kind) }
 
