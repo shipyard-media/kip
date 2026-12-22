@@ -75,9 +75,30 @@ public struct DemoAgent: AgentService {
             name: "planloop",
             version: "0.1.0",
             apiVersion: 1,
-            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "fast_submit", "mid_run_steer", "create_and_send"]
+            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "fast_submit", "mid_run_steer", "create_and_send", "doctor"]
         )
     }
+
+    /// Everything working, with one agent waiting for a sign-in, for screenshots.
+    public func doctor() async throws -> DoctorSnapshot {
+        DoctorSnapshot(report: KipDoctor.evaluate(DoctorInputs(
+            services: .allRunning,
+            engine: .running(.docker),
+            workspaceImage: .present,
+            network: .connected(devicesCanReach: true),
+            agents: [
+                .init(id: "grok", name: "Grok Build", state: .ready, isDefault: true),
+                .init(id: "claude", name: "Claude", state: .ready),
+                .init(id: "codex", name: "Codex", state: .needsSignIn),
+            ]
+        )))
+    }
+
+    public func publishDoctor(_ report: DoctorReport, handled: [String]) async throws -> DoctorSnapshot {
+        DoctorSnapshot(report: report)
+    }
+
+    public func requestDoctorFix(_ fix: String) async throws {}
 
     public func usage() async throws -> UsageSummary {
         var utc = Calendar(identifier: .gregorian)

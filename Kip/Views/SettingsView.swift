@@ -209,6 +209,9 @@ struct SettingsView: View {
                         }
                         .navigationTitle("Devices")
                     }
+                    SettingsLink(title: "Doctor", symbol: "stethoscope", color: .pink) {
+                        RemoteDoctorPage()
+                    }
                 }
                 disconnect
             } else {

@@ -30,9 +30,9 @@ public enum DaemonKind: String, CaseIterable, Sendable, Hashable, Identifiable, 
     /// Plain-English label shown in the details view.
     public var displayName: String {
         switch self {
-        case .exeat: return "Sandbox"
+        case .exeat: return "Workspace"
         case .musterbook: return "Memory"
-        case .planloopd: return "Agent"
+        case .planloopd: return "Assistant"
         }
     }
 
@@ -167,9 +167,13 @@ public struct LocalServicesStatus: Equatable, Sendable {
             return "Starting your Mac\u{2019}s background services\u{2026}"
         }
         if let firstProblem = orderedStates.first(where: { $0.1.hasProblem }) {
+            // Plain words only: the reason names Kip's helpers and goes to the Doctor's
+            // diagnostics, never into Settings.
             switch firstProblem.1 {
-            case .unavailable(let reason), .failed(let reason):
-                return "\(firstProblem.0.displayName): \(reason)"
+            case .unavailable:
+                return "\(firstProblem.0.displayName) is missing from this copy of Kip. Open Doctor to see how to fix it."
+            case .failed:
+                return "\(firstProblem.0.displayName) isn\u{2019}t running. Open Doctor to fix it."
             default:
                 break
             }
@@ -485,6 +489,16 @@ public protocol DaemonProcessInspecting: Sendable {
     func isProcessMatching(pid: Int32, expectedCommandTokens: [String]) async -> Bool
     /// True when any live process on this Mac has a command line containing every expected token.
     func hasRunningProcess(matchingCommandTokens: [String]) async -> Bool
+    /// Like `hasRunningProcess(matchingCommandTokens:)`, and the command line also passes
+    /// `--root <rootArgument>` (or `--root=<rootArgument>`).
+    func hasRunningProcess(matchingCommandTokens: [String], rootArgument: String) async -> Bool
+}
+
+public extension DaemonProcessInspecting {
+    /// Test doubles that only know tokens: match on the tokens alone.
+    func hasRunningProcess(matchingCommandTokens: [String], rootArgument: String) async -> Bool {
+        await hasRunningProcess(matchingCommandTokens: matchingCommandTokens)
+    }
 }
 
 /// Production process inspector backed by /bin/ps run off the main actor (no shell).
@@ -517,6 +531,42 @@ public struct LiveDaemonProcessInspector: DaemonProcessInspecting {
             }
             return false
         }.value
+    }
+
+    public func hasRunningProcess(matchingCommandTokens: [String], rootArgument: String) async -> Bool {
+        return await Task.detached(priority: .utility) {
+            guard let output = Self.runPS(arguments: ["-eo", "command="]) else {
+                return false
+            }
+            for rawLine in output.split(whereSeparator: \.isNewline) {
+                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if Self.commandLine(line, matches: matchingCommandTokens),
+                   Self.commandLine(line, passesRoot: rootArgument) {
+                    return true
+                }
+            }
+            return false
+        }.value
+    }
+
+    /// True when the command line passes `--root <path>` or `--root=<path>` for this exact
+    /// folder (a trailing slash aside). Checked on the text, so a folder with spaces still
+    /// matches.
+    public static func commandLine(_ line: String, passesRoot root: String) -> Bool {
+        var wanted = root
+        while wanted.count > 1, wanted.hasSuffix("/") { wanted.removeLast() }
+        guard !wanted.isEmpty else { return false }
+        for form in ["--root \(wanted)", "--root=\(wanted)", "--root \(wanted)/", "--root=\(wanted)/"] {
+            var search = line[...]
+            while let found = search.range(of: form) {
+                let after = found.upperBound
+                if after == line.endIndex || line[after] == " " || line[after] == "\t" {
+                    return true
+                }
+                search = line[after...]
+            }
+        }
+        return false
     }
 
     /// Matches a command line on whole whitespace-separated tokens: the executable's file name
@@ -604,8 +654,13 @@ public struct LiveDaemonHealthProbe: DaemonHealthProbing {
                     return true
                 }
             }
-            // Also detect an externally started musterbook watch with no Kip PID file.
-            return await processInspector.hasRunningProcess(matchingCommandTokens: ["musterbook", "watch"])
+            // Also adopt a musterbook watch started outside Kip, but only one watching Kip's own
+            // memory folder: a stray or test watcher of another folder must not stand in for it,
+            // or notes saved in Kip's folder would go unindexed.
+            return await processInspector.hasRunningProcess(
+                matchingCommandTokens: ["musterbook", "watch"],
+                rootArgument: configuration.musterbookHome.path
+            )
         }
     }
 

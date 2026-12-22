@@ -240,6 +240,12 @@ public protocol AgentService: Sendable {
     func signOut(_ id: String, method: String) async throws -> SignInChange
     /// Forgets a saved key/token or cancels an in-flight sign-in without wiping an existing session.
     func signOut(_ id: String, method: String, cancelOnly: Bool) async throws -> SignInChange
+    /// Kip on the Mac's latest Doctor report, and the fixes waiting for it.
+    func doctor() async throws -> DoctorSnapshot
+    /// Kip on the Mac hands over its Doctor report; `handled` lists requests it ran.
+    func publishDoctor(_ report: DoctorReport, handled: [String]) async throws -> DoctorSnapshot
+    /// Asks Kip on the Mac to run a fix its Doctor offers this device.
+    func requestDoctorFix(_ fix: String) async throws
 }
 
 public extension AgentService {
@@ -305,6 +311,10 @@ public extension AgentService {
     // A test double or a Mac too old to keep a limit Kip can change.
     func profile() async throws -> UserProfile? { nil }
     func setProfile(displayName: String?) async throws -> UserProfile { throw AgentError.needsUpdate }
+    // A test double or a Mac too old to have a Doctor.
+    func doctor() async throws -> DoctorSnapshot { throw AgentError.needsUpdate }
+    func publishDoctor(_ report: DoctorReport, handled: [String]) async throws -> DoctorSnapshot { throw AgentError.needsUpdate }
+    func requestDoctorFix(_ fix: String) async throws { throw AgentError.needsUpdate }
     func usage() async throws -> UsageSummary { throw AgentError.needsUpdate }
     func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary { throw AgentError.needsUpdate }
     func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary { throw AgentError.needsUpdate }
@@ -788,6 +798,24 @@ public struct AgentClient: AgentService {
 
     public func usage() async throws -> UsageSummary {
         try await get("v1/usage")
+    }
+
+    // MARK: Doctor
+
+    public func doctor() async throws -> DoctorSnapshot {
+        try await get("v1/doctor")
+    }
+
+    public func publishDoctor(_ report: DoctorReport, handled: [String]) async throws -> DoctorSnapshot {
+        struct Body: Encodable {
+            var report: DoctorReport
+            var handled: [String]
+        }
+        return try await send("PUT", "v1/doctor", body: Body(report: report, handled: handled))
+    }
+
+    public func requestDoctorFix(_ fix: String) async throws {
+        let _: Ignored = try await send("POST", "v1/doctor/fixes", body: ["fix": fix])
     }
 
     public func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary {
