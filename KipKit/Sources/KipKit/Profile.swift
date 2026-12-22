@@ -72,6 +72,9 @@ public enum ProfileSummary {
 
 public enum DemoScreen: String {
     case list, conversation, approvals, settings, pairing, reminders, unpaired, profile, queued, steer, connections, skills, modelPicker, modelPickerSearch
+    /// On the Mac, nothing paired and Connect to This Mac showing why it couldn't connect: in
+    /// Settings (`pairingProblem`) or the main window (`unpairedProblem`).
+    case pairingProblem, unpairedProblem
     /// The weather conversation with the inspector open on Media & Files, or on Links.
     case inspector, inspectorLinks
 

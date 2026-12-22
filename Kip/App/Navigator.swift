@@ -99,7 +99,7 @@ final class Navigator {
             nav.inspectorTab = DemoScreen(environment: environment) == .inspectorLinks ? .links : .media
         case .approvals:
             nav.show(.approvals)
-        case .settings, .pairing:
+        case .settings, .pairing, .pairingProblem:
             nav.showingSettings = true
         case .connections:
             // UI tests: Models & Connections, the page the profile menu opens on iPhone.

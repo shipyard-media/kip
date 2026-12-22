@@ -47,6 +47,13 @@ final class LocalServicesController {
             self.manager = nil
             self.autoPairer = nil
             self.startAtLogin = true
+            // Screenshots of Connect to This Mac when it couldn't connect.
+            let screen = DemoScreen(environment: environment)
+            if screen == .pairingProblem || screen == .unpairedProblem {
+                self.pairingProblem = LocalMacPairingProblem
+                    .addressTakenByAnotherAgent(URL(string: "http://127.0.0.1:7878")!)
+                    .message()
+            }
         } else {
             let config = DaemonConfiguration.standard(environment: environment)
             let locator = DaemonBinaryLocator(environment: environment)
@@ -92,9 +99,13 @@ final class LocalServicesController {
         let running = localAgentRunning
         autoPairer.noteLocalAgentRunning(running)
         let outcome = await autoPairer.pairIfNeeded(store: store, localAgentRunning: running)
-        // Only an attempt that ran says something new; a skipped one (disconnected by the
-        // person, agent not running yet) leaves Settings' wording as it was.
-        if outcome != .skipped || store.isSetUp { notePairingProblem(store: store) }
+        if outcome == .skipped {
+            // Nothing was tried (disconnected by the person, or not running yet), so an older
+            // reason no longer holds: Settings falls back to its usual wording.
+            pairingProblem = nil
+        } else {
+            notePairingProblem(store: store)
+        }
     }
 
     /// Connect to This Mac in Settings: pairs Kip with the agent on this Mac now, even after

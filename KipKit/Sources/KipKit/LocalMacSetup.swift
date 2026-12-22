@@ -406,17 +406,17 @@ public enum LocalMacPairingProblem: Equatable, Sendable {
     public func message(agentStartedElsewhere: Bool = false) -> String {
         switch self {
         case .agentNotRunning:
-            return "Kip\u{2019}s background services aren\u{2019}t running on this Mac. Start them below, then choose Connect to This Mac."
+            return "Kip couldn\u{2019}t start its background services on this Mac. Open Settings and look under Background Services for what went wrong, then choose Connect to This Mac."
         case .agentNotAnswering:
             if agentStartedElsewhere {
                 return "Kip found its background services already running on this Mac, but they don\u{2019}t accept connections from Kip. Quit the copy that was started outside Kip (or restart your Mac), then choose Connect to This Mac."
             }
-            return "Kip\u{2019}s background services are running but aren\u{2019}t answering yet. Wait a moment, or choose Restart Services below, then choose Connect to This Mac."
+            return "Kip\u{2019}s background services are running but aren\u{2019}t answering yet. Wait a moment, then choose Connect to This Mac again."
         case .addressTakenByAnotherAgent(let url):
             let host = url.host().map { h in url.port.map { "\(h):\($0)" } ?? h } ?? url.absoluteString
-            return "Another app on this Mac is using the address Kip needs (\(host)). Quit it, choose Restart Services below, then choose Connect to This Mac."
+            return "Another app on this Mac is using the address Kip needs (\(host)). Quit it, then choose Connect to This Mac."
         case .notLoopback:
-            return "This Mac\u{2019}s background services are set to listen on another network address, so Kip won\u{2019}t connect to them by itself. Paste this Mac\u{2019}s pairing link below instead."
+            return "This Mac\u{2019}s background services are set to listen on another network address, so Kip won\u{2019}t connect to them by itself. Copy this Mac\u{2019}s pairing link and paste it in Kip\u{2019}s Settings instead."
         case .helpersMissing:
             return "This copy of Kip is missing its background services. Reinstall Kip, then choose Connect to This Mac."
         case .couldNotFinish(let detail):
@@ -452,6 +452,9 @@ public final class LocalMacAutoPairer {
         case agentBinaryMissing
         /// Connect to This Mac was chosen while the local agent wasn't running.
         case localAgentNotRunning
+        /// Connect to This Mac was chosen while the local agent wasn't running, and something
+        /// else answers on its address (so the agent likely couldn't start there).
+        case addressInUse
     }
 
     /// Why the last attempt didn't end paired, for Settings to explain. nil after a pairing, or
@@ -511,6 +514,11 @@ public final class LocalMacAutoPairer {
     }
 
     private func attempt(store: ChatStore, localAgentRunning: Bool, chosenByPerson: Bool) async -> Outcome {
+        if chosenByPerson {
+            // Connect to This Mac waits for an attempt already under way instead of doing nothing.
+            while inFlight { try? await Task.sleep(for: .milliseconds(100)) }
+            if store.isSetUp { lastProblem = nil; return .paired }
+        }
         guard !inFlight else { return .skipped }
         inFlight = true
         defer { inFlight = false }
@@ -531,6 +539,8 @@ public final class LocalMacAutoPairer {
             lastProblem = .helpersMissing
         case .localAgentNotRunning:
             lastProblem = .agentNotRunning
+        case .addressInUse:
+            lastProblem = LocalMacPairing.localURL(listen: configuration.planloopListen).map { .addressTakenByAnotherAgent($0) } ?? .agentNotRunning
         case .failedAndCleanedUp:
             lastProblem = lastAttemptProblem ?? .couldNotFinish(nil)
         }
@@ -543,6 +553,13 @@ public final class LocalMacAutoPairer {
     private func attemptOnce(store: ChatStore, localAgentRunning: Bool, chosenByPerson: Bool) async -> Outcome {
         lastAttemptProblem = nil
         if let notEligible = eligible(store: store, localAgentRunning: localAgentRunning, chosenByPerson: chosenByPerson) {
+            // This Mac's agent isn't running, yet something answers on its address: most likely
+            // the agent couldn't start because another app holds that address.
+            if notEligible == .localAgentNotRunning,
+               let url = LocalMacPairing.localURL(listen: configuration.planloopListen),
+               await httpAnswers(url) {
+                return .addressInUse
+            }
             return notEligible
         }
         guard let url = LocalMacPairing.localURL(listen: configuration.planloopListen) else { return .notLoopback }

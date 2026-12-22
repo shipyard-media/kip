@@ -7,7 +7,7 @@ public struct DemoAgent: AgentService {
 
     /// `KIP_DEMO_SCREEN` values that start with nothing paired: `pairing` opens Settings on
     /// "Pair with Your Mac", and `unpaired` shows the window a new device opens on.
-    public static let unpairedScreens: Set<String> = ["pairing", "unpaired"]
+    public static let unpairedScreens: Set<String> = ["pairing", "unpaired", "pairingProblem", "unpairedProblem"]
 
     private actor ProfileState {
         var value = UserProfile(userID: "usr_owner", displayName: "Sam Rivera", deviceName: "Studio Mac")

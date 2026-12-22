@@ -779,7 +779,7 @@ final class LocalMacSetupTests: XCTestCase {
     func testConnectToThisMacSaysTheAgentIsntRunning() async throws {
         let root = try makeTempDir()
         let fake = try makeFakePlanloopd(in: root)
-        let pairer = LocalMacAutoPairer(configuration: makeConfig(root: root, port: 1), planloopd: fake.binary, environment: [:], httpAnswers: { _ in true })
+        let pairer = LocalMacAutoPairer(configuration: makeConfig(root: root, port: 1), planloopd: fake.binary, environment: [:], httpAnswers: { _ in false })
         let store = unpairedStore()
         let auto = await pairer.pairIfNeeded(store: store, localAgentRunning: false)
         XCTAssertEqual(auto, .skipped)
@@ -787,6 +787,64 @@ final class LocalMacSetupTests: XCTestCase {
         XCTAssertEqual(manual, .localAgentNotRunning)
         XCTAssertEqual(pairer.lastProblem, .agentNotRunning)
         XCTAssertEqual(addCount(fake.log), 0)
+    }
+
+    func testConnectToThisMacNamesTheAddressWhenSomethingElseHoldsItAndTheAgentCantRun() async throws {
+        // This Mac's agent couldn't start (its address is taken), yet something answers there.
+        let root = try makeTempDir()
+        let fake = try makeFakePlanloopd(in: root)
+        let pairer = LocalMacAutoPairer(configuration: makeConfig(root: root, port: 7979), planloopd: fake.binary, environment: [:], httpAnswers: { _ in true })
+        let store = unpairedStore()
+        let manual = await pairer.connectNow(store: store, localAgentRunning: false)
+        XCTAssertEqual(manual, .addressInUse)
+        XCTAssertEqual(pairer.lastProblem, .addressTakenByAnotherAgent(URL(string: "http://127.0.0.1:7979")!))
+        XCTAssertTrue(pairer.lastProblem?.message().contains("127.0.0.1:7979") == true)
+        XCTAssertEqual(addCount(fake.log), 0, "nothing is minted while the agent isn't running")
+        // By itself, Kip doesn't look: it waits for the agent to run.
+        let auto = await pairer.pairIfNeeded(store: store, localAgentRunning: false)
+        XCTAssertEqual(auto, .skipped)
+    }
+
+    func testConnectToThisMacWaitsForAnAttemptAlreadyUnderWay() async throws {
+        let mac = try makeFakeMac()
+        await mac.manager.startAll()
+        let gate = Gate()
+        let pairer = LocalMacAutoPairer(
+            configuration: mac.config, planloopd: mac.planloopd, environment: mac.environment,
+            httpAnswers: { url in
+                await gate.wait()
+                return await LocalMacPairing.localHTTPAnswers(url)
+            }
+        )
+        let store = unpairedStore()
+        let auto = Task { await pairer.pairIfNeeded(store: store, localAgentRunning: true) }
+        try await Task.sleep(for: .milliseconds(200))
+        let manual = Task { await pairer.connectNow(store: store, localAgentRunning: true) }
+        try await Task.sleep(for: .milliseconds(200))
+        await gate.open()
+        let autoOutcome = await auto.value
+        let manualOutcome = await manual.value
+        XCTAssertEqual(autoOutcome, .paired)
+        XCTAssertEqual(manualOutcome, .paired, "the click reports the pairing that was under way, not nothing")
+        XCTAssertNil(pairer.lastProblem)
+        let devices = try await store.pairedDevices()
+        XCTAssertEqual(devices.count, 1, "no second device")
+        store.stop()
+    }
+
+    /// Holds callers until opened.
+    private actor Gate {
+        private var isOpen = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        func open() {
+            isOpen = true
+            waiters.forEach { $0.resume() }
+            waiters = []
+        }
     }
 
     func testAnotherAgentOnTheSamePortIsNeitherRunningNorPairedWith() async throws {
