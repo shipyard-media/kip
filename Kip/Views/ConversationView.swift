@@ -31,6 +31,9 @@ struct ConversationView: View {
     @State private var atBottom = true
     /// Counts replies Kip finished while you watched, for the tap on iPhone.
     @State private var finishedReplies = 0
+    #if os(macOS)
+    @State private var bubbleReauthRequirement: SubscriptionSignInRequirement?
+    #endif
 
     var body: some View {
         GeometryReader { geometry in
@@ -173,6 +176,22 @@ struct ConversationView: View {
             ShareLinkSheet(preview: preview)
                 .environment(store)
         }
+        .sheet(isPresented: Binding(
+            get: { bubbleReauthRequirement != nil },
+            set: { if !$0 { bubbleReauthRequirement = nil } }
+        )) {
+            if let req = bubbleReauthRequirement, let conv {
+                SignInSheet(
+                    agentID: req.agent,
+                    agentName: req.agentDisplayName,
+                    preferredMethod: req.preferredMethodID,
+                    onSignedIn: {
+                        Task { await store.retryAfterReauth(in: conv) }
+                    }
+                )
+                .environment(store)
+            }
+        }
         #endif
         .onAppear {
             if conv == nil {
@@ -190,6 +209,11 @@ struct ConversationView: View {
         .onChange(of: conv.map(store.isWorking(in:)) ?? false) { was, now in
             if was, !now { finishedReplies += 1 }
         }
+        #if os(macOS)
+        .onChange(of: conv) { _, _ in
+            bubbleReauthRequirement = nil
+        }
+        #endif
     }
 
     private var title: String {
@@ -329,12 +353,23 @@ struct ConversationView: View {
                     .padding(.bottom, 10)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
+                    let reauthReq = conv.flatMap { store.reauthNeeded[$0] }
+                    let needsReauth = reauthReq?.messageID == message.id
                     MessageBubble(
                         message: message,
                         conv: conv,
+                        reauthRequired: needsReauth,
                         onRetry: {
                             guard let conv else { return }
                             Task { await store.retry(message, in: conv) }
+                        },
+                        onReauth: {
+                            #if os(macOS)
+                            bubbleReauthRequirement = reauthReq
+                            #else
+                            guard let conv else { return }
+                            Task { await store.retryAfterReauth(in: conv) }
+                            #endif
                         },
                         onCancelQueued: (message.status == .queued && conv != nil && message.run != nil) ? {
                             guard let conv, let run = message.run else { return }
@@ -394,6 +429,11 @@ struct ConversationView: View {
             LimitReachedCard(hit: hit, conv: conv)
                 .padding(.vertical, 6)
         }
+        if let reauth = store.reauthNeeded[conv] {
+            SubscriptionReauthCard(requirement: reauth, conv: conv)
+                .id(conv)
+                .padding(.vertical, 6)
+        }
         ForEach(store.approvals(in: conv)) { approval in
             ApprovalCard(approval: approval)
                 .padding(.vertical, 6)
@@ -424,6 +464,7 @@ struct ConversationView: View {
             store.approvals(in: conv).count,
             store.modelOffers(in: conv).count,
             store.timedOut(in: conv).count,
+            store.reauthNeeded[conv] != nil ? 1 : 0,
         ]
     }
 

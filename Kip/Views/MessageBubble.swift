@@ -13,7 +13,9 @@ struct MessageBubble: View {
     let message: ChatMessage
     /// The conversation it's in, for fetching its photos and files.
     var conv: String?
+    var reauthRequired = false
     var onRetry: () -> Void = {}
+    var onReauth: (() -> Void)? = nil
     var onCancelQueued: (() -> Void)? = nil
 
     private var isMine: Bool { message.role == .user }
@@ -22,14 +24,14 @@ struct MessageBubble: View {
         HStack(alignment: .center, spacing: 8) {
             if isMine { Spacer(minLength: 48) }
             if case .failed = message.status {
-                Button(action: onRetry) {
+                Button(action: reauthRequired ? (onReauth ?? onRetry) : onRetry) {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.title3)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(reauthRequired ? Color("Sunset") : .red)
                 }
                 .buttonStyle(.plain)
-                .help("Try Again")
-                .accessibilityLabel("Not delivered. Try again.")
+                .help(reauthRequired ? "Sign-in required" : "Try Again")
+                .accessibilityLabel(reauthRequired ? "Sign-in required." : "Not delivered. Try again.")
             }
             VStack(alignment: isMine ? .trailing : .leading, spacing: 3) {
                 if !message.attachments.isEmpty {
@@ -55,9 +57,9 @@ struct MessageBubble: View {
                         .foregroundStyle(.secondary)
                 }
                 if case .failed(let why) = message.status {
-                    Text("Not Delivered")
+                    Text(reauthRequired ? "Sign-in required" : "Not Delivered")
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(.red)
+                        .foregroundStyle(reauthRequired ? Color("Sunset") : .red)
                         .help(why)
                 }
             }

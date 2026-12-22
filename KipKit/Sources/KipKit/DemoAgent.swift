@@ -34,6 +34,18 @@ public struct DemoAgent: AgentService {
         return DemoScreen(environment: environment) == .skills
     }
 
+    /// KIP_DEMO_SCREEN=reauthPrompt: the weather conversation showing an inline subscription re-auth card.
+    static var showsReauthPrompt: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return DemoScreen(environment: environment) == .reauthPrompt
+    }
+
+    /// KIP_DEMO_SCREEN=subscriptionSignIn: Settings › Coding Agents with SignInSheet open in needs_code state.
+    static var showsSubscriptionSignIn: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return DemoScreen(environment: environment) == .subscriptionSignIn
+    }
+
     public init() {}
 
     public func profile() async throws -> UserProfile? { await profileState.value }
@@ -84,21 +96,47 @@ public struct DemoAgent: AgentService {
                        source: .subscription, agent: agent, agentDefault: isDefault)
         }
 
+        let claudeSubSignedIn = !(Self.showsSubscriptionSignIn || Self.showsReauthPrompt)
         let subscriptions = [
             subscription("claude", "claude-opus-5-5", "Claude Opus 5.5"),
             subscription("claude", "claude-sonnet-5-5", "Claude Sonnet 5.5", default: true),
             subscription("claude", "claude-haiku-5-5", "Claude Haiku 5.5"),
+        ].map { model in
+            var copy = model
+            if !claudeSubSignedIn {
+                copy.available = false
+                copy.auth = "none"
+                copy.why = "Sign in on your Mac to use this model."
+            }
+            return copy
+        } + [
+            AgentModel(alias: "agent/agy/gemini-2.5-pro", modelID: "gemini-2.5-pro", name: "Gemini 2.5 Pro",
+                       available: false, why: "Sign in on your Mac to use this model.", kind: .subscription,
+                       source: .subscription, agent: "agy", agentDefault: true),
             subscription("codex", "gpt-6.2-astra", "GPT-6.2-Astra", default: true),
             subscription("grok", "grok-5", "Grok 5", default: true),
         ]
-        let summaries = ["claude", "codex", "grok"].compactMap { agent -> SubscriptionAgentSummary? in
-            let rows = subscriptions.filter { $0.agent == agent }
-            guard let first = rows.first else { return nil }
-            return SubscriptionAgentSummary(id: agent, name: first.groupLabel, auth: "subscription",
-                                            group: first.groupLabel, models: rows.map {
+        let summaries = [
+            SubscriptionAgentSummary(id: "claude", name: "Claude Code", available: claudeSubSignedIn,
+                                     auth: claudeSubSignedIn ? "subscription" : "none",
+                                     why: claudeSubSignedIn ? nil : "Sign in on your Mac to use this model.",
+                                     group: "Claude Code", models: subscriptions.filter { $0.agent == "claude" }.map {
                 SubscriptionAgentModel(alias: $0.alias, modelID: $0.modelID ?? $0.alias, name: $0.name, agentDefault: $0.agentDefault)
-            })
-        }
+            }),
+            SubscriptionAgentSummary(id: "agy", name: "Antigravity", available: false, auth: "none",
+                                     why: "Sign in on your Mac to use this model.",
+                                     group: "Antigravity", models: subscriptions.filter { $0.agent == "agy" }.map {
+                SubscriptionAgentModel(alias: $0.alias, modelID: $0.modelID ?? $0.alias, name: $0.name, agentDefault: $0.agentDefault)
+            }),
+            SubscriptionAgentSummary(id: "codex", name: "Codex", available: true, auth: "subscription",
+                                     group: "Codex", models: subscriptions.filter { $0.agent == "codex" }.map {
+                SubscriptionAgentModel(alias: $0.alias, modelID: $0.modelID ?? $0.alias, name: $0.name, agentDefault: $0.agentDefault)
+            }),
+            SubscriptionAgentSummary(id: "grok", name: "Grok Build", available: true, auth: "subscription",
+                                     group: "Grok Build", models: subscriptions.filter { $0.agent == "grok" }.map {
+                SubscriptionAgentModel(alias: $0.alias, modelID: $0.modelID ?? $0.alias, name: $0.name, agentDefault: $0.agentDefault)
+            }),
+        ]
         return ModelList(
             models: subscriptions + [
                 AgentModel(alias: "opus", modelID: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "Anthropic"),
@@ -223,6 +261,13 @@ public struct DemoAgent: AgentService {
             history.work = [
                 WorkStep(id: "tc_demo_k1", run: run, tool: "musterbook.skills.list", ok: true, finished: true),
             ]
+            return history
+        }
+        if conv == Self.weather, Self.showsReauthPrompt {
+            messages.append(ChatMessage(id: "\(conv)#reauth", role: .user,
+                                        text: "Can you check the radar map again?",
+                                        run: "run_demo_reauth", date: Self.ago(0.2)))
+            history = ConversationHistory(id: conv, messages: messages)
             return history
         }
         if conv == Self.weather {
@@ -414,11 +459,122 @@ public struct DemoAgent: AgentService {
 
     public func cancelScheduled(_ id: String) async throws {}
 
+    public func codingAgents() async throws -> CodingAgentList {
+        let claudeSubSignedIn = !(Self.showsSubscriptionSignIn || Self.showsReauthPrompt)
+        return CodingAgentList(
+            agents: [
+                CodingAgent(id: "grok", name: "Grok Build", summary: "xAI's coding agent.",
+                            kind: .builtIn, checked: true, added: true, signedIn: true,
+                            subscriptionSignedIn: nil, isDefault: true, state: .added),
+                CodingAgent(id: "claude", name: "Claude Code", summary: "Anthropic's coding agent.",
+                            kind: .builtIn, checked: true, added: true, signedIn: true,
+                            subscriptionSignedIn: claudeSubSignedIn, isDefault: false, state: .added),
+                CodingAgent(id: "agy", name: "Antigravity", summary: "Google's coding agent.",
+                            kind: .builtIn, checked: true, added: true, signedIn: false,
+                            subscriptionSignedIn: false, isDefault: false, state: .added),
+                CodingAgent(id: "codex", name: "Codex", summary: "OpenAI's coding agent.",
+                            kind: .builtIn, checked: true, added: true, signedIn: false,
+                            subscriptionSignedIn: true, isDefault: false, state: .added),
+            ],
+            defaultID: "grok"
+        )
+    }
+
+    public func signInStatus(_ id: String) async throws -> SignInStatus {
+        let name = SubscriptionSignInRequirement.agentDisplayName(for: id)
+        let subMethodID = SubscriptionSignInRequirement.preferredMethodID(for: id)
+        if id == "claude" {
+            let waiting = Self.showsSubscriptionSignIn
+            let claudeSubSignedIn = !(Self.showsSubscriptionSignIn || Self.showsReauthPrompt)
+            return SignInStatus(
+                agent: id,
+                signedIn: true,
+                subscriptionSignedIn: claudeSubSignedIn,
+                methods: [
+                    SignInMethod(id: "claude-subscription", kind: .subscription, title: "Claude subscription",
+                                 help: "Sign in with your Claude Pro or Max plan.", signedIn: claudeSubSignedIn),
+                    SignInMethod(id: "anthropic", kind: .key, title: "Anthropic API key",
+                                 help: "Create one at console.anthropic.com.", prefix: "sk-ant-", signedIn: true),
+                ],
+                account: waiting ? AccountSignIn(
+                    state: .needsCode,
+                    url: URL(string: "https://claude.ai/oauth/authorize?demo=1"),
+                    code: "ABCD-1234",
+                    needsCode: true
+                ) : nil
+            )
+        }
+        return SignInStatus(
+            agent: id,
+            signedIn: id == "grok",
+            subscriptionSignedIn: id == "codex",
+            methods: [
+                SignInMethod(id: subMethodID, kind: id == "grok" ? .account : .subscription,
+                             title: "\(name) subscription", signedIn: id == "codex" || id == "grok"),
+            ]
+        )
+    }
+
+    public func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus {
+        let url: URL? = switch id {
+        case "claude": URL(string: "https://claude.ai/oauth/authorize?demo=1")
+        case "agy": URL(string: "https://accounts.google.com/o/oauth2/v2/auth?demo=1")
+        case "codex": URL(string: "https://auth.openai.com/authorize?demo=1")
+        default: URL(string: "https://accounts.x.ai/device?demo=1")
+        }
+        return SignInStatus(
+            agent: id,
+            signedIn: false,
+            subscriptionSignedIn: false,
+            methods: [
+                SignInMethod(id: method, kind: id == "grok" ? .account : .subscription,
+                             title: "\(SubscriptionSignInRequirement.agentDisplayName(for: id)) subscription",
+                             signedIn: false),
+            ],
+            account: AccountSignIn(state: id == "claude" ? .needsCode : .waiting, url: url,
+                                   code: "ABCD-1234", needsCode: id == "claude")
+        )
+    }
+
+    public func submitSignInCode(_ id: String, method: String, code: String) async throws -> SignInStatus {
+        SignInStatus(
+            agent: id,
+            signedIn: false,
+            subscriptionSignedIn: true,
+            methods: [
+                SignInMethod(id: method, kind: .subscription,
+                             title: "\(SubscriptionSignInRequirement.agentDisplayName(for: id)) subscription",
+                             signedIn: true),
+            ],
+            account: AccountSignIn(state: .signedIn)
+        )
+    }
+
+    public func signOut(_ id: String, method: String) async throws -> SignInChange {
+        try await signOut(id, method: method, cancelOnly: false)
+    }
+
+    public func signOut(_ id: String, method: String, cancelOnly: Bool) async throws -> SignInChange {
+        let status = try await signInStatus(id)
+        return SignInChange(note: cancelOnly ? "Sign-in cancelled." : "Signed out.", status: status)
+    }
+
     public func events() -> AsyncStream<AgentStreamUpdate> {
         AsyncStream { continuation in
             continuation.yield(.connected)
             // The Studio update is waiting for your OK partway through its steps.
             continuation.yield(.event(.plan(conv: Self.brew, run: "run_demo_0", plan: Self.brewSteps)))
+            if Self.showsReauthPrompt {
+                continuation.yield(.event(.run(RunInfo(
+                    id: "run_demo_reauth",
+                    conv: Self.weather,
+                    state: "error",
+                    alias: "agent/claude/claude-sonnet-5-5",
+                    error: "Claude Code subscription is not signed in.",
+                    errorCode: "subscription_sign_in_required",
+                    errorAgent: "claude"
+                ))))
+            }
         }
     }
 }

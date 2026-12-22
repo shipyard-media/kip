@@ -100,6 +100,11 @@ final class LocalServicesController {
         await manager.refreshStatus()
     }
 
+    func reloadExeatIfPoliciesChanged() async {
+        guard !isDemo, let manager else { return }
+        await manager.reloadExeatIfPoliciesChanged()
+    }
+
     func setStartAtLogin(_ enabled: Bool) {
         loginItemError = nil
         if isDemo {

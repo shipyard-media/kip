@@ -88,7 +88,7 @@ final class Navigator {
         case .profile:
             nav.columnVisibility = .all
             nav.showingProfileMenu = true
-        case .conversation, .queued, .skills, .modelPicker, .modelPickerSearch:
+        case .conversation, .queued, .skills, .modelPicker, .modelPickerSearch, .reauthPrompt:
             nav.show(.conversation("conv_demo_weather"))
         case .inspector, .inspectorLinks:
             nav.show(.conversation("conv_demo_weather"))
@@ -98,6 +98,9 @@ final class Navigator {
             nav.show(.approvals)
         case .settings, .pairing:
             nav.showingSettings = true
+        case .subscriptionSignIn:
+            nav.showingSettings = true
+            nav.settingsTab = .codingAgents
         case .connections:
             // UI tests: Models & Connections, the page the profile menu opens on iPhone.
             nav.showingSettings = true

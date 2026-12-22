@@ -5,7 +5,14 @@ import SwiftUI
 /// On the Mac that runs your agent: the coding agents it can use. Add one with a click, keep
 /// it up to date, or remove it. Anywhere else your Mac refuses, and this section doesn't show.
 struct CodingAgentsSection: View {
+    private struct SignInTarget: Identifiable {
+        let agent: CodingAgent
+        let preferredMethod: String?
+        var id: String { agent.id }
+    }
+
     @Environment(ChatStore.self) private var store
+    @Environment(LocalServicesController.self) private var services: LocalServicesController?
 
     /// nil until loaded, and when this device may not manage them. Settings loads it with
     /// `load(from:)`, as it does the paired devices.
@@ -13,7 +20,8 @@ struct CodingAgentsSection: View {
     @State private var working: Set<String> = []
     @State private var problem: String?
     @State private var showingRecipe = false
-    @State private var signingIn: CodingAgent?
+    @State private var signingInTarget: SignInTarget?
+    @State private var openedDemoSignIn = false
 
     var body: some View {
         if let list {
@@ -42,16 +50,29 @@ struct CodingAgentsSection: View {
                     try? await Task.sleep(for: .seconds(3))
                     guard let fresh = await Self.load(from: store) else { return }
                     self.list = fresh
-                    if !fresh.isAdding { return }
+                    if !fresh.isAdding {
+                        await services?.reloadExeatIfPoliciesChanged()
+                        await store.refreshModels()
+                        return
+                    }
                 }
+            }
+            .task {
+                guard !openedDemoSignIn,
+                      DemoScreen(environment: ProcessInfo.processInfo.environment) == .subscriptionSignIn,
+                      let claude = list.agents.first(where: { $0.id == "claude" }) else { return }
+                openedDemoSignIn = true
+                signingInTarget = SignInTarget(agent: claude, preferredMethod: claude.preferredSignInMethodID)
             }
             .sheet(isPresented: $showingRecipe) {
                 RecipeSheet { refresh() }
                     .environment(store)
             }
-            .sheet(item: $signingIn) { agent in
-                SignInSheet(agent: agent) { refresh() }
-                    .environment(store)
+            .sheet(item: $signingInTarget) { target in
+                SignInSheet(agent: target.agent, preferredMethod: target.preferredMethod, done: {
+                    refresh(andModels: true)
+                })
+                .environment(store)
             }
         } else {
             Section {
@@ -73,7 +94,8 @@ struct CodingAgentsSection: View {
 
     private func perform(_ action: CodingAgentRow.Action, on agent: CodingAgent) {
         if action == .signIn {
-            signingIn = agent
+            let preferred = (!agent.hasAnyAuth || agent.hasAPIKeyOnly) ? agent.preferredSignInMethodID : nil
+            signingInTarget = SignInTarget(agent: agent, preferredMethod: preferred)
             return
         }
         working.insert(agent.id)
@@ -81,21 +103,30 @@ struct CodingAgentsSection: View {
         Task {
             do {
                 switch action {
-                case .add: try await store.addCodingAgent(agent.id)
-                case .update: try await store.updateCodingAgent(agent.id)
-                case .remove: try await store.removeCodingAgent(agent.id)
-                case .signIn: break
+                case .add:
+                    try await store.addCodingAgent(agent.id)
+                    await services?.reloadExeatIfPoliciesChanged()
+                case .update:
+                    try await store.updateCodingAgent(agent.id)
+                case .remove:
+                    try await store.removeCodingAgent(agent.id)
+                    await services?.reloadExeatIfPoliciesChanged()
+                case .signIn:
+                    break
                 }
             } catch {
                 problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
             working.remove(agent.id)
-            refresh()
+            refresh(andModels: true)
         }
     }
 
-    private func refresh() {
-        Task { if let fresh = await Self.load(from: store) { list = fresh } }
+    private func refresh(andModels: Bool = false) {
+        Task {
+            if let fresh = await Self.load(from: store) { list = fresh }
+            if andModels { await store.refreshModels() }
+        }
     }
 }
 
@@ -128,10 +159,20 @@ struct CodingAgentRow: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
-                if agent.state == .added && !agent.signedIn {
-                    Text("Not signed in yet")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                if agent.state == .added {
+                    if agent.subscriptionSignedIn == true {
+                        Text("Subscription signed in")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if agent.hasAPIKeyOnly {
+                        Text("API key set · Subscription not signed in")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if !agent.hasAnyAuth {
+                        Text("Not signed in yet")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if agent.state == .failed {
                     Text("Couldn't add \(agent.name). Check your internet connection and try again.")
@@ -155,7 +196,7 @@ struct CodingAgentRow: View {
             }
         } else if agent.state == .added {
             HStack(spacing: 8) {
-                if !agent.signedIn {
+                if !agent.hasAnyAuth || agent.hasAPIKeyOnly {
                     Button("Sign In…") { act(.signIn) }
                         .accessibilityLabel("Sign in to \(agent.name)")
                 }
@@ -169,7 +210,7 @@ struct CodingAgentRow: View {
 
     private var addedMenu: some View {
         Menu {
-            Button(agent.signedIn ? "Sign-In Settings…" : "Sign In…") { act(.signIn) }
+            Button(agent.hasAnyAuth ? "Sign-In Settings…" : "Sign In…") { act(.signIn) }
             Button("Update Now") { act(.update) }
             Button("Remove", role: .destructive) { act(.remove) }
         } label: {

@@ -2,6 +2,16 @@ import KipKit
 import SwiftUI
 
 struct ModelPickerButton<Label: View>: View {
+    #if os(macOS)
+    private struct SignInTarget: Identifiable {
+        let agent: String
+        var id: String { agent }
+    }
+
+    @Environment(ChatStore.self) private var store
+    @State private var signingInTarget: SignInTarget?
+    #endif
+
     let models: [AgentModel]
     let selectedAlias: String?
     var fallback: AgentModel?
@@ -25,6 +35,16 @@ struct ModelPickerButton<Label: View>: View {
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             picker.frame(width: 340, height: 440)
         }
+        .sheet(item: $signingInTarget) { target in
+            SignInSheet(
+                agentID: target.agent,
+                preferredMethod: SubscriptionSignInRequirement.preferredMethodID(for: target.agent),
+                onSignedIn: {
+                    Task { await store.refreshModels() }
+                }
+            )
+            .environment(store)
+        }
         #else
         .sheet(isPresented: $isPresented) {
             picker.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
@@ -41,8 +61,21 @@ struct ModelPickerButton<Label: View>: View {
     }
 
     private var picker: some View {
-        ModelPickerView(catalog: ModelPickerCatalog(models: models, selectedAlias: selectedAlias),
-                        selectedAlias: selectedAlias, fallback: fallback, select: select, searchText: $searchText)
+        ModelPickerView(
+            catalog: ModelPickerCatalog(models: models, selectedAlias: selectedAlias),
+            selectedAlias: selectedAlias,
+            fallback: fallback,
+            select: select,
+            onSignInSubscription: { agent in
+                #if os(macOS)
+                isPresented = false
+                DispatchQueue.main.async {
+                    signingInTarget = SignInTarget(agent: agent)
+                }
+                #endif
+            },
+            searchText: $searchText
+        )
     }
 }
 
@@ -61,6 +94,7 @@ private struct ModelPickerView: View {
     let selectedAlias: String?
     let fallback: AgentModel?
     let select: (String?) -> Void
+    var onSignInSubscription: (String) -> Void = { _ in }
 
     @Binding var searchText: String
     @State private var expanded = false
@@ -156,57 +190,83 @@ private struct ModelPickerView: View {
                     row(.model(model.alias), title: model.displayName, model: model)
                 }
             } header: {
-                Text(section.title)
-                    .textCase(nil)
-                    #if os(macOS)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 7)
-                    .padding(.top, 8)
-                    #endif
+                HStack(spacing: 6) {
+                    Text(section.title)
+                    Spacer()
+                    Text(section.kind.badgeTitle)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.tertiary)
+                }
+                .textCase(nil)
+                #if os(macOS)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.top, 8)
+                #endif
             }
         }
     }
 
     private func row(_ choice: Choice, title: String, model: AgentModel? = nil) -> some View {
-        let available = model?.available ?? true
-        return Button {
-            choose(choice)
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text(title)
-                        if model?.kind == .subscription && model?.agentDefault == true {
-                            Text("Default").font(.caption).foregroundStyle(.secondary)
+        let available = model?.effectiveAvailable ?? true
+        return HStack(spacing: 8) {
+            Button {
+                choose(choice)
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(title)
+                            if model?.kind == .subscription && model?.agentDefault == true {
+                                Text("Default").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        if let reason = model?.unavailableReason {
+                            Text(reason).font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    if let reason = model?.unavailableReason {
-                        Text(reason).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    if choice.alias == selectedAlias {
+                        Image(systemName: "checkmark").foregroundStyle(.tint)
                     }
                 }
-                Spacer()
-                if choice.alias == selectedAlias {
-                    Image(systemName: "checkmark").foregroundStyle(.tint)
-                }
+                #if os(macOS)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
+                .background(highlighted == choice ? Color.accentColor.opacity(0.16) : .clear,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                #endif
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .disabled(!available)
+            .accessibilityAddTraits(choice.alias == selectedAlias ? .isSelected : [])
             #if os(macOS)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
-            .background(highlighted == choice ? Color.accentColor.opacity(0.16) : .clear,
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            if let model, model.kind == .subscription, !available,
+               let agent = subscriptionAgentID(for: model) {
+                Button("Sign In…") {
+                    dismiss()
+                    onSignInSubscription(agent)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
             #endif
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .disabled(!available)
-        .accessibilityAddTraits(choice.alias == selectedAlias ? .isSelected : [])
         .id(choice)
         #if os(macOS)
         .onHover { inside in
             if inside && available { highlighted = choice }
         }
         #endif
+    }
+
+    private func subscriptionAgentID(for model: AgentModel) -> String? {
+        if let agent = model.agent, !agent.isEmpty { return agent }
+        let parts = model.alias.split(separator: "/")
+        guard parts.first == "agent", parts.count >= 2 else { return nil }
+        return String(parts[1])
     }
 
     private func choose(_ choice: Choice) {
@@ -218,7 +278,7 @@ private struct ModelPickerView: View {
     private var choices: [Choice] {
         let visible = sections + (expanded && browsing ? catalog.olderSections : [])
         return (defaultTitle == nil ? [] : [.useDefault]) +
-            visible.flatMap(\.models).filter(\.available).map { .model($0.alias) }
+            visible.flatMap(\.models).filter(\.effectiveAvailable).map { .model($0.alias) }
     }
 
     private func move(_ offset: Int) {

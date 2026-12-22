@@ -4,23 +4,65 @@ import KipKit
 import SwiftUI
 
 /// Signs a coding agent in, on the Mac that runs it: paste an API key or a token, or sign in
-/// with your account on the agent's own web page. Kip hands the key straight to this Mac's
+/// with your account or subscription in your browser. Kip hands the key straight to this Mac's
 /// agents. It isn't kept in Kip, shown again, or sent to your other devices.
 struct SignInSheet: View {
     @Environment(ChatStore.self) private var store
+    @Environment(LocalServicesController.self) private var services: LocalServicesController?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
     let agent: CodingAgent
+    var preferredMethod: String?
+    var onSignedIn: (() -> Void)?
     /// Called when the sheet closes, so the list can show the new state.
     let done: () -> Void
 
     @State private var status: SignInStatus?
     @State private var methodID: String?
     @State private var value = ""
+    @State private var authCode = ""
     @State private var working = false
     @State private var problem: String?
     @State private var message: String?
+    @State private var policyNotLoaded = false
+    @State private var lastOpenedURL: URL?
+    @State private var didNotifySignedIn = false
+    @State private var didCallDone = false
+    @State private var activeBrowserMethodID: String?
+    @State private var startedWhileSignedIn = false
+    @State private var isDismissed = false
+    @State private var actionTask: Task<Void, Never>?
+
+    init(
+        agent: CodingAgent,
+        preferredMethod: String? = nil,
+        onSignedIn: (() -> Void)? = nil,
+        done: @escaping () -> Void = {}
+    ) {
+        self.agent = agent
+        self.preferredMethod = preferredMethod
+        self.onSignedIn = onSignedIn
+        self.done = done
+    }
+
+    init(
+        agentID: String,
+        agentName: String? = nil,
+        preferredMethod: String? = nil,
+        onSignedIn: (() -> Void)? = nil,
+        done: @escaping () -> Void = {}
+    ) {
+        self.init(
+            agent: CodingAgent(
+                id: agentID,
+                name: agentName ?? SubscriptionSignInRequirement.agentDisplayName(for: agentID)
+            ),
+            preferredMethod: preferredMethod,
+            onSignedIn: onSignedIn,
+            done: done
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -30,7 +72,7 @@ struct SignInSheet: View {
             form
         }
         .frame(width: 480)
-        .frame(minHeight: 320)
+        .frame(minHeight: 480)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Done") { dismiss() }
@@ -38,24 +80,48 @@ struct SignInSheet: View {
         }
         .task { await load() }
         .task(id: status?.isWaiting ?? false) {
-            // While an account sign-in waits on the web page, look again every few seconds.
+            // While an account or subscription sign-in waits in the browser, poll every 2s.
             guard status?.isWaiting == true else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, !isDismissed else { return }
                 guard let fresh = try? await store.signInStatus(agent.id) else { continue }
+                guard !Task.isCancelled, !isDismissed else { return }
                 status = fresh
-                if fresh.account?.state == .signedIn { message = "Signed in." }
+                openURLIfNew(from: fresh)
+                let pollingMethod = activeBrowserMethodID.flatMap { id in
+                    fresh.methods.first { $0.id == id }
+                } ?? fresh.methods.first(where: \.isBrowserFlow)
+                if let method = pollingMethod, isCompleted(fresh, for: method) {
+                    await handleSignInCompleted()
+                    return
+                }
                 if !fresh.isWaiting { return }
             }
         }
         .onChange(of: methodID) { _, _ in
             value = ""
+            authCode = ""
             problem = nil
             message = nil
+            policyNotLoaded = false
         }
         .onDisappear {
+            isDismissed = true
+            actionTask?.cancel()
+            actionTask = nil
             value = ""
-            done()
+            authCode = ""
+            if status?.isWaiting == true, !didNotifySignedIn {
+                let resolvedCancelMethod = activeBrowserMethodID.flatMap { id in
+                    status?.methods.first { $0.id == id }
+                } ?? status?.methods.first(where: \.isBrowserFlow)
+                if let cancelMethod = resolvedCancelMethod, cancelMethod.kind == .subscription {
+                    let agentID = agent.id
+                    Task { _ = try? await store.signOut(agentID, method: cancelMethod.id, cancelOnly: true) }
+                }
+            }
+            notifyDoneOnce()
         }
     }
 
@@ -66,7 +132,7 @@ struct SignInSheet: View {
                     Section {
                         Picker("Sign in with", selection: $methodID) {
                             ForEach(status.methods) { method in
-                                Text(method.signedIn ? "\(method.title) (signed in)" : method.title)
+                                Text(isMethodSignedIn(method, status: status) ? "\(method.title) (signed in)" : method.title)
                                     .tag(Optional(method.id))
                             }
                         }
@@ -75,11 +141,11 @@ struct SignInSheet: View {
                 }
                 if let method = selected {
                     Section {
-                        details(for: method, account: status.account)
+                        details(for: method, account: status.account, status: status)
                     } header: {
                         Text(method.title)
                     } footer: {
-                        footer
+                        footer(for: method)
                     }
                 }
             } else if problem == nil {
@@ -88,7 +154,7 @@ struct SignInSheet: View {
                     Text("Checking how \(agent.name) is signed in…").foregroundStyle(.secondary)
                 }
             } else {
-                footer
+                footer(for: nil)
             }
         }
         .formStyle(.grouped)
@@ -99,26 +165,41 @@ struct SignInSheet: View {
     }
 
     @ViewBuilder
-    private var footer: some View {
+    private func footer(for method: SignInMethod?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let problem {
                 Text(problem).foregroundStyle(.red)
+                if policyNotLoaded, let services {
+                    Button("Restart Services") {
+                        restartServicesAndReload(services)
+                    }
+                    .disabled(working || services.status.isBusy)
+                }
             } else if let message {
                 Text(message)
             }
-            Text("Your key stays on this Mac. Kip passes it to the coding agents here and never sends it to your other devices.")
-                .foregroundStyle(.secondary)
+            if method?.isBrowserFlow == true {
+                Text("Sign-in happens directly on \(agent.name)’s page and stays on this Mac. Kip never sends your credentials to your other devices.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Your key stays on this Mac. Kip passes it to the coding agents here and never sends it to your other devices.")
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
     @ViewBuilder
-    private func details(for method: SignInMethod, account: AccountSignIn?) -> some View {
+    private func details(for method: SignInMethod, account: AccountSignIn?, status: SignInStatus) -> some View {
+        let signedIn = isMethodSignedIn(method, status: status)
         if !method.help.isEmpty {
             Text(method.help)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
+        } else if method.kind == .subscription {
+            Text("Sign in with your \(agent.name) subscription in your browser.")
+                .foregroundStyle(.secondary)
         }
-        if method.signedIn {
+        if signedIn {
             HStack {
                 Label("Signed in", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
@@ -135,24 +216,25 @@ struct SignInSheet: View {
             HStack {
                 Spacer()
                 if working { ProgressView().controlSize(.small) }
-                Button(method.signedIn ? "Replace" : "Save") { save(method) }
+                Button(signedIn ? "Replace" : "Save") { save(method) }
                     .disabled(working || value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         } else {
-            accountSteps(method, account: account)
+            accountSteps(method, account: account, signedIn: signedIn)
         }
     }
 
     @ViewBuilder
-    private func accountSteps(_ method: SignInMethod, account: AccountSignIn?) -> some View {
-        switch account?.state {
-        case .starting?:
-            HStack {
-                ProgressView().controlSize(.small)
-                Text("Getting a sign-in code…").foregroundStyle(.secondary)
+    private func accountSteps(_ method: SignInMethod, account: AccountSignIn?, signedIn: Bool) -> some View {
+        if let account, account.isUnderWay {
+            if account.url == nil && account.code == nil && !account.needsCode {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(method.kind == .subscription ? "Starting sign-in…" : "Getting a sign-in code…")
+                        .foregroundStyle(.secondary)
+                }
             }
-        case .waiting?:
-            if let code = account?.code {
+            if let code = account.code {
                 LabeledContent("Your code") {
                     HStack {
                         Text(code)
@@ -166,30 +248,112 @@ struct SignInSheet: View {
                     }
                 }
             }
-            HStack {
-                Text("Open the page, sign in, and enter the code. Kip finishes on its own.")
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let url = account?.url {
+            if let url = account.url {
+                HStack {
+                    Text(browserInstruction(for: account))
+                        .foregroundStyle(.secondary)
+                    Spacer()
                     Button("Open Page") { openURL(url) }
                 }
             }
+            if account.needsCode {
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField("Paste authorization code", text: $authCode)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .onSubmit { submitCode(method) }
+                        .accessibilityIdentifier("subscriptionAuthCodeField")
+                    HStack {
+                        Spacer()
+                        if working { ProgressView().controlSize(.small) }
+                        Button("Submit Code") { submitCode(method) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(working || authCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .accessibilityIdentifier("submitSubscriptionCodeButton")
+                    }
+                }
+            }
             HStack {
                 Spacer()
-                Button("Cancel Sign-In") { signOut(method) }
+                Button("Cancel Sign-In") { cancelInFlight(method) }
+                    .disabled(working)
             }
-        default:
-            if account?.state == .failed, let why = account?.problem {
-                Text(why).foregroundStyle(.red)
+        } else {
+            if account?.state == .failed, let why = account?.problem, !why.isEmpty {
+                Text(AgentWords.error(why)).foregroundStyle(.red)
             }
-            if !method.signedIn {
+            if !signedIn || method.kind == .subscription || onSignedIn != nil {
                 HStack {
                     Spacer()
                     if working { ProgressView().controlSize(.small) }
-                    Button("Sign In…") { start(method) }
+                    Button(signedIn ? "Sign In Again…" : "Sign In…") { start(method) }
                         .disabled(working)
+                        .accessibilityIdentifier("startSignInButton")
                 }
             }
+        }
+    }
+
+    private func browserInstruction(for account: AccountSignIn) -> String {
+        if account.needsCode {
+            return String(localized: "Sign in on the page that opened, then paste the code below.")
+        }
+        if account.code != nil {
+            return String(localized: "Open the page, sign in, and enter the code. Kip finishes on its own.")
+        }
+        return String(localized: "Complete sign-in in your browser. Kip finishes on its own.")
+    }
+
+    // MARK: Completion & Method Helpers
+
+    private func isMethodSignedIn(_ method: SignInMethod, status: SignInStatus) -> Bool {
+        if method.signedIn { return true }
+        if method.kind == .subscription { return status.subscriptionSignedIn == true }
+        return false
+    }
+
+    private func isCompleted(_ fresh: SignInStatus, for method: SignInMethod) -> Bool {
+        if fresh.account?.isUnderWay == true { return false }
+        if fresh.account?.state == .signedIn { return true }
+        if startedWhileSignedIn { return false }
+        if method.kind == .subscription {
+            return fresh.subscriptionSignedIn == true
+                || fresh.methods.first(where: { $0.id == method.id })?.signedIn == true
+        }
+        if method.kind == .account {
+            return fresh.methods.first(where: { $0.id == method.id })?.signedIn == true
+        }
+        return false
+    }
+
+    private func openURLIfNew(from status: SignInStatus?) {
+        guard !isDismissed, !Task.isCancelled else { return }
+        guard ProcessInfo.processInfo.environment["KIP_DEMO"] != "1" else { return }
+        guard let url = status?.account?.url, url != lastOpenedURL else { return }
+        lastOpenedURL = url
+        openURL(url)
+    }
+
+    @MainActor
+    private func notifyDoneOnce() {
+        guard !didCallDone else { return }
+        didCallDone = true
+        done()
+    }
+
+    @MainActor
+    private func handleSignInCompleted() async {
+        guard !didNotifySignedIn, !isDismissed, !Task.isCancelled else { return }
+        didNotifySignedIn = true
+        startedWhileSignedIn = false
+        activeBrowserMethodID = nil
+        message = String(localized: "Signed in.")
+        await store.refreshModels()
+        guard !isDismissed, !Task.isCancelled else { return }
+        notifyDoneOnce()
+        onSignedIn?()
+        if onSignedIn != nil {
+            dismiss()
         }
     }
 
@@ -198,12 +362,29 @@ struct SignInSheet: View {
     private func load() async {
         do {
             let fresh = try await store.signInStatus(agent.id)
+            guard !Task.isCancelled, !isDismissed else { return }
             status = fresh
             if methodID == nil {
-                methodID = (fresh.methods.first { $0.signedIn } ?? fresh.methods.first)?.id
+                if let preferred = preferredMethod, fresh.methods.contains(where: { $0.id == preferred }) {
+                    methodID = preferred
+                } else if fresh.isWaiting, let browser = fresh.methods.first(where: \.isBrowserFlow) {
+                    methodID = browser.id
+                } else {
+                    methodID = (fresh.methods.first { isMethodSignedIn($0, status: fresh) }
+                        ?? fresh.methods.first { $0.kind == .subscription }
+                        ?? fresh.methods.first)?.id
+                }
+            }
+            if fresh.isWaiting, activeBrowserMethodID == nil {
+                let browser = fresh.methods.first(where: \.isBrowserFlow)
+                activeBrowserMethodID = browser?.id
+                if let browser, isMethodSignedIn(browser, status: fresh) {
+                    startedWhileSignedIn = true
+                }
             }
         } catch {
-            problem = words(for: error)
+            guard !Task.isCancelled, !isDismissed else { return }
+            applyError(error)
         }
     }
 
@@ -213,14 +394,19 @@ struct SignInSheet: View {
         working = true
         problem = nil
         message = nil
-        Task {
+        policyNotLoaded = false
+        actionTask?.cancel()
+        actionTask = Task {
             do {
                 let change = try await store.signIn(agent.id, method: method.id, value: typed)
+                guard !Task.isCancelled, !isDismissed else { return }
                 value = ""
                 message = change.warning ?? "Saved. \(agent.name) can use it now."
                 if let fresh = change.status { status = fresh } else { await load() }
+                await store.refreshModels()
             } catch {
-                problem = words(for: error)
+                guard !Task.isCancelled, !isDismissed else { return }
+                applyError(error)
             }
             working = false
         }
@@ -230,11 +416,78 @@ struct SignInSheet: View {
         working = true
         problem = nil
         message = nil
-        Task {
+        policyNotLoaded = false
+        lastOpenedURL = nil
+        authCode = ""
+        didNotifySignedIn = false
+        startedWhileSignedIn = status.map { isMethodSignedIn(method, status: $0) } ?? false
+        activeBrowserMethodID = method.id
+        actionTask?.cancel()
+        actionTask = Task {
             do {
-                status = try await store.startAccountSignIn(agent.id, method: method.id)
+                let fresh = try await store.startAccountSignIn(agent.id, method: method.id)
+                guard !Task.isCancelled, !isDismissed else { return }
+                status = fresh
+                openURLIfNew(from: fresh)
+                if isCompleted(fresh, for: method) {
+                    await handleSignInCompleted()
+                }
             } catch {
-                problem = words(for: error)
+                guard !Task.isCancelled, !isDismissed else { return }
+                activeBrowserMethodID = nil
+                startedWhileSignedIn = false
+                applyError(error)
+            }
+            working = false
+        }
+    }
+
+    private func submitCode(_ method: SignInMethod) {
+        let trimmed = authCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !working else { return }
+        working = true
+        problem = nil
+        message = nil
+        policyNotLoaded = false
+        actionTask?.cancel()
+        actionTask = Task {
+            do {
+                let fresh = try await store.submitSignInCode(agent.id, method: method.id, code: trimmed)
+                guard !Task.isCancelled, !isDismissed else { return }
+                status = fresh
+                authCode = ""
+                if isCompleted(fresh, for: method) {
+                    await handleSignInCompleted()
+                }
+            } catch {
+                guard !Task.isCancelled, !isDismissed else { return }
+                applyError(error, fromSubmitCode: true)
+                if case AgentError.server(409, _) = error {
+                    await load()
+                }
+            }
+            working = false
+        }
+    }
+
+    private func cancelInFlight(_ method: SignInMethod) {
+        working = true
+        problem = nil
+        message = nil
+        policyNotLoaded = false
+        actionTask?.cancel()
+        actionTask = Task {
+            do {
+                let change = try await store.signOut(agent.id, method: method.id, cancelOnly: true)
+                guard !Task.isCancelled, !isDismissed else { return }
+                activeBrowserMethodID = nil
+                startedWhileSignedIn = false
+                authCode = ""
+                message = change.note ?? String(localized: "Sign-in cancelled.")
+                if let fresh = change.status { status = fresh } else { await load() }
+            } catch {
+                guard !Task.isCancelled, !isDismissed else { return }
+                applyError(error)
             }
             working = false
         }
@@ -244,16 +497,58 @@ struct SignInSheet: View {
         working = true
         problem = nil
         message = nil
-        Task {
+        policyNotLoaded = false
+        actionTask?.cancel()
+        actionTask = Task {
             do {
                 let change = try await store.signOut(agent.id, method: method.id)
+                guard !Task.isCancelled, !isDismissed else { return }
+                activeBrowserMethodID = nil
+                startedWhileSignedIn = false
                 message = change.note
                 if let fresh = change.status { status = fresh } else { await load() }
+                await store.refreshModels()
             } catch {
-                problem = words(for: error)
+                guard !Task.isCancelled, !isDismissed else { return }
+                applyError(error)
             }
             working = false
         }
+    }
+
+    private func restartServicesAndReload(_ services: LocalServicesController) {
+        working = true
+        problem = nil
+        policyNotLoaded = false
+        actionTask?.cancel()
+        actionTask = Task {
+            await services.restart()
+            guard !Task.isCancelled, !isDismissed else { return }
+            await load()
+            working = false
+        }
+    }
+
+    private func applyError(_ error: Error, fromSubmitCode: Bool = false) {
+        if case AgentError.server(409, let raw) = error,
+           isPolicyNotLoaded409(raw, fromSubmitCode: fromSubmitCode) {
+            policyNotLoaded = true
+            problem = String(localized: "\(agent.name) isn’t loaded in your Mac’s background services yet. Try removing and re-adding the agent, or restart background services.")
+            return
+        }
+        policyNotLoaded = false
+        problem = words(for: error)
+    }
+
+    private func isPolicyNotLoaded409(_ message: String, fromSubmitCode: Bool) -> Bool {
+        let lower = message.lowercased()
+        if lower.contains("waiting for a code") || lower.contains("no subscription login") {
+            return false
+        }
+        if lower.contains("policy") || lower.contains("not loaded") || lower.contains("not in the loaded") {
+            return true
+        }
+        return !fromSubmitCode
     }
 
     private func words(for error: Error) -> String {

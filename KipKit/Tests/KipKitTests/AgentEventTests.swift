@@ -338,4 +338,32 @@ final class AgentEventTests: XCTestCase {
         XCTAssertNil(AgentEvent.decode(#"{"type":"assets.updated","added_links":[]}"#))
         XCTAssertNil(AgentEvent.decode(#"{"type":"assets.updated","conversation_id":""}"#))
     }
+
+    func testRunErrorDecodesSubscriptionSignInRequirementFromRunOrRoot() throws {
+        let nested = #"""
+        {"type":"run","run":{"id":"run_sub_1","conv":"c1","state":"error","code":"subscription_sign_in_required","agent":"claude","error":"Claude not signed in"}}
+        """#
+        guard case .run(let r1)? = AgentEvent.decode(nested) else { return XCTFail("expected run event") }
+        let req1 = try XCTUnwrap(r1.subscriptionSignInRequirement)
+        XCTAssertEqual(req1.agent, "claude")
+        XCTAssertEqual(req1.run, "run_sub_1")
+        XCTAssertEqual(req1.preferredMethodID, "claude-subscription")
+
+        let root = #"""
+        {"type":"run","code":"subscription_sign_in_required","agent":"agy","run":{"id":"run_sub_2","conv":"c1","state":"error","error":"Sign in required"}}
+        """#
+        guard case .run(let r2)? = AgentEvent.decode(root) else { return XCTFail("expected run event") }
+        let req2 = try XCTUnwrap(r2.subscriptionSignInRequirement)
+        XCTAssertEqual(req2.agent, "agy")
+        XCTAssertEqual(req2.run, "run_sub_2")
+        XCTAssertEqual(req2.preferredMethodID, "agy-subscription")
+
+        let legacy = #"""
+        {"type":"run","run":{"id":"run_sub_3","conv":"c1","state":"error","error":"subscription agent `agent/codex/gpt-6` is not signed in"}}
+        """#
+        guard case .run(let r3)? = AgentEvent.decode(legacy) else { return XCTFail("expected run event") }
+        let req3 = try XCTUnwrap(r3.subscriptionSignInRequirement)
+        XCTAssertEqual(req3.agent, "codex")
+        XCTAssertEqual(req3.preferredMethodID, "codex-subscription")
+    }
 }

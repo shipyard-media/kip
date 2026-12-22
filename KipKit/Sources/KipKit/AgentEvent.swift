@@ -85,6 +85,8 @@ public enum AgentEvent: Sendable, Equatable {
         var late: Lenient<Bool>?
         var segment: Lenient<Int>?
         var scheduled: Lenient<String>?
+        var code: Lenient<String>?
+        var agent: Lenient<String>?
         // `assets.updated`; Lenient, so one item a newer Mac writes differently is left out.
         var conversation_id: Lenient<String>?
         var added_media_and_files: Lenient<[Lenient<ConversationAsset>]>?
@@ -119,7 +121,9 @@ public enum AgentEvent: Sendable, Equatable {
         guard let raw = try? JSONDecoder().decode(Raw.self, from: Data(data.utf8)) else { return nil }
         switch raw.type {
         case "run":
-            guard case .record(let r)? = raw.run else { return nil }
+            guard case .record(var r)? = raw.run else { return nil }
+            if r.errorCode == nil { r.errorCode = raw.code?.value }
+            if r.errorAgent == nil { r.errorAgent = raw.agent?.value }
             return .run(r)
         case "message":
             guard let conv = raw.conv, let run = raw.run?.id else { return nil }
