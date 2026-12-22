@@ -2,6 +2,19 @@ import XCTest
 @testable import KipKit
 
 final class ToolLabelTests: XCTestCase {
+    func testTheBrowserAndTheCartReadAsWhatTheyDo() {
+        XCTAssertEqual(ToolLabel.describe("exeat.browser_open"), "Opening a web page")
+        XCTAssertEqual(ToolLabel.describe("browser__open"), "Opening a web page")
+        XCTAssertEqual(ToolLabel.describe("exeat.browser_read"), "Looking at a web page")
+        XCTAssertEqual(ToolLabel.describe("exeat.browser_click"), "Using a website")
+        XCTAssertEqual(ToolLabel.describe("exeat.browser_type"), "Using a website")
+        XCTAssertEqual(ToolLabel.describe("exeat.browser_screenshot"), "Taking a picture of a page")
+        XCTAssertEqual(ToolLabel.describe("user.show_cart"), "Showing you the cart")
+        XCTAssertEqual(WorkKind(tool: "exeat.browser_open"), .webPage)
+        XCTAssertEqual(WorkKind(tool: "exeat.browser_click"), .website)
+        XCTAssertEqual(WorkKind(tool: "user.show_cart"), .show)
+    }
+
     func testToolsReadAsWhatTheyDo() {
         XCTAssertEqual(ToolLabel.describe("exeat.read"), "Reading a file")
         XCTAssertEqual(ToolLabel.describe("exeat.write"), "Editing a file")

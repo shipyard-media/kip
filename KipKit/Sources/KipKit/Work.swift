@@ -77,7 +77,14 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
             self = saves ? .memoryWrite : .memoryRead
             return
         }
-        if name == "user.show" || name == "user.send_file" || name == "preview.check" { self = .show; return }
+        if name == "user.show" || name == "user.send_file" || name == "preview.check"
+            || name == "user.show_cart" || name == "user__show_cart" { self = .show; return }
+        // Kip's own browser: a page it opens or reads, or a site it uses.
+        if verb.hasPrefix("browser_") || name.hasPrefix("browser__") {
+            let action = verb.hasPrefix("browser_") ? String(verb.dropFirst("browser_".count)) : verb
+            self = ["click", "type", "select"].contains(action) ? .website : .webPage
+            return
+        }
         if name.hasPrefix("user.") { self = .ask; return }
         if verb.contains("fetch") || verb.contains("browse") || name == "web.get" { self = .webPage; return }
         if name.hasPrefix("web.") { self = .website; return }

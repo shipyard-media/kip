@@ -36,6 +36,19 @@ public enum ToolLabel {
         if name == "preview.check" {
             return String(localized: "Trying it out on your Mac")
         }
+        if name == "user.show_cart" || name == "user__show_cart" {
+            return String(localized: "Showing you the cart")
+        }
+        // Kip's own browser: `exeat.browser_open`, or `browser__open` as the model calls it.
+        if verb.hasPrefix("browser_") || name.hasPrefix("browser__") {
+            let action = verb.hasPrefix("browser_") ? String(verb.dropFirst("browser_".count)) : verb
+            switch action {
+            case "open": return String(localized: "Opening a web page")
+            case "click", "type", "select": return String(localized: "Using a website")
+            case "screenshot": return String(localized: "Taking a picture of a page")
+            default: return String(localized: "Looking at a web page")
+            }
+        }
         if name.hasPrefix("user.") {
             return verb == "notify"
                 ? String(localized: "Letting you know")

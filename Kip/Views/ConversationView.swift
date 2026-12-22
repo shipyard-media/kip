@@ -237,6 +237,8 @@ struct ConversationView: View {
         case message(ChatMessage, bottomPadding: CGFloat, actions: Bool, latest: Bool)
         /// Something the agent made, just before what it said about it.
         case preview(AgentPreview)
+        /// A cart Kip filled for you to check out, just before what it said about it.
+        case cart(AgentCart)
         /// What Kip did for a request, with what you allowed along the way, above its reply.
         /// `run` is nil for an optimistic working indicator before the first run receipt arrives.
         case work(run: String?, records: [Record])
@@ -246,6 +248,7 @@ struct ConversationView: View {
             case .time(let date): return "time-\(date.timeIntervalSince1970)"
             case .message(let m, _, _, _): return m.id
             case .preview(let p): return "preview-\(p.id)"
+            case .cart(let c): return "cart-\(c.id)"
             case .work(let run, _): return "work-\(run ?? "optimistic")"
             }
         }
@@ -319,6 +322,9 @@ struct ConversationView: View {
                 for preview in store.previews(in: conv, run: run) {
                     rows.append(.preview(preview))
                 }
+                for cart in store.carts(in: conv, run: run) {
+                    rows.append(.cart(cart))
+                }
             }
             let next = i + 1 < messages.count ? messages[i + 1] : nil
             let grouped = message.isBubble && next?.isBubble == true && next?.role == message.role
@@ -338,6 +344,9 @@ struct ConversationView: View {
         // Shown while the agent is still working, before it says anything about it.
         for preview in store.previewsWithoutReply(in: conv) {
             rows.append(.preview(preview))
+        }
+        for cart in store.cartsWithoutReply(in: conv) {
+            rows.append(.cart(cart))
         }
         return rows
     }
@@ -431,6 +440,11 @@ struct ConversationView: View {
         case .preview(let preview):
             PreviewCard(preview: preview)
                 .padding(.bottom, 4)
+        case .cart(let cart):
+            if let conv {
+                CartCard(conv: conv, cart: cart)
+                    .padding(.bottom, 4)
+            }
         }
     }
 
@@ -497,6 +511,7 @@ struct ConversationView: View {
             messages.last(where: { $0.status == .streaming })?.text.count ?? messages.last?.text.count ?? 0,
             messages.filter { $0.status == .queued }.count,
             store.previews[conv]?.count ?? 0,
+            store.carts[conv]?.count ?? 0,
             store.isThinking(in: conv) ? 1 : 0,
             store.optimisticWorkingConversations.contains(conv) ? 1 : 0,
             store.isCancelling(in: conv) ? 1 : 0,

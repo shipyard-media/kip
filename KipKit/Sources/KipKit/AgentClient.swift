@@ -187,6 +187,8 @@ public protocol AgentService: Sendable {
     func projectFile(_ path: String, range: String?) async throws -> ProjectFile
     /// The picture your Mac took of a page it checked.
     func previewPicture(_ id: String) async throws -> Data
+    /// A cart Kip filled: its page and the store's cookies, so you can open the same cart.
+    func cartHandoff(_ id: String, in conv: String) async throws -> CartHandoff
     /// A 24-hour link to a page's folder that a browser on your other devices can open. Only
     /// the Mac itself may ask.
     func share(_ path: String) async throws -> SharedLink
@@ -323,6 +325,7 @@ public extension AgentService {
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
     func projectFile(_ path: String, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
     func previewPicture(_ id: String) async throws -> Data { throw AgentError.needsUpdate }
+    func cartHandoff(_ id: String, in conv: String) async throws -> CartHandoff { throw AgentError.needsUpdate }
     func share(_ path: String) async throws -> SharedLink { throw AgentError.notAllowed }
     func stopSharing(_ id: String) async throws { throw AgentError.notAllowed }
     func nextPageCheck() async throws -> PageCheckRequest? { throw AgentError.notAllowed }
@@ -1055,6 +1058,12 @@ public struct AgentClient: AgentService {
         }
         try Self.check(response, body: data)
         return data
+    }
+
+    public func cartHandoff(_ id: String, in conv: String) async throws -> CartHandoff {
+        let cart = try Self.segment(id)
+        let safeConv = try Self.segment(conv)
+        return try await get("v1/conversations/\(safeConv)/carts/\(cart)/handoff")
     }
 
     public func share(_ path: String) async throws -> SharedLink {
