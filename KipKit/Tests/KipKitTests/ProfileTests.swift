@@ -46,6 +46,7 @@ final class ProfileTests: XCTestCase {
 
     func testProfileDemoScreen() {
         XCTAssertEqual(DemoScreen(environment: ["KIP_DEMO":"1", "KIP_DEMO_SCREEN":"profile"]), .profile)
+        XCTAssertEqual(DemoScreen(environment: ["KIP_DEMO":"1", "KIP_DEMO_SCREEN":"steer"]), .steer)
         XCTAssertNil(DemoScreen(environment: ["KIP_DEMO_SCREEN":"profile"]))
     }
 }

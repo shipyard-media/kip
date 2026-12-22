@@ -16,6 +16,9 @@ struct MessageBubble: View {
     var reauthRequired = false
     var onRetry: () -> Void = {}
     var onReauth: (() -> Void)? = nil
+    var isSlowSending: Bool = false
+    var isInterrupting: Bool = false
+    var onSendNow: (() -> Void)? = nil
     var onCancelQueued: (() -> Void)? = nil
 
     private var isMine: Bool { message.role == .user }
@@ -36,7 +39,7 @@ struct MessageBubble: View {
             VStack(alignment: isMine ? .trailing : .leading, spacing: 3) {
                 if !message.attachments.isEmpty {
                     MessageAttachments(attachments: message.attachments, conv: conv, run: message.run, isMine: isMine,
-                                       isSending: message.status == .sending)
+                                       isSending: isSlowSending)
                 }
                 if isMine, message.scheduled != nil {
                     // Sent by a scheduled task, not typed just now.
@@ -51,21 +54,66 @@ struct MessageBubble: View {
                         reply
                     }
                 }
-                if message.status == .queued {
-                    Label("Queued", systemImage: "clock")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-                if case .failed(let why) = message.status {
-                    Text(reauthRequired ? "Sign-in required" : "Not Delivered")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(reauthRequired ? Color("Sunset") : .red)
-                        .help(why)
-                }
+                statusFooter
             }
             // Long replies wrap at a readable width on the Mac and iPad.
             .frame(maxWidth: isMine ? 560 : 680, alignment: isMine ? .trailing : .leading)
             if !isMine { Spacer(minLength: 0) }
+        }
+    }
+
+    @ViewBuilder
+    private var statusFooter: some View {
+        if case .failed(let why) = message.status {
+            Text(reauthRequired ? "Sign-in required" : "Not Delivered")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(reauthRequired ? Color("Sunset") : .red)
+                .help(why)
+        } else if message.status == .sending && isSlowSending {
+            HStack(spacing: 4) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("Sending\u{2026}")
+            }
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+        } else if message.status == .queued {
+            HStack(spacing: 8) {
+                Label("Up next", systemImage: "clock")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                if let onSendNow {
+                    Button("Send now", action: onSendNow)
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
+                if let onCancelQueued {
+                    Button("Cancel", action: onCancelQueued)
+                        .buttonStyle(.borderless)
+                        .controlSize(.mini)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } else if isMine, let steerState = message.steerState {
+            Label(steerState.caption, systemImage: steerSymbol(for: steerState))
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+        } else if isMine, message.status == .sent, message.disposition == .interrupted, isInterrupting {
+            Label("Stopping and starting over", systemImage: "arrow.uturn.backward.circle")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+        } else if isMine, message.status == .sent, message.disposition == .stopped {
+            Label("Stopped", systemImage: "stop.circle")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func steerSymbol(for steerState: SteerState) -> String {
+        switch steerState {
+        case .pending: return "arrow.turn.down.right"
+        case .applied: return "checkmark.circle"
+        case .rejected: return "exclamationmark.circle"
         }
     }
 
@@ -82,9 +130,6 @@ struct MessageBubble: View {
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") {
                     Clipboard.copy(message.text)
-                }
-                if message.status == .queued, let onCancelQueued {
-                    Button("Cancel", systemImage: "xmark.circle", role: .destructive, action: onCancelQueued)
                 }
             }
             .accessibilityElement(children: .contain)
@@ -103,13 +148,17 @@ struct MessageBubble: View {
             .padding(.vertical, 8)
             .background(isMine ? Color.accentColor : Color("IncomingBubble"),
                         in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .opacity(message.status == .sending ? 0.7 : 1)
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") {
                     Clipboard.copy(message.text)
                 }
-                if message.status == .queued, let onCancelQueued {
-                    Button("Cancel", systemImage: "xmark.circle", role: .destructive, action: onCancelQueued)
+                if message.status == .queued {
+                    if let onSendNow {
+                        Button("Send now", systemImage: "arrow.up.circle", action: onSendNow)
+                    }
+                    if let onCancelQueued {
+                        Button("Cancel", systemImage: "xmark.circle", role: .destructive, action: onCancelQueued)
+                    }
                 }
             }
             .accessibilityElement(children: .ignore)

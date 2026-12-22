@@ -21,10 +21,17 @@ public struct DemoAgent: AgentService {
     private let profileState = ProfileState()
 
     /// `KIP_DEMO_SCREEN=queued`: the weather conversation while Kip is still working, with a
-    /// follow-up you sent meanwhile waiting as Queued.
+    /// follow-up you sent meanwhile waiting as Up next.
     static var showsQueuedFollowUp: Bool {
         let environment = ProcessInfo.processInfo.environment
         return DemoScreen(environment: environment) == .queued
+    }
+
+    /// `KIP_DEMO_SCREEN=steer`: the weather conversation mid-run with a steered follow-up,
+    /// a live work line, a queued follow-up, and a drafted message in the composer.
+    static var showsMidRunSteer: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return DemoScreen(environment: environment) == .steer
     }
 
     /// KIP_DEMO_SCREEN=skills: the weather conversation as it looks when you ask Kip to save a
@@ -64,7 +71,12 @@ public struct DemoAgent: AgentService {
     private static let dentist = "conv_demo_dentist"
 
     public func health() async throws -> AgentHealth {
-        AgentHealth(name: "planloop", version: "0.1.0", apiVersion: 1, capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule"])
+        AgentHealth(
+            name: "planloop",
+            version: "0.1.0",
+            apiVersion: 1,
+            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "fast_submit", "mid_run_steer", "create_and_send"]
+        )
     }
 
     public func usage() async throws -> UsageSummary {
@@ -176,6 +188,26 @@ public struct DemoAgent: AgentService {
         return "conv_demo_\(UUID().uuidString.prefix(8).lowercased())"
     }
 
+    public func createConversation(
+        title: String? = nil,
+        alias: String? = nil,
+        message: CreateConversationMessage?
+    ) async throws -> CreatedConversation {
+        await Self.delaySendIfAsked()
+        let id = "conv_demo_\(UUID().uuidString.prefix(8).lowercased())"
+        guard let message else {
+            return CreatedConversation(id: id, alias: alias)
+        }
+        let runID = "run_demo_\(UUID().uuidString.prefix(8).lowercased())"
+        let receipt = SendReceipt(
+            run: runID,
+            queued: false,
+            disposition: .started,
+            clientMessageID: message.clientMessageID
+        )
+        return CreatedConversation(id: id, alias: alias, run: runID, disposition: .started, receipt: receipt)
+    }
+
     public func history(_ conv: String) async throws -> ConversationHistory {
         let lines: [(ChatMessage.Role, String, String, Double)]
         switch conv {
@@ -236,14 +268,28 @@ public struct DemoAgent: AgentService {
             ]
         }
         var history = ConversationHistory(id: conv, messages: messages)
-        if conv == Self.weather, Self.showsQueuedFollowUp {
+        if conv == Self.weather, Self.showsQueuedFollowUp || Self.showsMidRunSteer {
             messages.append(ChatMessage(id: "\(conv)#surf", role: .user, text: "Is it warm enough to surf Saturday morning?",
                                         run: "run_demo_surf", date: Self.ago(0.3)))
+            if Self.showsMidRunSteer {
+                messages.append(ChatMessage(
+                    id: "\(conv)#steer",
+                    role: .user,
+                    text: "Check water temp and swell period too",
+                    run: "run_demo_surf",
+                    date: Self.ago(0.2),
+                    status: .sent,
+                    disposition: .steered,
+                    steerID: "str_demo_1",
+                    targetRun: "run_demo_surf",
+                    steerState: .applied(at: "after_tools")
+                ))
+            }
             history = ConversationHistory(
                 id: conv,
                 messages: messages,
                 queued: [ChatMessage(id: "\(conv)#queued", role: .user, text: "Also check Sunday, in case Saturday is windy.",
-                                     run: "run_demo_queued", date: Self.ago(0.1), status: .queued)],
+                                     run: "run_demo_queued", date: Self.ago(0.1), status: .queued, disposition: .queued)],
                 activeRun: "run_demo_surf"
             )
             history.work = [
@@ -319,6 +365,17 @@ public struct DemoAgent: AgentService {
 
     public func send(_ text: String, attachments: [String], to conv: String) async throws -> String {
         try await send(text, to: conv)
+    }
+
+    public func sendMessage(
+        _ text: String,
+        attachments: [String],
+        clientMessageID: String?,
+        mode: SendMode?,
+        to conv: String
+    ) async throws -> SendReceipt {
+        let run = try await send(text, attachments: attachments, to: conv)
+        return SendReceipt(run: run, queued: false, disposition: .started, clientMessageID: clientMessageID)
     }
 
     public func assets(_ conv: String, kind: AssetQueryKind?, query: String?) async throws -> ConversationAssets {

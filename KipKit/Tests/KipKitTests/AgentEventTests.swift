@@ -366,4 +366,181 @@ final class AgentEventTests: XCTestCase {
         XCTAssertEqual(req3.agent, "codex")
         XCTAssertEqual(req3.preferredMethodID, "codex-subscription")
     }
+
+    func testSendReceiptAllDispositionsUnknownAndLegacyFallback() throws {
+        let cases: [(String, SendDisposition)] = [
+            ("started", .started),
+            ("steered", .steered),
+            ("interrupted", .interrupted),
+            ("stopped", .stopped),
+            ("queued", .queued),
+            ("future_mode", .unknown("future_mode")),
+        ]
+        for (raw, expected) in cases {
+            let json = #"{"run":"run_1","queued":\#(raw == "queued"),"disposition":"\#(raw)","target_run":"run_0","client_message_id":"cid_1","steer_id":"str_1"}"#
+            let receipt = try JSONDecoder().decode(SendReceipt.self, from: Data(json.utf8))
+            XCTAssertEqual(receipt.disposition, expected)
+            XCTAssertEqual(receipt.effectiveDisposition, expected)
+            XCTAssertEqual(receipt.targetRun, "run_0")
+            XCTAssertEqual(receipt.clientMessageID, "cid_1")
+            XCTAssertEqual(receipt.steerID, "str_1")
+        }
+
+        let legacyQueued = try JSONDecoder().decode(SendReceipt.self, from: Data(#"{"run":"run_2","queued":true,"position":1}"#.utf8))
+        XCTAssertNil(legacyQueued.disposition)
+        XCTAssertEqual(legacyQueued.effectiveDisposition, .queued)
+
+        let legacyStarted = try JSONDecoder().decode(SendReceipt.self, from: Data(#"{"run":"run_1"}"#.utf8))
+        XCTAssertNil(legacyStarted.disposition)
+        XCTAssertEqual(legacyStarted.effectiveDisposition, .started)
+    }
+
+    func testCreatedConversationDecodingAndEffectiveReceipt() throws {
+        let legacy = try JSONDecoder().decode(CreatedConversation.self, from: Data(#"{"id":"conv_1","created":"2026-12-21T10:00:00Z"}"#.utf8))
+        XCTAssertEqual(legacy.id, "conv_1")
+        XCTAssertNil(legacy.effectiveReceipt)
+
+        let flat = try JSONDecoder().decode(
+            CreatedConversation.self,
+            from: Data(#"{"id":"conv_2","alias":"opus","run":"run_9","disposition":"started","client_message_id":"cid_9","queued":false}"#.utf8)
+        )
+        XCTAssertEqual(flat.alias, "opus")
+        XCTAssertEqual(flat.effectiveReceipt, SendReceipt(run: "run_9", queued: false, disposition: .started, clientMessageID: "cid_9"))
+
+        let emptyStrings = try JSONDecoder().decode(
+            SendReceipt.self,
+            from: Data(#"{"run":"run_10","disposition":"started","client_message_id":"","steer_id":"","target_run":""}"#.utf8)
+        )
+        XCTAssertNil(emptyStrings.clientMessageID)
+        XCTAssertNil(emptyStrings.steerID)
+        XCTAssertNil(emptyStrings.targetRun)
+
+        let nested = try JSONDecoder().decode(
+            CreatedConversation.self,
+            from: Data(#"{"id":"conv_3","alias":"fast","receipt":{"run":"run_3","queued":false,"disposition":"started","client_message_id":"cid_3"}}"#.utf8)
+        )
+        XCTAssertEqual(nested.effectiveReceipt, SendReceipt(run: "run_3", queued: false, disposition: .started, clientMessageID: "cid_3"))
+    }
+
+    func testRunInfoStatePredicates() {
+        let running = RunInfo(id: "r1", conv: "c", state: "running")
+        XCTAssertTrue(running.isRunning)
+        XCTAssertFalse(running.isCancelling)
+        XCTAssertTrue(running.isActive)
+        XCTAssertFalse(running.isTerminal)
+
+        let cancelling = RunInfo(id: "r2", conv: "c", state: "cancelling")
+        XCTAssertFalse(cancelling.isRunning)
+        XCTAssertTrue(cancelling.isCancelling)
+        XCTAssertTrue(cancelling.isActive)
+        XCTAssertFalse(cancelling.isTerminal)
+
+        let queued = RunInfo(id: "r3", conv: "c", state: "queued")
+        XCTAssertTrue(queued.isQueued)
+        XCTAssertFalse(queued.isActive)
+        XCTAssertFalse(queued.isTerminal)
+
+        for terminalState in ["cancelled", "done", "error"] {
+            let run = RunInfo(id: "r4", conv: "c", state: terminalState)
+            XCTAssertTrue(run.isTerminal, terminalState)
+            XCTAssertFalse(run.isActive, terminalState)
+        }
+    }
+
+    func testUserMessageEchoAndSteerLifecycleEvents() {
+        let userJSON = #"{"type":"message","conv":"conv_1","run":"run_1","role":"user","content":"Also check wind","client_message_id":"cid_1","disposition":"steered","steered":true,"steer_id":"str_1","target_run":"run_1"}"#
+        XCTAssertEqual(
+            AgentEvent.decode(userJSON),
+            .userMessage(
+                conv: "conv_1",
+                run: "run_1",
+                content: "Also check wind",
+                attachments: [],
+                scheduled: nil,
+                clientMessageID: "cid_1",
+                disposition: .steered,
+                steered: true,
+                steerID: "str_1",
+                targetRun: "run_1"
+            )
+        )
+
+        let acceptedJSON = #"{"type":"steer.accepted","conv":"conv_1","run":"run_1","target_run":"run_1","steer_id":"str_1","client_message_id":"cid_1","content":"Also check wind"}"#
+        XCTAssertEqual(
+            AgentEvent.decode(acceptedJSON),
+            .steerAccepted(conv: "conv_1", run: "run_1", targetRun: "run_1", steerID: "str_1", clientMessageID: "cid_1", content: "Also check wind")
+        )
+
+        let appliedJSON = #"{"type":"steer.applied","conv":"conv_1","target_run":"run_1","steer_id":"str_1","client_message_id":"cid_1","at":"after_tools","stage":"model"}"#
+        XCTAssertEqual(
+            AgentEvent.decode(appliedJSON),
+            .steerApplied(conv: "conv_1", run: "run_1", targetRun: "run_1", steerID: "str_1", clientMessageID: "cid_1", at: "after_tools", stage: "model")
+        )
+
+        let rejectedWithPromo = #"{"type":"steer.rejected","conv":"conv_1","run":"run_1","target_run":"run_1","steer_id":"str_1","client_message_id":"cid_1","reason":"run_ended","promoted_run":"run_2"}"#
+        XCTAssertEqual(
+            AgentEvent.decode(rejectedWithPromo),
+            .steerRejected(conv: "conv_1", run: "run_1", targetRun: "run_1", steerID: "str_1", clientMessageID: "cid_1", reason: "run_ended", promotedRun: "run_2")
+        )
+
+        let rejectedWithoutPromo = #"{"type":"steer.rejected","conv":"conv_1","run":"run_1","target_run":"run_1","steer_id":"str_2","reason":"run_cancelled"}"#
+        XCTAssertEqual(
+            AgentEvent.decode(rejectedWithoutPromo),
+            .steerRejected(conv: "conv_1", run: "run_1", targetRun: "run_1", steerID: "str_2", clientMessageID: nil, reason: "run_cancelled", promotedRun: nil)
+        )
+    }
+
+    func testHistoryDecodesSteerAndClientMessageIDFields() throws {
+        let json = #"""
+        {
+          "id": "conv_1",
+          "active_run": "run_1",
+          "messages": [
+            {"seq": 1, "run": "run_1", "role": "user", "content": "First", "client_message_id": "cid_1", "disposition": "started"},
+            {"seq": 2, "run": "run_1", "role": "user", "content": "Steer", "client_message_id": "cid_2", "steered": true, "steer_id": "str_1", "target_run": "run_1"}
+          ],
+          "queued": [
+            {"run": "run_2", "role": "user", "content": "Later", "client_message_id": "cid_3", "disposition": "queued"}
+          ]
+        }
+        """#
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        XCTAssertEqual(history.messages[0].clientMessageID, "cid_1")
+        XCTAssertEqual(history.messages[0].disposition, .started)
+        XCTAssertNil(history.messages[0].steerState)
+
+        XCTAssertEqual(history.messages[1].clientMessageID, "cid_2")
+        XCTAssertEqual(history.messages[1].disposition, .steered)
+        XCTAssertEqual(history.messages[1].steerID, "str_1")
+        XCTAssertEqual(history.messages[1].targetRun, "run_1")
+        XCTAssertEqual(history.messages[1].steerState, .applied(at: nil))
+
+        XCTAssertEqual(history.queued.first?.clientMessageID, "cid_3")
+        XCTAssertEqual(history.queued.first?.disposition, .queued)
+    }
+
+    func testAgentHealthCapabilitiesSteerCaptionsAndWorkLiveStatus() {
+        let health = AgentHealth(name: "planloop", version: "1", apiVersion: 1, capabilities: ["fast_submit", "mid_run_steer", "create_and_send"])
+        XCTAssertTrue(health.supportsFastSubmit)
+        XCTAssertTrue(health.supportsMidRunSteer)
+        XCTAssertTrue(health.supportsCreateAndSend)
+
+        let legacy = AgentHealth(name: "planloop", version: "0", apiVersion: 1, capabilities: [])
+        XCTAssertFalse(legacy.supportsFastSubmit)
+        XCTAssertFalse(legacy.supportsMidRunSteer)
+        XCTAssertFalse(legacy.supportsCreateAndSend)
+
+        XCTAssertEqual(SteerState.pending.caption, "Steering\u{2026}")
+        XCTAssertEqual(SteerState.applied(at: "after_tools").caption, "Added to current task")
+        XCTAssertEqual(SteerState.rejected(reason: "run_ended").caption, "Not added \u{2014} Kip had already finished")
+        XCTAssertEqual(SteerState.rejected(reason: "run_cancelled").caption, "Not added \u{2014} stopped before it reached Kip")
+        XCTAssertEqual(SteerState.rejected(reason: "run_errored").caption, "Not added \u{2014} the task ended with an error")
+        XCTAssertEqual(SteerState.rejected(reason: "other").caption, "Not added to current task")
+
+        let step = WorkStep(id: "tc_1", run: "r1", tool: "web.get", target: "weather.gov")
+        XCTAssertEqual(WorkSummary.liveStatus(isCancelling: true, currentStep: step, activity: "web.get", activityAgent: nil), "Stopping\u{2026}")
+        XCTAssertEqual(WorkSummary.liveStatus(isCancelling: false, currentStep: step, activity: "web.get", activityAgent: nil), "Reading weather.gov")
+        XCTAssertEqual(WorkSummary.liveStatus(isCancelling: false, currentStep: nil, activity: "exeat.run", activityAgent: "Claude Code"), "Claude Code is working on your project")
+        XCTAssertEqual(WorkSummary.liveStatus(isCancelling: false, currentStep: nil, activity: nil, activityAgent: nil), "Kip is on it")
+    }
 }

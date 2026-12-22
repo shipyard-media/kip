@@ -31,6 +31,7 @@ struct SignInSheet: View {
     @State private var didCallDone = false
     @State private var activeBrowserMethodID: String?
     @State private var startedWhileSignedIn = false
+    @State private var sawLoginUnderWay = false
     @State private var isDismissed = false
     @State private var actionTask: Task<Void, Never>?
 
@@ -64,6 +65,14 @@ struct SignInSheet: View {
         )
     }
 
+    /// True while a subscription login this sheet started is still waiting in the browser.
+    private var isWaitingOnSubscriptionLogin: Bool {
+        guard status?.isWaiting == true, !didNotifySignedIn else { return false }
+        let method = activeBrowserMethodID.flatMap { id in status?.methods.first { $0.id == id } }
+            ?? status?.methods.first(where: \.isBrowserFlow)
+        return method?.kind == .subscription
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Sign In to \(agent.name)")
@@ -72,10 +81,11 @@ struct SignInSheet: View {
             form
         }
         .frame(width: 480)
-        .frame(minHeight: 480)
+        .frame(minHeight: 540)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }
+                // Closing while a subscription login waits cancels it (?cancel_only=true).
+                Button(isWaitingOnSubscriptionLogin ? "Cancel" : "Done") { dismiss() }
             }
         }
         .task { await load() }
@@ -88,6 +98,7 @@ struct SignInSheet: View {
                 guard let fresh = try? await store.signInStatus(agent.id) else { continue }
                 guard !Task.isCancelled, !isDismissed else { return }
                 status = fresh
+                if fresh.account?.isUnderWay == true { sawLoginUnderWay = true }
                 openURLIfNew(from: fresh)
                 let pollingMethod = activeBrowserMethodID.flatMap { id in
                     fresh.methods.first { $0.id == id }
@@ -181,9 +192,11 @@ struct SignInSheet: View {
             if method?.isBrowserFlow == true {
                 Text("Sign-in happens directly on \(agent.name)’s page and stays on this Mac. Kip never sends your credentials to your other devices.")
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("Your key stays on this Mac. Kip passes it to the coding agents here and never sends it to your other devices.")
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -315,7 +328,12 @@ struct SignInSheet: View {
     private func isCompleted(_ fresh: SignInStatus, for method: SignInMethod) -> Bool {
         if fresh.account?.isUnderWay == true { return false }
         if fresh.account?.state == .signedIn { return true }
-        if startedWhileSignedIn { return false }
+        if startedWhileSignedIn {
+            // Re-auth: the old sign-in still reports signed in, so wait for this login to
+            // finish. If exeat drops the finished login's account before a poll sees it,
+            // a login that was under way and is no longer pending counts as done.
+            return sawLoginUnderWay && fresh.account == nil && isMethodSignedIn(method, status: fresh)
+        }
         if method.kind == .subscription {
             return fresh.subscriptionSignedIn == true
                 || fresh.methods.first(where: { $0.id == method.id })?.signedIn == true
@@ -421,6 +439,7 @@ struct SignInSheet: View {
         authCode = ""
         didNotifySignedIn = false
         startedWhileSignedIn = status.map { isMethodSignedIn(method, status: $0) } ?? false
+        sawLoginUnderWay = false
         activeBrowserMethodID = method.id
         actionTask?.cancel()
         actionTask = Task {
@@ -428,6 +447,7 @@ struct SignInSheet: View {
                 let fresh = try await store.startAccountSignIn(agent.id, method: method.id)
                 guard !Task.isCancelled, !isDismissed else { return }
                 status = fresh
+                if fresh.account?.isUnderWay == true { sawLoginUnderWay = true }
                 openURLIfNew(from: fresh)
                 if isCompleted(fresh, for: method) {
                     await handleSignInCompleted()
@@ -545,10 +565,10 @@ struct SignInSheet: View {
         if lower.contains("waiting for a code") || lower.contains("no subscription login") {
             return false
         }
-        if lower.contains("policy") || lower.contains("not loaded") || lower.contains("not in the loaded") {
-            return true
-        }
-        return !fromSubmitCode
+        _ = fromSubmitCode
+        // Only the specific "agent isn't in the loaded policy" 409 asks to restart services;
+        // other 409s (e.g. a login already in progress) show their own message.
+        return lower.contains("policy")
     }
 
     private func words(for error: Error) -> String {

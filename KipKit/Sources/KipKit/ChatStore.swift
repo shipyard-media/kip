@@ -59,6 +59,26 @@ public final class ChatStore {
     public private(set) var usage: UsageSummary?
     /// Pending approvals and questions, oldest first.
     public private(set) var approvals: [Approval] = []
+    /// Runs currently stopping (`Stop` tapped or `cancelling` event received).
+    public private(set) var cancellingRuns: Set<String> = []
+    @ObservationIgnored private var serverCancellingRuns: Set<String> = []
+    /// Local message IDs whose send has exceeded `slowSendThreshold` without confirmation.
+    public private(set) var slowSendingIDs: Set<String> = []
+    /// Conversations where a non-busy optimistic send is awaiting its initial run.
+    public private(set) var optimisticWorkingConversations: Set<String> = []
+    /// Maps a local temporary conversation ID (`local-conv-...`) to its promoted server ID.
+    public private(set) var promotedConversations: [String: String] = [:]
+    @ObservationIgnored private var slowSendingTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var slowSendThreshold: Duration = .milliseconds(1500)
+    @ObservationIgnored private var pendingCreations: [String: Task<String?, Never>] = [:]
+    @ObservationIgnored private var pendingCreationAliases: [String: String?] = [:]
+    @ObservationIgnored private var viewIdentities: [String: String] = [:]
+    @ObservationIgnored private var appliedSteers: [String: String?] = [:]
+    @ObservationIgnored private var rejectedSteers: [String: String] = [:]
+    @ObservationIgnored private var promotedSteers: [String: String] = [:]
+    @ObservationIgnored private var promotingQueuedRuns: Set<String> = []
+    @ObservationIgnored private var cancellingQueuedRuns: Set<String> = []
+    private var pendingInterruptRuns: Set<String> = []
     /// What the agent showed you in each conversation, oldest first.
     public private(set) var previews: [String: [AgentPreview]] = [:]
     /// Media, files and links in each conversation, for the inspector: what your Mac listed,
@@ -194,6 +214,9 @@ public final class ChatStore {
 
     /// Whether your Mac takes photos and files. An older agent doesn't, so Kip doesn't offer them.
     public var canAttach: Bool { agent?.capabilities.contains("attachments") ?? false }
+    public var supportsFastSubmit: Bool { agent?.supportsFastSubmit ?? false }
+    public var supportsMidRunSteer: Bool { agent?.supportsMidRunSteer ?? false }
+    public var supportsCreateAndSend: Bool { agent?.supportsCreateAndSend ?? false }
 
     // MARK: Connecting
 
@@ -265,6 +288,18 @@ public final class ChatStore {
         toolClosedMessages = []
         subscriptionAgentRuns = []
         agentStreamedMessages = []
+        startedRuns = []
+        endedRuns = []
+        queuedRuns = []
+        activeRuns = [:]
+        activity = [:]
+        activityAgent = [:]
+        runErrors = [:]
+        limitHits = [:]
+        work = [:]
+        plans = [:]
+        modelOffers = [:]
+        resetTransientState()
         // The previous Mac's reminders: its list, and whether it was read.
         pairing += 1
         scheduled = []
@@ -468,6 +503,16 @@ public final class ChatStore {
         toolClosedMessages = []
         subscriptionAgentRuns = []
         agentStreamedMessages = []
+        startedRuns = []
+        endedRuns = []
+        queuedRuns = []
+        activityAgent = [:]
+        runErrors = [:]
+        limitHits = [:]
+        work = [:]
+        plans = [:]
+        modelOffers = [:]
+        resetTransientState()
         pairing += 1
         scheduled = []
         scheduleLoaded = false
@@ -486,8 +531,10 @@ public final class ChatStore {
             let (convs, pending) = try await (list, waiting)
             await loadModels()
             // The agent keeps your own order, like channels: new conversations on top, and a
-            // reply never moves one.
-            conversations = convs
+            // reply never moves one. Preserve any unpromoted local conversations so a refresh
+            // while creation is in flight (or failed awaiting Retry) doesn't kick you out.
+            let localConvs = conversations.filter { isLocalConversation($0.id) && promotedConversations[$0.id] == nil }
+            conversations = localConvs + convs
             // exeat's records don't say which conversation is waiting; keep what the event said.
             let known = Dictionary(approvals.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             approvals = pending.filter(\.isPending).map { a in
@@ -539,10 +586,11 @@ public final class ChatStore {
         if let alias, let chosen = modelList.model(alias), !chosen.effectiveAvailable {
             return
         }
-        guard let conv else {
+        guard let rawConv = conv else {
             newMessageModel = alias
             return
         }
+        let conv = resolvedConversationID(rawConv)
         guard let service, let i = conversations.firstIndex(where: { $0.id == conv }) else { return }
         let before = conversations[i].alias
         conversations[i].alias = alias
@@ -653,56 +701,80 @@ public final class ChatStore {
         again.status = .sending
         again.date = Date()
         again.run = nil
+        again.clientMessageID = UUID().uuidString.lowercased()
+        again.disposition = nil
+        again.steerID = nil
+        again.targetRun = nil
+        again.steerState = nil
+        let busy = activeRuns[conv] != nil || (messages[conv] ?? []).contains { $0.status == .queued }
+        again.sentWhileBusy = busy
         messages[conv, default: []].append(again)
+        if !busy { optimisticWorkingConversations.insert(conv) }
+        scheduleSlowSending(for: again.id, in: conv)
         runErrors[conv] = nil
         reauthNeeded[conv] = nil
-        await deliver(again.id, in: conv)
+        await deliver(again.id, in: conv, mode: .auto)
     }
 
-    /// Refreshes available models and retries the turn blocked by `reauthNeeded[conv]`.
+    /// Refreshes available models and retries the turn blocked by reauthNeeded[conv].
+    ///
+    /// Only a message that never reached your Mac (a sync 409, left as failed) is sent
+    /// again. A turn that failed mid-run (async SSE error) was already saved by your Mac, so
+    /// sending it again would add a duplicate turn; instead its bubble becomes Not Delivered
+    /// so you can tap Try Again yourself. If the blocked turn can't be found, nothing is
+    /// re-sent. reauthNeeded[conv] is only cleared once the retry is committed, or once you
+    /// have moved on by sending something newer, so an aborted retry never hides the card.
     public func retryAfterReauth(in conv: String) async {
+        let conv = resolvedConversationID(conv)
         guard let req = reauthNeeded[conv] else { return }
-        reauthNeeded[conv] = nil
-        runErrors[conv] = nil
 
         let snapshotIDs = (messages[conv] ?? []).map(\.id)
-        let isFailedRetry: Bool
-        let targetID: String?
-        if let messageID = req.messageID,
-           let failed = messages[conv]?.first(where: { $0.id == messageID }),
-           case .failed = failed.status {
-            targetID = failed.id
-            isFailedRetry = true
-        } else if let run = req.run, let reqMsg = request(for: run, in: conv) {
-            targetID = reqMsg.id
-            isFailedRetry = false
+        let list = messages[conv] ?? []
+        let target: ChatMessage?
+        if let messageID = req.messageID {
+            target = list.first { $0.id == messageID && $0.role == .user }
+        } else if let run = req.run {
+            target = request(for: run, in: conv)
         } else {
-            targetID = messages[conv]?.last(where: {
-                $0.role == .user && $0.kind == .message && (!$0.text.isEmpty || !$0.attachments.isEmpty)
-            })?.id
-            isFailedRetry = false
+            target = nil
         }
 
         await refreshModels()
 
-        guard let targetID,
+        guard resolvedConversationID(conv) == conv else { return }
+        guard reauthNeeded[conv] == req else { return }
+        guard let target,
               let currentMessages = messages[conv],
               currentMessages.map(\.id) == snapshotIDs,
-              let i = currentMessages.firstIndex(where: { $0.id == targetID }) else {
+              let current = currentMessages.first(where: { $0.id == target.id }) else {
+            // Couldn't find the blocked turn, or a newer message arrived while refreshing.
+            // If you sent something newer yourself, you've moved on: hide the card.
+            if let target,
+               let currentMessages = messages[conv],
+               let i = currentMessages.firstIndex(where: { $0.id == target.id }),
+               currentMessages[(i + 1)...].contains(where: { $0.role == .user }) {
+                reauthNeeded[conv] = nil
+            } else if target == nil,
+                      let currentMessages = messages[conv],
+                      currentMessages.map(\.id) != snapshotIDs {
+                reauthNeeded[conv] = nil
+            }
             return
         }
-        if isFailedRetry {
-            guard case .failed = currentMessages[i].status else { return }
-            await retry(currentMessages[i], in: conv)
+
+        if case .failed = current.status {
+            reauthNeeded[conv] = nil
+            runErrors[conv] = nil
+            await retry(current, in: conv)
             return
         }
-        var again = messages[conv]!.remove(at: i)
-        again.status = .sending
-        again.date = Date()
-        again.run = nil
-        again.sentWhileBusy = activeRuns[conv] != nil || (messages[conv] ?? []).contains { $0.status == .queued }
-        messages[conv, default: []].append(again)
-        await deliver(again.id, in: conv)
+
+        // Already saved by your Mac (async SSE failure): don't re-POST automatically.
+        reauthNeeded[conv] = nil
+        runErrors[conv] = nil
+        update(current.id, in: conv) {
+            $0.status = .failed(String(localized: "Signed in. Tap Try Again to send this again."))
+        }
     }
 
     /// Reloads the models your Mac can answer with.
@@ -847,23 +919,72 @@ public final class ChatStore {
 
     /// Loads a conversation's messages the first time you open it.
     public func open(_ conv: String) async {
-        guard !opened.contains(conv) else { return }
+        let conv = resolvedConversationID(conv)
+        guard !isLocalConversation(conv), !opened.contains(conv) else { return }
         opened.insert(conv)
         await load(conv)
     }
 
     private func load(_ conv: String) async {
-        guard let service else { return }
+        guard let service, !isLocalConversation(conv) else { return }
         do {
             // Queued messages already here before asking: history is the source of truth for these.
             let queuedBefore = Set((messages[conv] ?? []).filter { $0.status == .queued }.map(\.id))
             let history = try await service.history(conv)
             queuedRuns.formUnion(history.queued.compactMap(\.run))
-            // Also keep reminder lines and cards that came in live while this was loading:
-            // they're already sent, but the history read may have started before them.
-            let local = (messages[conv] ?? []).filter { $0.status != .sent || $0.isReminder || $0.isScheduleCard }
-            let saved = history.messages
-            let savedUserRuns = Set(saved.filter { $0.role == .user }.compactMap(\.run))
+            // Snapshot live messages and steer states after `await` so events arriving while
+            // history was loading are preserved.
+            let currentMessages = messages[conv] ?? []
+            var liveSteerByClientID: [String: SteerState] = [:]
+            var liveSteerBySteerID: [String: SteerState] = [:]
+            for m in currentMessages {
+                if let state = m.steerState {
+                    if let cid = m.clientMessageID { liveSteerByClientID[cid] = state }
+                    if let sid = m.steerID { liveSteerBySteerID[sid] = state }
+                }
+            }
+            // Keep reminder lines, schedule cards, non-sent messages, and live/rejected steers.
+            let local = currentMessages.filter { m in
+                if m.status != .sent || m.isReminder || m.isScheduleCard { return true }
+                if let state = m.steerState {
+                    switch state {
+                    case .rejected: return true
+                    case .pending, .applied:
+                        if let active = history.activeRun, m.run == active { return true }
+                    }
+                }
+                return false
+            }
+            let saved = history.messages.map { m in
+                var m = m
+                let live = m.clientMessageID.flatMap { liveSteerByClientID[$0] }
+                    ?? m.steerID.flatMap { liveSteerBySteerID[$0] }
+                if let sid = m.steerID, let at = appliedSteers[sid] {
+                    m.steerState = .applied(at: at)
+                } else if let sid = m.steerID, let reason = rejectedSteers[sid] {
+                    if m.steerState == nil {
+                        m.steerState = .rejected(reason: reason)
+                    }
+                } else if let live {
+                    switch live {
+                    case .applied:
+                        m.steerState = live
+                    case .pending:
+                        if let active = history.activeRun, m.run == active {
+                            m.steerState = live
+                        }
+                    case .rejected:
+                        if m.steerState == nil {
+                            m.steerState = live
+                        }
+                    }
+                }
+                if m.disposition == .steered, m.steerState == nil {
+                    m.steerState = .applied(at: nil)
+                }
+                return m
+            }
+            let savedUserRuns = Set(saved.filter { $0.role == .user && $0.disposition != .steered && $0.disposition != .stopped }.compactMap(\.run))
             let queuedFromHistory = history.queued.filter { q in
                 guard let run = q.run else { return true }
                 return !savedUserRuns.contains(run)
@@ -871,7 +992,8 @@ public final class ChatStore {
             let allFromHistory = saved + queuedFromHistory
             // Keep what's still on its way (a reply streaming in, a message being sent or queued).
             // A message of yours that your Mac already saved or queued, while this device was still
-            // waiting to hear its run, is the same message: matched by run or words and time, it shows once.
+            // waiting to hear its run, is the same message: matched by clientMessageID, steerID,
+            // or run/words and time, it shows once.
             var remainingLocal = local.filter { m in
                 !allFromHistory.contains { s in
                     if m.isReminder || m.isScheduleCard {
@@ -883,8 +1005,24 @@ public final class ChatStore {
                         return abs(saved.timeIntervalSince(live)) < 120
                     }
                     guard s.role == m.role else { return false }
+                    if let mCID = m.clientMessageID, let sCID = s.clientMessageID {
+                        return mCID == sCID
+                    }
+                    if let mSID = m.steerID, let sSID = s.steerID {
+                        return mSID == sSID
+                    }
                     if let mRun = m.run, let sRun = s.run, mRun == sRun {
-                        if m.role == .user && m.kind == .message && s.kind == .message { return true }
+                        if m.role == .user && m.kind == .message && s.kind == .message {
+                            let mSteerOrStop = m.disposition == .steered || m.disposition == .stopped
+                            let sSteerOrStop = s.disposition == .steered || s.disposition == .stopped
+                            if mSteerOrStop != sSteerOrStop {
+                                return false
+                            }
+                            if mSteerOrStop && sSteerOrStop {
+                                return m.text == s.text
+                            }
+                            return true
+                        }
                         if s.text == m.text { return true }
                     }
                     guard s.text == m.text else { return false }
@@ -899,12 +1037,47 @@ public final class ChatStore {
             remainingLocal.removeAll { m in
                 m.status == .queued && m.run != nil && queuedBefore.contains(m.id)
             }
+            let remainingLocalIDs = Set(remainingLocal.map(\.id))
+            for m in local where !remainingLocalIDs.contains(m.id) {
+                clearSlowSending(for: m.id)
+            }
             // Keep active streaming replies and live cards ahead of queued/sending follow-up messages.
+            // Steered messages stay chronological ahead of trailing queued follow-ups.
             let waiting: (ChatMessage) -> Bool = { $0.status == .queued || ($0.role == .user && $0.status == .sending && $0.sentWhileBusy) }
             let liveNonQueued = remainingLocal.filter { !waiting($0) }
             let liveQueued = remainingLocal.filter(waiting)
-            messages[conv] = saved + liveNonQueued + queuedFromHistory + liveQueued
-            if let run = history.activeRun { activeRuns[conv] = run }
+            var merged = saved
+            var trailingLocal: [ChatMessage] = []
+            for item in liveNonQueued {
+                if item.steerState != nil || item.disposition == .steered,
+                   let run = item.targetRun ?? item.run,
+                   let lastForRun = merged.lastIndex(where: { $0.run == run || $0.targetRun == run }) {
+                    merged.insert(item, at: lastForRun + 1)
+                } else {
+                    trailingLocal.append(item)
+                }
+            }
+            messages[conv] = merged + trailingLocal + queuedFromHistory + liveQueued
+            if let run = history.activeRun {
+                activeRuns[conv] = run
+                optimisticWorkingConversations.remove(conv)
+                let finishedInterrupts = (messages[conv] ?? []).compactMap { m -> String? in
+                    guard m.disposition == .interrupted, m.run != run, m.targetRun != run else { return nil }
+                    return m.run
+                }
+                pendingInterruptRuns.subtract(finishedInterrupts)
+            } else {
+                if let previousActive = activeRuns.removeValue(forKey: conv) {
+                    cancellingRuns.remove(previousActive)
+                    serverCancellingRuns.remove(previousActive)
+                    pendingInterruptRuns.remove(previousActive)
+                }
+                let convRuns = Set((messages[conv] ?? []).compactMap(\.run))
+                cancellingRuns.subtract(convRuns)
+                serverCancellingRuns.subtract(convRuns)
+                pendingInterruptRuns.subtract(convRuns)
+                clearOptimisticWorkingIfIdle(in: conv)
+            }
             if let plan = history.plan { plans[conv] = plan }
             let shown = history.previews
             previews[conv] = shown + (previews[conv] ?? []).filter { p in !shown.contains { $0.id == p.id } }
@@ -922,6 +1095,7 @@ public final class ChatStore {
     /// returns its local id to pass to send(_:attachments:in:staged:). Returns nil when there's
     /// nothing to send or no Mac is paired.
     public func stage(_ text: String, attachments: [OutgoingAttachment] = [], in conv: String) -> String? {
+        let conv = resolvedConversationID(conv)
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty, service != nil else { return nil }
         let title = text.isEmpty ? attachments.first?.name ?? "" : text
@@ -929,11 +1103,25 @@ public final class ChatStore {
             outgoing[a.id] = a
             if let thumbnail = a.thumbnail { thumbnails[a.id] = thumbnail }
         }
-        var local = ChatMessage(id: "local-\(UUID().uuidString)", role: .user, text: text, date: Date(),
-                                status: .sending, attachments: attachments.map(\.attachment))
-        // Sent while Kip was still working: it waits behind the active run until your Mac says otherwise.
-        local.sentWhileBusy = activeRuns[conv] != nil || (messages[conv] ?? []).contains { $0.status == .queued }
+        let clientMessageID = UUID().uuidString.lowercased()
+        var local = ChatMessage(
+            id: "local-\(clientMessageID)",
+            role: .user,
+            text: text,
+            date: Date(),
+            status: .sending,
+            attachments: attachments.map(\.attachment),
+            clientMessageID: clientMessageID
+        )
+        // Sent while Kip was still working (or another send is already in flight): it waits behind
+        // the active run until your Mac says otherwise.
+        let busy = activeRuns[conv] != nil || (messages[conv] ?? []).contains { $0.status == .queued || $0.status == .sending }
+        local.sentWhileBusy = busy
         messages[conv, default: []].append(local)
+        if !busy {
+            optimisticWorkingConversations.insert(conv)
+        }
+        scheduleSlowSending(for: local.id, in: conv)
         runErrors[conv] = nil
         limitHits[conv] = nil
         reauthNeeded[conv] = nil
@@ -942,93 +1130,271 @@ public final class ChatStore {
         return local.id
     }
 
+    /// Synchronously creates a local conversation row and stages its first message so the UI
+    /// transitions into the conversation immediately without waiting for network round-trips.
+    public func startConversation(_ text: String, attachments: [OutgoingAttachment] = []) -> (convID: String, stagedID: String)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !attachments.isEmpty, service != nil else { return nil }
+        let localConvID = "local-conv-\(UUID().uuidString.lowercased())"
+        let pickedAlias = newMessageModel
+        newMessageModel = nil
+        pendingCreationAliases[localConvID] = pickedAlias
+        let title = trimmed.isEmpty ? attachments.first?.name ?? "" : trimmed
+        conversations.insert(ConversationSummary(id: localConvID, title: String(title.prefix(60)), updated: Date(), alias: pickedAlias), at: 0)
+        opened.insert(localConvID)
+        messages[localConvID] = []
+        viewIdentities[localConvID] = localConvID
+        ComposerDrafts.shared.inheritSendCount(for: localConvID)
+        guard let stagedID = stage(trimmed, attachments: attachments, in: localConvID) else {
+            forget(localConvID)
+            return nil
+        }
+        return (localConvID, stagedID)
+    }
+
+    /// Completes server-side creation and delivery for a conversation started with `startConversation`.
+    @discardableResult
+    public func finishStartingConversation(_ localConvID: String, stagedMessageID: String) async -> String? {
+        guard let service else { return nil }
+        if let existing = pendingCreations[localConvID] {
+            return await existing.value
+        }
+        let task = Task<String?, Never> { @MainActor [weak self] in
+            guard let self else { return nil }
+            defer { self.pendingCreations.removeValue(forKey: localConvID) }
+            guard let local = self.messages[localConvID]?.first(where: { $0.id == stagedMessageID }) else { return nil }
+            let pickedAlias = self.pendingCreationAliases[localConvID] ?? nil
+            do {
+                if self.supportsCreateAndSend && local.attachments.isEmpty {
+                    let created = try await service.createConversation(
+                        title: nil,
+                        alias: pickedAlias,
+                        message: CreateConversationMessage(
+                            content: local.text,
+                            clientMessageID: local.clientMessageID,
+                            mode: .auto
+                        )
+                    )
+                    if Task.isCancelled { return nil }
+                    self.promoteLocalConversation(localConvID, to: created.id, serverAlias: created.alias ?? pickedAlias)
+                    if let receipt = created.effectiveReceipt {
+                        self.applyReceipt(receipt, to: stagedMessageID, in: created.id, clientMessageID: local.clientMessageID)
+                    } else {
+                        self.clearSlowSending(for: stagedMessageID)
+                        self.update(stagedMessageID, in: created.id) {
+                            $0.status = .sent
+                            $0.sentWhileBusy = false
+                        }
+                        self.clearOptimisticWorkingIfIdle(in: created.id)
+                    }
+                    return created.id
+                } else {
+                    let realID = try await service.createConversation()
+                    if Task.isCancelled { return nil }
+                    self.promoteLocalConversation(localConvID, to: realID, serverAlias: pickedAlias)
+                    await self.deliver(stagedMessageID, in: realID, mode: .auto, pendingModelAlias: pickedAlias)
+                    return realID
+                }
+            } catch {
+                if Task.isCancelled { return nil }
+                self.optimisticWorkingConversations.remove(localConvID)
+                let errorText = self.message(for: error)
+                let isConflict = (error as? AgentError) == .clientMessageIDConflict
+                if var list = self.messages[localConvID] {
+                    for i in list.indices where list[i].id == stagedMessageID || list[i].status == .sending {
+                        self.clearSlowSending(for: list[i].id)
+                        if isConflict && list[i].id == stagedMessageID {
+                            list[i].clientMessageID = nil
+                        }
+                        list[i].status = .failed(errorText)
+                    }
+                    self.messages[localConvID] = list
+                }
+                return nil
+            }
+        }
+        pendingCreations[localConvID] = task
+        return await task.value
+    }
+
+    private func promoteLocalConversation(_ localID: String, to realID: String, serverAlias: String?) {
+        viewIdentities[realID] = viewIdentities[localID] ?? localID
+        promotedConversations[localID] = realID
+
+        let localSummary = conversations.first(where: { $0.id == localID })
+        conversations.removeAll { $0.id == localID }
+        if let existingIndex = conversations.firstIndex(where: { $0.id == realID }) {
+            if conversations[existingIndex].alias == nil {
+                conversations[existingIndex].alias = serverAlias ?? localSummary?.alias
+            }
+            if conversations[existingIndex].title == nil {
+                conversations[existingIndex].title = localSummary?.title
+            }
+        } else if var summary = localSummary {
+            summary.id = realID
+            summary.alias = serverAlias ?? summary.alias
+            conversations.insert(summary, at: 0)
+        }
+
+        let localMsgs = messages.removeValue(forKey: localID) ?? []
+        var existingReal = messages[realID] ?? []
+        var preRunLocal: [ChatMessage] = []
+        var busyLocal: [ChatMessage] = []
+        var matchedRealIndices: Set<Int> = []
+        for m in localMsgs {
+            let matchIndex: Int? = {
+                if let cid = m.clientMessageID,
+                   let idx = existingReal.indices.first(where: { !matchedRealIndices.contains($0) && existingReal[$0].clientMessageID == cid }) {
+                    return idx
+                }
+                if m.role == .user && !m.sentWhileBusy,
+                   let idx = existingReal.indices.first(where: {
+                       !matchedRealIndices.contains($0) && existingReal[$0].role == .user
+                           && existingReal[$0].clientMessageID == nil && existingReal[$0].text == m.text
+                   }) {
+                    return idx
+                }
+                return nil
+            }()
+            if let matchIndex {
+                matchedRealIndices.insert(matchIndex)
+                clearSlowSending(for: m.id)
+                existingReal[matchIndex].id = m.id
+                if existingReal[matchIndex].clientMessageID == nil {
+                    existingReal[matchIndex].clientMessageID = m.clientMessageID
+                }
+                if existingReal[matchIndex].attachments.isEmpty && !m.attachments.isEmpty {
+                    existingReal[matchIndex].attachments = m.attachments
+                }
+            } else if m.sentWhileBusy {
+                busyLocal.append(m)
+            } else {
+                preRunLocal.append(m)
+            }
+        }
+        messages[realID] = preRunLocal + existingReal + busyLocal
+
+        if opened.remove(localID) != nil { opened.insert(realID) }
+        if let run = activeRuns.removeValue(forKey: localID), activeRuns[realID] == nil {
+            activeRuns[realID] = run
+        }
+        if optimisticWorkingConversations.remove(localID) != nil, activeRuns[realID] == nil {
+            let hasIdleSending = (messages[realID] ?? []).contains {
+                $0.role == .user && $0.status == .sending && !$0.sentWhileBusy
+            }
+            if hasIdleSending { optimisticWorkingConversations.insert(realID) }
+        }
+        if let localWork = work.removeValue(forKey: localID) {
+            work[realID] = localWork + (work[realID] ?? [])
+        }
+        if let localPlan = plans.removeValue(forKey: localID), plans[realID] == nil {
+            plans[realID] = localPlan
+        }
+        if let localPreviews = previews.removeValue(forKey: localID) {
+            let existingIDs = Set((previews[realID] ?? []).map(\.id))
+            previews[realID] = localPreviews + (previews[realID] ?? []).filter { !existingIDs.contains($0.id) }
+        }
+        if let act = activity.removeValue(forKey: localID), activity[realID] == nil { activity[realID] = act }
+        if let agentName = activityAgent.removeValue(forKey: localID), activityAgent[realID] == nil { activityAgent[realID] = agentName }
+        if let err = runErrors.removeValue(forKey: localID), runErrors[realID] == nil { runErrors[realID] = err }
+        if let hit = limitHits.removeValue(forKey: localID), limitHits[realID] == nil { limitHits[realID] = hit }
+        ComposerDrafts.shared.migrate(from: localID, to: realID)
+        pendingCreationAliases.removeValue(forKey: localID)
+    }
+
     /// Sends a message, with any photos and files, starting a conversation first when conv
     /// is nil. Returns the conversation it went to. Pass staged from stage when the message
     /// is already in the chat, so it isn't added twice.
     @discardableResult
     public func send(_ text: String, attachments: [OutgoingAttachment] = [], in conv: String?, staged: String? = nil) async -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !attachments.isEmpty, let service else {
-            if let staged, let conv { messages[conv]?.removeAll { $0.id == staged } }
+        guard !text.isEmpty || !attachments.isEmpty, service != nil else {
+            if let staged, let conv {
+                clearSlowSending(for: staged)
+                messages[conv]?.removeAll { $0.id == staged }
+                clearOptimisticWorkingIfIdle(in: conv)
+            }
             return conv
         }
-        if let staged, let conv, messages[conv]?.contains(where: { $0.id == staged }) == true {
-            await deliver(staged, in: conv)
-            return conv
-        }
-        let title = text.isEmpty ? attachments.first?.name ?? "" : text
-        var target = conv
-        if target == nil {
-            do {
-                let id = try await service.createConversation()
-                // A model picked before the first message goes with it.
-                var alias: String?
-                if let picked = newMessageModel, (try? await service.setModel(picked, for: id)) != nil {
-                    alias = picked
+        if let conv, isLocalConversation(conv) {
+            let resolvedConv: String?
+            if let creation = pendingCreations[conv] {
+                resolvedConv = await creation.value
+            } else if let promoted = promotedConversations[conv] {
+                resolvedConv = promoted
+            } else {
+                guard let messageID = staged ?? stage(text, attachments: attachments, in: conv) else { return nil }
+                return await finishStartingConversation(conv, stagedMessageID: messageID)
+            }
+            guard let realID = resolvedConv else {
+                if let staged,
+                   messages[conv]?.first(where: { $0.id == staged })?.status == .sending {
+                    clearSlowSending(for: staged)
+                    update(staged, in: conv) { $0.status = .failed(String(localized: "Couldn\u{2019}t start conversation.")) }
+                    clearOptimisticWorkingIfIdle(in: conv)
                 }
-                newMessageModel = nil
-                conversations.insert(ConversationSummary(id: id, title: String(title.prefix(60)), updated: Date(), alias: alias), at: 0)
-                opened.insert(id)
-                messages[id] = []
-                target = id
-            } catch {
-                alert = message(for: error)
                 return nil
             }
+            if let staged, messages[realID]?.contains(where: { $0.id == staged }) == true {
+                await deliver(staged, in: realID, mode: .auto)
+                return realID
+            }
+            guard let id = stage(text, attachments: attachments, in: realID) else { return realID }
+            await deliver(id, in: realID, mode: .auto)
+            return realID
         }
-        guard let target else { return nil }
+        if let staged, let conv {
+            let resolvedConv = promotedConversations[conv] ?? conv
+            if messages[resolvedConv]?.contains(where: { $0.id == staged }) == true {
+                await deliver(staged, in: resolvedConv, mode: .auto)
+                return resolvedConv
+            }
+        }
+        guard let target = conv else {
+            guard let started = startConversation(text, attachments: attachments) else { return nil }
+            return await finishStartingConversation(started.convID, stagedMessageID: started.stagedID)
+        }
         guard let id = stage(text, attachments: attachments, in: target) else { return target }
-        await deliver(id, in: target)
+        await deliver(id, in: target, mode: .auto)
         return target
     }
 
-    /// Uploads what's still only on this device, then posts the message. A failure leaves
-    /// the message to try again, keeping what already reached your Mac.
-    private func deliver(_ id: String, in conv: String) async {
+    /// Uploads what's still only on this device in parallel, then posts the message. A failure
+    /// leaves the message to try again, keeping what already reached your Mac.
+    private func deliver(
+        _ id: String,
+        in conv: String,
+        mode: SendMode = .auto,
+        pendingModelAlias: String? = nil
+    ) async {
         guard let service, let local = messages[conv]?.first(where: { $0.id == id }) else { return }
         do {
-            var ids: [String] = []
-            for attachment in local.attachments {
-                guard attachment.isLocal else {
-                    ids.append(attachment.id)
-                    continue
-                }
+            var uploadedIDs: [String?] = local.attachments.map { $0.isLocal ? nil : $0.id }
+            var localItems: [(index: Int, localID: String, pending: OutgoingAttachment)] = []
+            for (index, attachment) in local.attachments.enumerated() where attachment.isLocal {
                 guard let pending = outgoing[attachment.id] else { throw AttachmentProblem.unreadable(attachment.name) }
-                let uploaded = try await service.upload(pending, to: conv)
-                ids.append(uploaded.id)
-                if let preview = thumbnails[attachment.id] { thumbnails[uploaded.id] = preview }
-                outgoing[attachment.id] = nil
-                update(id, in: conv) { message in
-                    if let i = message.attachments.firstIndex(where: { $0.id == attachment.id }) {
-                        message.attachments[i] = uploaded
-                    }
+                localItems.append((index, attachment.id, pending))
+            }
+            if let pendingModelAlias {
+                async let modelSet: Void = { _ = try? await service.setModel(pendingModelAlias, for: conv) }()
+                if !localItems.isEmpty {
+                    try await uploadAttachments(localItems, for: id, in: conv, into: &uploadedIDs, using: service)
                 }
+                await modelSet
+            } else if !localItems.isEmpty {
+                try await uploadAttachments(localItems, for: id, in: conv, into: &uploadedIDs, using: service)
             }
-            let receipt = try await service.sendMessage(local.text, attachments: ids, to: conv)
-            if receipt.queued, !startedRuns.contains(receipt.run), !endedRuns.contains(receipt.run) {
-                queuedRuns.insert(receipt.run)
-            }
-            update(id, in: conv) {
-                $0.run = receipt.run
-                $0.sentWhileBusy = false
-                if receipt.queued {
-                    // The event stream can get ahead of this response: if this run was already
-                    // seen starting or ending, or its message was already shown as sent, it
-                    // isn't waiting any more.
-                    if endedRuns.contains(receipt.run) || startedRuns.contains(receipt.run)
-                        || activeRuns[conv] == receipt.run || $0.status == .sent {
-                        if $0.status == .sending || $0.status == .queued { $0.status = .sent }
-                    } else if $0.status == .sending {
-                        $0.status = .queued
-                    }
-                } else {
-                    $0.status = .sent
-                }
-            }
-            if !receipt.queued, activeRuns[conv] == nil, !endedRuns.contains(receipt.run) {
-                activeRuns[conv] = receipt.run
-            }
+            let ids = uploadedIDs.compactMap { $0 }
+            let receipt = try await service.sendMessage(
+                local.text,
+                attachments: ids,
+                clientMessageID: local.clientMessageID,
+                mode: mode,
+                to: conv
+            )
+            applyReceipt(receipt, to: id, in: conv, clientMessageID: local.clientMessageID)
         } catch {
+            clearSlowSending(for: id)
             if case AgentError.subscriptionSignInRequired(let agent, let raw) = error {
                 reauthNeeded[conv] = SubscriptionSignInRequirement(
                     agent: agent,
@@ -1037,8 +1403,168 @@ public final class ChatStore {
                     messageID: id
                 )
             }
-            update(id, in: conv) { $0.status = .failed(self.message(for: error)) }
+            let isConflict = (error as? AgentError) == .clientMessageIDConflict
+            update(id, in: conv) {
+                // SSE (or a history reload) may already have confirmed this message while the
+                // POST was still on its way; a later timeout or dropped connection mustn't
+                // turn a delivered message into a failed one.
+                guard $0.status == .sending else { return }
+                if isConflict { $0.clientMessageID = nil }
+                $0.status = .failed(self.message(for: error))
+            }
+            clearOptimisticWorkingIfIdle(in: conv)
         }
+    }
+
+    private func uploadAttachments(
+        _ items: [(index: Int, localID: String, pending: OutgoingAttachment)],
+        for messageID: String,
+        in conv: String,
+        into uploadedIDs: inout [String?],
+        using service: any AgentService
+    ) async throws {
+        try await withThrowingTaskGroup(of: (Int, String, Attachment).self) { group in
+            for item in items {
+                group.addTask {
+                    let uploaded = try await service.upload(item.pending, to: conv)
+                    return (item.index, item.localID, uploaded)
+                }
+            }
+            for try await (index, localID, uploaded) in group {
+                uploadedIDs[index] = uploaded.id
+                if let preview = thumbnails[localID] { thumbnails[uploaded.id] = preview }
+                outgoing[localID] = nil
+                update(messageID, in: conv) { message in
+                    if let i = message.attachments.firstIndex(where: { $0.id == localID }) {
+                        message.attachments[i] = uploaded
+                    }
+                }
+            }
+        }
+    }
+
+    private func applyReceipt(_ receipt: SendReceipt, to id: String, in conv: String, clientMessageID: String? = nil) {
+        clearSlowSending(for: id)
+        let targetID: String = {
+            let list = messages[conv] ?? []
+            if list.contains(where: { $0.id == id }) { return id }
+            if let cid = receipt.clientMessageID ?? clientMessageID,
+               let match = list.first(where: { $0.clientMessageID == cid }) {
+                return match.id
+            }
+            if let sid = receipt.steerID,
+               let match = list.first(where: { $0.steerID == sid }) {
+                return match.id
+            }
+            return id
+        }()
+        if targetID != id { clearSlowSending(for: targetID) }
+        if let sid = receipt.steerID, let promotedRun = promotedSteers[sid] {
+            if var list = messages[conv], let idx = list.firstIndex(where: { $0.id == targetID }) {
+                applyPromotedSteer(promotedRun, steerID: sid, to: idx, in: &list, conv: conv)
+                messages[conv] = list
+            }
+            clearOptimisticWorkingIfIdle(in: conv)
+            return
+        }
+        let effective = receipt.effectiveDisposition
+        var shouldReposition = false
+        update(targetID, in: conv) {
+            $0.sentWhileBusy = false
+            $0.disposition = effective
+            $0.targetRun = receipt.targetRun ?? $0.targetRun
+            $0.steerID = receipt.steerID ?? $0.steerID
+            switch effective {
+            case .started:
+                $0.run = receipt.run
+                $0.status = .sent
+            case .steered:
+                $0.run = receipt.run
+                $0.status = .sent
+                if let sid = receipt.steerID, let at = appliedSteers[sid] {
+                    $0.steerState = .applied(at: at)
+                } else if let sid = receipt.steerID, let reason = rejectedSteers[sid] {
+                    $0.steerState = .rejected(reason: reason)
+                } else if $0.steerState == nil {
+                    $0.steerState = .pending
+                }
+                shouldReposition = true
+            case .interrupted:
+                $0.run = receipt.run
+                $0.status = .sent
+            case .stopped:
+                $0.run = receipt.run
+                $0.status = .sent
+                shouldReposition = true
+            case .queued:
+                $0.run = receipt.run
+                if endedRuns.contains(receipt.run) || startedRuns.contains(receipt.run)
+                    || activeRuns[conv] == receipt.run || $0.status == .sent {
+                    if $0.status == .sending || $0.status == .queued { $0.status = .sent }
+                    if startedRuns.contains(receipt.run) || activeRuns[conv] == receipt.run {
+                        $0.disposition = .started
+                    }
+                } else if $0.status == .sending {
+                    $0.status = .queued
+                    queuedRuns.insert(receipt.run)
+                }
+            case .unknown:
+                $0.run = receipt.run
+                if receipt.queued {
+                    if endedRuns.contains(receipt.run) || startedRuns.contains(receipt.run)
+                        || activeRuns[conv] == receipt.run || $0.status == .sent {
+                        if $0.status == .sending || $0.status == .queued { $0.status = .sent }
+                    } else if $0.status == .sending {
+                        $0.status = .queued
+                        queuedRuns.insert(receipt.run)
+                    }
+                } else {
+                    $0.status = .sent
+                }
+            }
+        }
+        switch effective {
+        case .started:
+            queuedRuns.remove(receipt.run)
+            if activeRuns[conv] == nil, !endedRuns.contains(receipt.run) {
+                activeRuns[conv] = receipt.run
+            }
+        case .interrupted:
+            queuedRuns.remove(receipt.run)
+            if let target = receipt.targetRun, !endedRuns.contains(target) {
+                cancellingRuns.insert(target)
+            }
+            if !endedRuns.contains(receipt.run) {
+                pendingInterruptRuns.insert(receipt.run)
+            }
+            if activeRuns[conv] == nil, !endedRuns.contains(receipt.run) {
+                activeRuns[conv] = receipt.run
+            }
+        case .stopped:
+            if !endedRuns.contains(receipt.run) {
+                cancellingRuns.insert(receipt.run)
+            }
+        case .unknown where !receipt.queued:
+            if activeRuns[conv] == nil, !endedRuns.contains(receipt.run) {
+                activeRuns[conv] = receipt.run
+            }
+        case .steered, .queued, .unknown:
+            break
+        }
+        if shouldReposition {
+            repositionInRun(targetID, run: receipt.run, in: conv)
+        }
+        clearOptimisticWorkingIfIdle(in: conv)
+    }
+
+    private func repositionInRun(_ id: String, run: String, in conv: String) {
+        guard let list = messages[conv], let idx = list.firstIndex(where: { $0.id == id }) else { return }
+        var without = list
+        let msg = without.remove(at: idx)
+        let target = insertionIndex(for: run, in: without)
+        guard target < idx else { return }
+        without.insert(msg, at: target)
+        messages[conv] = without
     }
 
     /// Asks again for what started `run`, as a new message with the same words, for when a
@@ -1050,21 +1576,54 @@ public final class ChatStore {
 
     /// The message of yours that started a run, if it had words.
     public func request(for run: String, in conv: String) -> ChatMessage? {
-        messages[conv]?.first { $0.run == run && $0.role == .user && $0.kind == .message && !$0.text.isEmpty }
+        messages[conv]?.first { $0.run == run && $0.role == .user && $0.kind == .message && $0.disposition != .steered && $0.disposition != .stopped && !$0.text.isEmpty }
     }
 
-    /// Sends a message that failed again.
+    /// Sends a message that failed again, reusing its `clientMessageID` for idempotency.
     public func retry(_ message: ChatMessage, in conv: String) async {
+        let conv = resolvedConversationID(conv)
         guard let i = messages[conv]?.firstIndex(where: { $0.id == message.id }) else { return }
+        // Only a failed message can be retried: a double tap (or a second Retry racing the
+        // first) finds it already sending, sent, or queued and must not deliver it again.
+        guard case .failed = messages[conv]![i].status else { return }
         var again = messages[conv]!.remove(at: i)
+        if again.clientMessageID == nil {
+            again.clientMessageID = UUID().uuidString.lowercased()
+        }
         again.status = .sending
         again.date = Date()
-        again.sentWhileBusy = activeRuns[conv] != nil || (messages[conv] ?? []).contains { $0.status == .queued }
+        again.run = nil
+        again.disposition = nil
+        again.steerID = nil
+        again.targetRun = nil
+        again.steerState = nil
+        let busy = activeRuns[conv] != nil || (messages[conv] ?? []).contains { $0.status == .queued || $0.status == .sending }
+        again.sentWhileBusy = busy
         messages[conv, default: []].append(again)
+        if !busy { optimisticWorkingConversations.insert(conv) }
+        scheduleSlowSending(for: again.id, in: conv)
         runErrors[conv] = nil
         limitHits[conv] = nil
         reauthNeeded[conv] = nil
-        await deliver(again.id, in: conv)
+        if isLocalConversation(conv) {
+            if let existing = pendingCreations[conv] {
+                if let realID = await existing.value {
+                    if messages[realID]?.contains(where: { $0.id == again.id && $0.status == .sending }) == true {
+                        await deliver(again.id, in: realID, mode: .auto)
+                    }
+                } else if messages[conv]?.first(where: { $0.id == again.id })?.status == .sending {
+                    clearSlowSending(for: again.id)
+                    update(again.id, in: conv) {
+                        $0.status = .failed(String(localized: "Couldn\u{2019}t start conversation."))
+                    }
+                    clearOptimisticWorkingIfIdle(in: conv)
+                }
+            } else {
+                _ = await finishStartingConversation(conv, stagedMessageID: again.id)
+            }
+        } else {
+            await deliver(again.id, in: conv, mode: .auto)
+        }
     }
 
     // MARK: Photos and files
@@ -1130,35 +1689,197 @@ public final class ChatStore {
 
     /// Asks the agent to stop the run in this conversation.
     public func stopRun(in conv: String) async {
+        let conv = resolvedConversationID(conv)
         guard let service, let run = activeRuns[conv] else { return }
+        let alreadyCancelling = cancellingRuns.contains(run)
+        cancellingRuns.insert(run)
         do {
             try await service.cancel(run: run)
         } catch {
+            if !alreadyCancelling && !serverCancellingRuns.contains(run) && !endedRuns.contains(run) {
+                cancellingRuns.remove(run)
+            }
             alert = message(for: error)
         }
     }
 
     /// Cancels a queued message before it starts running, without disturbing the active run.
     public func cancelQueued(run: String, in conv: String) async {
+        let conv = resolvedConversationID(conv)
         guard let service else { return }
         // It may have started since the menu opened; don't stop the run that's now working.
         guard activeRuns[conv] != run,
+              !cancellingQueuedRuns.contains(run),
+              !promotingQueuedRuns.contains(run),
               messages[conv]?.contains(where: { $0.run == run && $0.role == .user && $0.status == .queued }) == true
         else { return }
+        cancellingQueuedRuns.insert(run)
+        defer { cancellingQueuedRuns.remove(run) }
         do {
             try await service.cancel(run: run)
+            queuedRuns.remove(run)
             if var list = messages[conv] {
-                let before = list.count
+                let removedIDs = list.filter { $0.run == run && $0.status == .queued }.map(\.id)
+                for id in removedIDs { clearSlowSending(for: id) }
                 list.removeAll { $0.run == run && $0.status == .queued }
-                if list.count != before { messages[conv] = list }
+                if !removedIDs.isEmpty { messages[conv] = list }
             }
         } catch {
             alert = message(for: error)
         }
     }
 
+    /// Cancels a queued message and re-submits it immediately with `mode: .interrupt`,
+    /// reusing the same bubble and already-uploaded attachments without duplication.
+    public func sendQueuedNow(_ message: ChatMessage, in conv: String) async {
+        let conv = resolvedConversationID(conv)
+        guard let service, let queuedRun = message.run else { return }
+        guard activeRuns[conv] != queuedRun,
+              !promotingQueuedRuns.contains(queuedRun),
+              !cancellingQueuedRuns.contains(queuedRun)
+        else { return }
+        guard let idx = messages[conv]?.firstIndex(where: { $0.id == message.id && $0.status == .queued }) else { return }
+
+        promotingQueuedRuns.insert(queuedRun)
+        defer { promotingQueuedRuns.remove(queuedRun) }
+
+        let oldRun = queuedRun
+        let oldClientMessageID = messages[conv]![idx].clientMessageID
+        let oldDisposition = messages[conv]![idx].disposition
+        let oldTargetRun = messages[conv]![idx].targetRun
+
+        // Keep old run and clientMessageID while cancel is in flight so an echo or
+        // history reload reconciles the existing row instead of duplicating it.
+        messages[conv]![idx].status = .sending
+        messages[conv]![idx].sentWhileBusy = false
+
+        func findMessageIndex() -> Int? {
+            guard let list = messages[conv] else { return nil }
+            if let i = list.firstIndex(where: { $0.id == message.id }) { return i }
+            if let cid = oldClientMessageID, let i = list.firstIndex(where: { $0.clientMessageID == cid }) { return i }
+            return list.firstIndex(where: { $0.run == oldRun && $0.role == .user && $0.kind == .message })
+        }
+
+        var cancelReturned404 = false
+        do {
+            try await service.cancel(run: queuedRun)
+        } catch AgentError.server(404, _) {
+            cancelReturned404 = true
+        } catch {
+            let alreadyStarted = activeRuns[conv] == oldRun || startedRuns.contains(oldRun) || endedRuns.contains(oldRun)
+            if let currentIdx = findMessageIndex() {
+                messages[conv]![currentIdx].run = oldRun
+                messages[conv]![currentIdx].clientMessageID = oldClientMessageID
+                messages[conv]![currentIdx].disposition = alreadyStarted ? .started : oldDisposition
+                messages[conv]![currentIdx].targetRun = oldTargetRun
+                messages[conv]![currentIdx].status = alreadyStarted ? .sent : .queued
+            }
+            if !alreadyStarted {
+                queuedRuns.insert(oldRun)
+            }
+            alert = self.message(for: error)
+            return
+        }
+
+        guard let currentIdx = findMessageIndex() else { return }
+        // The queued run started while the cancel was in flight, whether
+        // the cancel returned 404 or 200: it is being answered, so don't send it again.
+        if startedRuns.contains(oldRun) || activeRuns[conv] == oldRun {
+            if messages[conv]![currentIdx].status == .sending {
+                messages[conv]![currentIdx].status = .sent
+                messages[conv]![currentIdx].run = oldRun
+                messages[conv]![currentIdx].clientMessageID = oldClientMessageID
+                messages[conv]![currentIdx].disposition = oldDisposition ?? .started
+                messages[conv]![currentIdx].targetRun = oldTargetRun
+            }
+            clearSlowSending(for: messages[conv]![currentIdx].id)
+            queuedRuns.remove(oldRun)
+            return
+        }
+        if cancelReturned404 && messages[conv]![currentIdx].status == .sent {
+            return
+        }
+
+        let currentID = messages[conv]![currentIdx].id
+        let newClientMessageID = UUID().uuidString.lowercased()
+        let activeBefore = activeRuns[conv]
+        messages[conv]![currentIdx].run = nil
+        messages[conv]![currentIdx].clientMessageID = newClientMessageID
+        messages[conv]![currentIdx].status = .sending
+        messages[conv]![currentIdx].disposition = .interrupted
+        messages[conv]![currentIdx].targetRun = activeBefore
+        messages[conv]![currentIdx].sentWhileBusy = false
+        queuedRuns.remove(queuedRun)
+
+        let active = activeRuns[conv]
+        let optimisticallyMarkedCancelling: Bool
+        if let active {
+            let wasAlreadyCancelling = cancellingRuns.contains(active)
+            cancellingRuns.insert(active)
+            if !supportsMidRunSteer {
+                do {
+                    try await service.cancel(run: active)
+                    optimisticallyMarkedCancelling = false
+                } catch {
+                    if !wasAlreadyCancelling && !serverCancellingRuns.contains(active) && !endedRuns.contains(active) {
+                        cancellingRuns.remove(active)
+                    }
+                    optimisticallyMarkedCancelling = false
+                }
+            } else {
+                optimisticallyMarkedCancelling = !wasAlreadyCancelling
+            }
+        } else {
+            optimisticallyMarkedCancelling = false
+            optimisticWorkingConversations.insert(conv)
+        }
+        scheduleSlowSending(for: currentID, in: conv)
+        await deliver(currentID, in: conv, mode: .interrupt)
+        if optimisticallyMarkedCancelling, let active,
+           !serverCancellingRuns.contains(active), !endedRuns.contains(active),
+           case .failed = messages[conv]?.first(where: { $0.id == currentID })?.status {
+            cancellingRuns.remove(active)
+        }
+    }
+
     public func isWorking(in conv: String) -> Bool {
-        activeRuns[conv] != nil
+        activeRuns[conv] != nil || optimisticWorkingConversations.contains(conv)
+    }
+
+    public func isCancelling(in conv: String) -> Bool {
+        activeRuns[conv].map { cancellingRuns.contains($0) } ?? false
+    }
+
+    public func isInterruptInProgress(for message: ChatMessage, in conv: String) -> Bool {
+        let conv = resolvedConversationID(conv)
+        guard message.role == .user, message.status == .sent, message.disposition == .interrupted else {
+            return false
+        }
+        if let target = message.targetRun, cancellingRuns.contains(target) || activeRuns[conv] == target {
+            return true
+        }
+        if let run = message.run {
+            if activeRuns[conv] == run || pendingInterruptRuns.contains(run) {
+                return true
+            }
+        }
+        return false
+    }
+
+    public func isSlowSending(_ messageID: String) -> Bool {
+        slowSendingIDs.contains(messageID)
+    }
+
+    public func viewIdentity(for conv: String) -> String {
+        viewIdentities[conv] ?? conv
+    }
+
+    public func isLocalConversation(_ conv: String) -> Bool {
+        conv.hasPrefix("local-conv-")
+    }
+
+    private func resolvedConversationID(_ conv: String) -> String {
+        promotedConversations[conv] ?? conv
     }
 
     /// The steps to show above a conversation right now, if any: while the agent works on a
@@ -1181,14 +1902,17 @@ public final class ChatStore {
 
     /// True while the agent is working but hasn't started writing its reply.
     public func isThinking(in conv: String) -> Bool {
-        guard let run = activeRuns[conv] else { return false }
-        return !(messages[conv] ?? []).contains { $0.run == run && $0.role == .assistant && $0.status == .streaming }
+        if let run = activeRuns[conv] {
+            return !(messages[conv] ?? []).contains { $0.run == run && $0.role == .assistant && $0.status == .streaming }
+        }
+        return optimisticWorkingConversations.contains(conv)
     }
 
     // MARK: Renaming, deleting and arranging
 
     /// Names a conversation on every device. A blank name goes back to the agent's name for it.
     public func rename(_ conv: String, to name: String) async {
+        let conv = resolvedConversationID(conv)
         guard let service, let i = conversations.firstIndex(where: { $0.id == conv }) else { return }
         let name = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let before = conversations[i]
@@ -1216,6 +1940,12 @@ public final class ChatStore {
     /// Deletes a conversation from your Mac and every device, stopping anything running in it
     /// first. It leaves the list at once and comes back if your Mac says no.
     public func delete(_ conv: String) async {
+        let conv = resolvedConversationID(conv)
+        if isLocalConversation(conv) {
+            pendingCreations.removeValue(forKey: conv)?.cancel()
+            forget(conv)
+            return
+        }
         guard let service, let i = conversations.firstIndex(where: { $0.id == conv }) else { return }
         let row = conversations[i]
         forget(conv)
@@ -1271,12 +2001,31 @@ public final class ChatStore {
     /// Drops everything kept about a conversation that no longer exists.
     private func forget(_ conv: String) {
         conversations.removeAll { $0.id == conv }
-        if let ids = messages[conv]?.map(\.id) { toolClosedMessages.subtract(ids) }
-        if let ids = messages[conv]?.map(\.id) { agentStreamedMessages.subtract(ids) }
-        if let runs = messages[conv]?.compactMap(\.run) { subscriptionAgentRuns.subtract(runs) }
+        if let ids = messages[conv]?.map(\.id) {
+            for id in ids { clearSlowSending(for: id) }
+            toolClosedMessages.subtract(ids)
+            agentStreamedMessages.subtract(ids)
+        }
+        if let runs = messages[conv]?.compactMap(\.run) {
+            subscriptionAgentRuns.subtract(runs)
+            cancellingRuns.subtract(runs)
+            serverCancellingRuns.subtract(runs)
+            promotingQueuedRuns.subtract(runs)
+            cancellingQueuedRuns.subtract(runs)
+            pendingInterruptRuns.subtract(runs)
+        }
+        if let active = activeRuns.removeValue(forKey: conv) {
+            cancellingRuns.remove(active)
+            serverCancellingRuns.remove(active)
+            pendingInterruptRuns.remove(active)
+        }
+        pendingCreations.removeValue(forKey: conv)?.cancel()
+        pendingCreationAliases.removeValue(forKey: conv)
+        promotedConversations.removeValue(forKey: conv)
+        viewIdentities.removeValue(forKey: conv)
+        optimisticWorkingConversations.remove(conv)
         messages[conv] = nil
         opened.remove(conv)
-        activeRuns[conv] = nil
         activity[conv] = nil
         runErrors[conv] = nil
         limitHits[conv] = nil
@@ -1292,6 +2041,54 @@ public final class ChatStore {
         derivedAssets.remove(conv)
         loadingAssets.remove(conv)
         assetsDuringLoad[conv] = nil
+    }
+
+    private func resetTransientState() {
+        for task in slowSendingTasks.values { task.cancel() }
+        slowSendingTasks = [:]
+        slowSendingIDs = []
+        for task in pendingCreations.values { task.cancel() }
+        pendingCreations = [:]
+        pendingCreationAliases = [:]
+        cancellingRuns = []
+        serverCancellingRuns = []
+        optimisticWorkingConversations = []
+        promotedConversations = [:]
+        viewIdentities = [:]
+        appliedSteers = [:]
+        rejectedSteers = [:]
+        promotedSteers = [:]
+        promotingQueuedRuns = []
+        cancellingQueuedRuns = []
+        pendingInterruptRuns = []
+    }
+
+    private func scheduleSlowSending(for id: String, in conv: String) {
+        clearSlowSending(for: id)
+        let threshold = slowSendThreshold
+        slowSendingTasks[id] = Task { [weak self] in
+            try? await Task.sleep(for: threshold)
+            guard !Task.isCancelled, let self else { return }
+            self.slowSendingTasks.removeValue(forKey: id)
+            let currentConv = self.promotedConversations[conv] ?? conv
+            if self.messages[currentConv]?.first(where: { $0.id == id })?.status == .sending {
+                self.slowSendingIDs.insert(id)
+            }
+        }
+    }
+
+    private func clearSlowSending(for id: String) {
+        slowSendingTasks.removeValue(forKey: id)?.cancel()
+        slowSendingIDs.remove(id)
+    }
+
+    private func clearOptimisticWorkingIfIdle(in conv: String) {
+        let hasIdleSending = (messages[conv] ?? []).contains {
+            $0.role == .user && $0.status == .sending && !$0.sentWhileBusy
+        }
+        if !hasIdleSending {
+            optimisticWorkingConversations.remove(conv)
+        }
     }
 
     // MARK: Approvals
@@ -1588,6 +2385,7 @@ public final class ChatStore {
     /// from a Mac too old to list them, what's in the conversation on this device, kept up to
     /// date as messages, photos and cards arrive.
     public func assets(in conv: String) -> ConversationAssets {
+        let conv = resolvedConversationID(conv)
         if derivedAssets.contains(conv) {
             return AssetExtractor.assets(in: conv, messages: messages[conv] ?? [], previews: previews[conv] ?? [])
         }
@@ -1596,14 +2394,16 @@ public final class ChatStore {
 
     /// Whether the inspector knows what's in a conversation yet.
     public func hasLoadedAssets(_ conv: String) -> Bool {
-        assets[conv] != nil || derivedAssets.contains(conv)
+        let conv = resolvedConversationID(conv)
+        return assets[conv] != nil || derivedAssets.contains(conv)
     }
 
     /// Reads a conversation's media, files and links from your Mac, for the inspector. A Mac
     /// too old to list them (404 or 405) has Kip find them in the conversation instead; so does
     /// one that can't be reached, while nothing better is known.
     public func loadAssets(_ conv: String) async {
-        guard !loadingAssets.contains(conv) else { return }
+        let conv = resolvedConversationID(conv)
+        guard !isLocalConversation(conv), !loadingAssets.contains(conv) else { return }
         guard let service else {
             derivedAssets.insert(conv)
             return
@@ -1722,12 +2522,20 @@ public final class ChatStore {
         case .run(let run):
             if run.isQueued {
                 // A queued event after the run started or ended is stale.
-                guard !startedRuns.contains(run.id), !endedRuns.contains(run.id) else { return }
-                queuedRuns.insert(run.id)
+                guard !startedRuns.contains(run.id), !endedRuns.contains(run.id),
+                      !promotingQueuedRuns.contains(run.id) else { return }
                 // Do not overwrite activeRuns[run.conv]: keep the currently running run active.
+                var hasNonQueuedDisposition = false
                 if activeRuns[run.conv] != run.id, var list = messages[run.conv] {
                     var changed = false
                     for i in list.indices where list[i].run == run.id && list[i].role == .user && list[i].kind == .message {
+                        if list[i].disposition == .interrupted
+                            || list[i].disposition == .steered
+                            || list[i].disposition == .stopped
+                            || list[i].disposition == .started {
+                            hasNonQueuedDisposition = true
+                            continue
+                        }
                         if list[i].status != .queued {
                             list[i].status = .queued
                             changed = true
@@ -1735,10 +2543,24 @@ public final class ChatStore {
                     }
                     if changed { messages[run.conv] = list }
                 }
+                if !hasNonQueuedDisposition {
+                    queuedRuns.insert(run.id)
+                }
+                bump(run.conv, title: nil)
+            } else if run.isCancelling {
+                guard !endedRuns.contains(run.id) else { return }
+                startedRuns.insert(run.id)
+                cancellingRuns.insert(run.id)
+                serverCancellingRuns.insert(run.id)
+                optimisticWorkingConversations.remove(run.conv)
+                if activeRuns[run.conv] == nil || activeRuns[run.conv] == run.id {
+                    activeRuns[run.conv] = run.id
+                }
                 bump(run.conv, title: nil)
             } else if run.isRunning {
                 startedRuns.insert(run.id)
                 activeRuns[run.conv] = run.id
+                optimisticWorkingConversations.remove(run.conv)
                 // A queued follow-up that your Mac starts right after the previous run ended
                 // shouldn't hide that run's error or usage-limit card. A new send clears them itself.
                 let promoted = queuedRuns.contains(run.id)
@@ -1755,6 +2577,7 @@ public final class ChatStore {
                     var changed = false
                     for i in list.indices where list[i].run == run.id && list[i].status == .queued {
                         list[i].status = .sent
+                        if list[i].disposition == .queued { list[i].disposition = .started }
                         changed = true
                     }
                     if changed { messages[run.conv] = list }
@@ -1762,6 +2585,9 @@ public final class ChatStore {
                 bump(run.conv, title: nil)
             } else {
                 endedRuns.insert(run.id)
+                cancellingRuns.remove(run.id)
+                serverCancellingRuns.remove(run.id)
+                pendingInterruptRuns.remove(run.id)
                 let wasActive = activeRuns[run.conv] == run.id
                 if wasActive { activeRuns[run.conv] = nil }
                 // A message of yours still shown as waiting for this run isn't waiting any more.
@@ -1769,12 +2595,14 @@ public final class ChatStore {
                     var changed = false
                     for i in list.indices where list[i].run == run.id && list[i].role == .user
                         && (list[i].status == .queued || list[i].status == .sending) {
-                        if run.state == "cancelled", list[i].status == .queued { continue }
+                        if run.state == "cancelled", (list[i].status == .queued || promotingQueuedRuns.contains(run.id)) { continue }
+                        clearSlowSending(for: list[i].id)
                         list[i].status = .sent
                         changed = true
                     }
                     if changed { messages[run.conv] = list }
                 }
+                clearOptimisticWorkingIfIdle(in: run.conv)
                 if wasActive || activeRuns[run.conv] == nil {
                     activity[run.conv] = nil
                     activityAgent[run.conv] = nil
@@ -1784,10 +2612,11 @@ public final class ChatStore {
                     work[run.conv] = steps
                 }
                 finish(run: run.id, in: run.conv)
-                if run.state == "cancelled", var list = messages[run.conv] {
-                    let before = list.count
+                if run.state == "cancelled", !promotingQueuedRuns.contains(run.id), var list = messages[run.conv] {
+                    let removedIDs = list.filter { $0.run == run.id && $0.status == .queued }.map(\.id)
+                    for id in removedIDs { clearSlowSending(for: id) }
                     list.removeAll { $0.run == run.id && $0.status == .queued }
-                    if list.count != before { messages[run.conv] = list }
+                    if !removedIDs.isEmpty { messages[run.conv] = list }
                 }
                 if run.state == "error" || run.state == "limit" {
                     if let hit = run.limit {
@@ -1803,8 +2632,47 @@ public final class ChatStore {
             }
         case .message(let conv, let run, let delta, let content, let segment):
             receive(conv: conv, run: run, delta: delta, content: content, segment: segment)
-        case .userMessage(let conv, let run, let content, let attachments, let scheduled):
-            receiveUserMessage(conv: conv, run: run, content: content, attachments: attachments, scheduled: scheduled)
+        case .userMessage(let conv, let run, let content, let attachments, let scheduled, let clientMessageID, let disposition, let steered, let steerID, let targetRun):
+            receiveUserMessage(
+                conv: conv,
+                run: run,
+                content: content,
+                attachments: attachments,
+                scheduled: scheduled,
+                clientMessageID: clientMessageID,
+                disposition: disposition,
+                steered: steered,
+                steerID: steerID,
+                targetRun: targetRun
+            )
+        case .steerAccepted(let conv, let run, let targetRun, let steerID, let clientMessageID, let content):
+            applySteerAccepted(
+                conv: conv,
+                run: run,
+                targetRun: targetRun,
+                steerID: steerID,
+                clientMessageID: clientMessageID,
+                content: content
+            )
+        case .steerApplied(let conv, let run, let targetRun, let steerID, let clientMessageID, let at, _):
+            applySteerApplied(
+                conv: conv,
+                run: run,
+                targetRun: targetRun,
+                steerID: steerID,
+                clientMessageID: clientMessageID,
+                at: at
+            )
+        case .steerRejected(let conv, let run, let targetRun, let steerID, let clientMessageID, let reason, let promotedRun):
+            applySteerRejected(
+                conv: conv,
+                run: run,
+                targetRun: targetRun,
+                steerID: steerID,
+                clientMessageID: clientMessageID,
+                reason: reason,
+                promotedRun: promotedRun
+            )
         case .tool(let conv, let run, let tc, let tool, let target, let state, let ok, _, let agent):
             guard let conv else { return }
             let isTerminal = state == "finished" || state == "done"
@@ -1952,6 +2820,7 @@ public final class ChatStore {
     /// and that reply belongs below your message, not above it.
     public func isWaitingFollowUp(_ m: ChatMessage, behind run: String, in list: [ChatMessage]) -> Bool {
         guard m.role == .user, m.kind == .message, m.run != run else { return false }
+        if m.disposition == .steered || m.disposition == .stopped { return false }
         if m.status == .queued { return true }
         guard m.status == .sending, m.run == nil, m.sentWhileBusy else { return false }
         // If this follow-up's own run already started, its message of yours carries that run
@@ -1960,13 +2829,58 @@ public final class ChatStore {
         return list.contains { $0.role == .user && $0.kind == .message && $0.run == run }
     }
 
-    private func receiveUserMessage(conv: String, run: String, content: String, attachments: [Attachment], scheduled: String?) {
+    private func receiveUserMessage(
+        conv: String,
+        run: String,
+        content: String,
+        attachments: [Attachment],
+        scheduled: String?,
+        clientMessageID: String?,
+        disposition: SendDisposition?,
+        steered: Bool,
+        steerID: String?,
+        targetRun: String?
+    ) {
         var list = messages[conv] ?? []
-        if let i = list.firstIndex(where: { $0.run == run && $0.role == .user && $0.kind == .message }) {
-            if list[i].status == .queued { queuedRuns.insert(run) }
-            if list[i].status == .queued || list[i].status == .sending {
-                list[i].status = .sent
+        let resolvedDisposition = disposition ?? (steered ? .steered : nil)
+        let isSteerOrStop = steered || resolvedDisposition == .steered || resolvedDisposition == .stopped
+
+        let matchedIndex: Int? = {
+            if let cid = clientMessageID,
+               let i = list.firstIndex(where: { $0.clientMessageID == cid }) {
+                return i
             }
+            if let sid = steerID,
+               let i = list.firstIndex(where: { $0.steerID == sid }) {
+                return i
+            }
+            if !isSteerOrStop,
+               let i = list.firstIndex(where: {
+                   $0.run == run && $0.role == .user && $0.kind == .message
+                       && $0.disposition != .steered && $0.disposition != .stopped
+               }) {
+                return i
+            }
+            return list.firstIndex {
+                $0.run == nil && $0.role == .user && $0.kind == .message && $0.status == .sending
+                    && $0.text == content
+                    && (clientMessageID == nil || $0.clientMessageID == nil || $0.clientMessageID == clientMessageID)
+            }
+        }()
+
+        if let i = matchedIndex {
+            clearSlowSending(for: list[i].id)
+            if let sid = steerID ?? list[i].steerID, let promotedRun = promotedSteers[sid], run != promotedRun {
+                if list[i].steerID == nil { list[i].steerID = sid }
+                applyPromotedSteer(promotedRun, steerID: sid, to: i, in: &list, conv: conv)
+                messages[conv] = list
+                clearOptimisticWorkingIfIdle(in: conv)
+                return
+            }
+            let wasSentWhileBusy = list[i].sentWhileBusy
+            let alreadyQueued = list[i].status == .queued
+            list[i].run = run
+            list[i].sentWhileBusy = false
             if list[i].text.isEmpty && !content.isEmpty {
                 list[i].text = content
             }
@@ -1976,38 +2890,295 @@ public final class ChatStore {
             if list[i].scheduled == nil {
                 list[i].scheduled = scheduled
             }
+            if list[i].clientMessageID == nil {
+                list[i].clientMessageID = clientMessageID
+            }
+            if let resolvedDisposition {
+                list[i].disposition = resolvedDisposition
+            }
+            if let steerID {
+                list[i].steerID = steerID
+            }
+            if let targetRun {
+                list[i].targetRun = targetRun
+            }
+            if list[i].disposition == .queued && !startedRuns.contains(run) && !endedRuns.contains(run) && activeRuns[conv] != run {
+                list[i].status = .queued
+                queuedRuns.insert(run)
+            } else {
+                if alreadyQueued && list[i].disposition == nil {
+                    queuedRuns.insert(run)
+                }
+                if list[i].status == .queued || list[i].status == .sending {
+                    list[i].status = .sent
+                }
+                if wasSentWhileBusy && !isSteerOrStop && list[i].disposition != .interrupted
+                    && !startedRuns.contains(run) && !endedRuns.contains(run) {
+                    queuedRuns.insert(run)
+                }
+            }
+            if steered || list[i].disposition == .steered {
+                if let sid = list[i].steerID, let at = appliedSteers[sid] {
+                    list[i].steerState = .applied(at: at)
+                } else if let sid = list[i].steerID, let reason = rejectedSteers[sid] {
+                    list[i].steerState = .rejected(reason: reason)
+                } else if list[i].steerState == nil {
+                    list[i].steerState = .pending
+                }
+            }
+            let messageID = list[i].id
+            let shouldReposition = isSteerOrStop || list[i].disposition == .steered || list[i].disposition == .stopped
+            if list[i].disposition == .interrupted && !endedRuns.contains(run) {
+                pendingInterruptRuns.insert(run)
+            }
             messages[conv] = list
+            if shouldReposition {
+                repositionInRun(messageID, run: run, in: conv)
+            }
+            clearOptimisticWorkingIfIdle(in: conv)
             return
         }
-        // Match an in-flight local .sending user message whose HTTP response hasn't returned yet.
-        if let i = list.firstIndex(where: {
-            $0.run == nil && $0.role == .user && $0.kind == .message && $0.status == .sending && $0.text == content
-        }) {
-            // Your message echoed back before its receipt: if it was sent while busy, its run is a follow-up.
-            if list[i].sentWhileBusy, !startedRuns.contains(run), !endedRuns.contains(run) { queuedRuns.insert(run) }
-            list[i].run = run
-            list[i].status = .sent
-            if list[i].attachments.isEmpty && !attachments.isEmpty {
-                list[i].attachments = attachments
+
+        let initialSteerState: SteerState?
+        if steered || resolvedDisposition == .steered {
+            if let sid = steerID, let at = appliedSteers[sid] {
+                initialSteerState = .applied(at: at)
+            } else if let sid = steerID, let reason = rejectedSteers[sid] {
+                initialSteerState = .rejected(reason: reason)
+            } else {
+                initialSteerState = .pending
             }
-            if list[i].scheduled == nil {
-                list[i].scheduled = scheduled
-            }
-            messages[conv] = list
-            return
+        } else {
+            initialSteerState = nil
+        }
+
+        let newID = steerID.map { "user-steer-\($0)" }
+            ?? clientMessageID.map { "user-\($0)" }
+            ?? (resolvedDisposition == .stopped ? "user-stop-\(run)-\(UUID().uuidString)" : "user-\(run)")
+        guard !list.contains(where: { $0.id == newID }) else { return }
+        let initialStatus: ChatMessage.Status = (resolvedDisposition == .queued
+            && !startedRuns.contains(run) && !endedRuns.contains(run) && activeRuns[conv] != run) ? .queued : .sent
+        if initialStatus == .queued { queuedRuns.insert(run) }
+        if resolvedDisposition == .interrupted && !endedRuns.contains(run) {
+            pendingInterruptRuns.insert(run)
         }
         let message = ChatMessage(
-            id: "user-\(run)",
+            id: newID,
             role: .user,
             text: content,
             run: run,
             date: Date(),
-            status: .sent,
+            status: initialStatus,
             attachments: attachments,
-            scheduled: scheduled
+            scheduled: scheduled,
+            clientMessageID: clientMessageID,
+            disposition: resolvedDisposition,
+            steerID: steerID,
+            targetRun: targetRun,
+            steerState: initialSteerState
         )
         list.insert(message, at: insertionIndex(for: run, in: list))
         messages[conv] = list
+    }
+
+    private func applySteerAccepted(
+        conv: String,
+        run: String,
+        targetRun: String,
+        steerID: String,
+        clientMessageID: String?,
+        content: String
+    ) {
+        var list = messages[conv] ?? []
+        let matchedIndex: Int? = {
+            if let cid = clientMessageID, let i = list.firstIndex(where: { $0.clientMessageID == cid }) {
+                return i
+            }
+            if let i = list.firstIndex(where: { $0.steerID == steerID }) {
+                return i
+            }
+            return list.firstIndex {
+                $0.run == nil && $0.role == .user && $0.kind == .message && $0.status == .sending
+                    && $0.text == content
+                    && (clientMessageID == nil || $0.clientMessageID == nil || $0.clientMessageID == clientMessageID)
+            }
+        }()
+
+        if let i = matchedIndex {
+            clearSlowSending(for: list[i].id)
+            if list[i].clientMessageID == nil { list[i].clientMessageID = clientMessageID }
+            if let promotedRun = promotedSteers[steerID] {
+                applyPromotedSteer(promotedRun, steerID: steerID, to: i, in: &list, conv: conv)
+                messages[conv] = list
+                clearOptimisticWorkingIfIdle(in: conv)
+                return
+            }
+            list[i].run = targetRun
+            list[i].targetRun = targetRun
+            list[i].steerID = steerID
+            list[i].disposition = .steered
+            list[i].status = .sent
+            list[i].sentWhileBusy = false
+            if let at = appliedSteers[steerID] {
+                list[i].steerState = .applied(at: at)
+            } else if let reason = rejectedSteers[steerID] {
+                list[i].steerState = .rejected(reason: reason)
+            } else if list[i].steerState == nil {
+                list[i].steerState = .pending
+            }
+            let messageID = list[i].id
+            messages[conv] = list
+            repositionInRun(messageID, run: targetRun, in: conv)
+            clearOptimisticWorkingIfIdle(in: conv)
+            return
+        }
+
+        let newID = "user-steer-\(steerID)"
+        guard !list.contains(where: { $0.id == newID }) else { return }
+        if let promotedRun = promotedSteers[steerID] {
+            let started = startedRuns.contains(promotedRun) || endedRuns.contains(promotedRun) || activeRuns[conv] == promotedRun
+            if !started { queuedRuns.insert(promotedRun) }
+            let message = ChatMessage(
+                id: newID,
+                role: .user,
+                text: content,
+                run: promotedRun,
+                date: Date(),
+                status: started ? .sent : .queued,
+                clientMessageID: clientMessageID,
+                disposition: started ? .started : .queued,
+                steerID: steerID
+            )
+            if started {
+                let target = list.firstIndex(where: { $0.run == promotedRun }) ?? insertionIndex(for: promotedRun, in: list)
+                list.insert(message, at: target)
+            } else {
+                list.append(message)
+            }
+            messages[conv] = list
+            return
+        }
+        let state: SteerState
+        if let at = appliedSteers[steerID] {
+            state = .applied(at: at)
+        } else if let reason = rejectedSteers[steerID] {
+            state = .rejected(reason: reason)
+        } else {
+            state = .pending
+        }
+        let message = ChatMessage(
+            id: newID,
+            role: .user,
+            text: content,
+            run: targetRun,
+            date: Date(),
+            status: .sent,
+            clientMessageID: clientMessageID,
+            disposition: .steered,
+            steerID: steerID,
+            targetRun: targetRun,
+            steerState: state
+        )
+        list.insert(message, at: insertionIndex(for: targetRun, in: list))
+        messages[conv] = list
+    }
+
+    private func applySteerApplied(
+        conv: String,
+        run: String,
+        targetRun: String,
+        steerID: String,
+        clientMessageID: String?,
+        at: String?
+    ) {
+        appliedSteers[steerID] = at
+        var list = messages[conv] ?? []
+        guard let i = list.firstIndex(where: { $0.steerID == steerID })
+            ?? clientMessageID.flatMap({ cid in list.firstIndex(where: { $0.clientMessageID == cid }) }) else { return }
+        clearSlowSending(for: list[i].id)
+        list[i].status = .sent
+        list[i].disposition = .steered
+        list[i].steerID = steerID
+        list[i].targetRun = targetRun
+        if list[i].run == nil { list[i].run = targetRun }
+        list[i].sentWhileBusy = false
+        list[i].steerState = .applied(at: at)
+        let messageID = list[i].id
+        messages[conv] = list
+        repositionInRun(messageID, run: targetRun, in: conv)
+        clearOptimisticWorkingIfIdle(in: conv)
+    }
+
+    private func applyPromotedSteer(
+        _ promotedRun: String,
+        steerID: String,
+        to index: Int,
+        in list: inout [ChatMessage],
+        conv: String
+    ) {
+        clearSlowSending(for: list[index].id)
+        list[index].run = promotedRun
+        list[index].steerID = steerID
+        list[index].steerState = nil
+        list[index].targetRun = nil
+        list[index].sentWhileBusy = false
+        if startedRuns.contains(promotedRun) || endedRuns.contains(promotedRun) || activeRuns[conv] == promotedRun {
+            list[index].status = .sent
+            list[index].disposition = .started
+            let movedID = list[index].id
+            let target = list.firstIndex(where: { $0.id != movedID && $0.run == promotedRun })
+                ?? insertionIndex(for: promotedRun, in: list)
+            let adjusted = target > index ? target - 1 : target
+            if adjusted != index {
+                let moved = list.remove(at: index)
+                list.insert(moved, at: adjusted)
+            }
+        } else {
+            list[index].status = .queued
+            list[index].disposition = .queued
+            queuedRuns.insert(promotedRun)
+            if index != list.count - 1 {
+                let moved = list.remove(at: index)
+                list.append(moved)
+            }
+        }
+    }
+
+    private func applySteerRejected(
+        conv: String,
+        run: String,
+        targetRun: String,
+        steerID: String,
+        clientMessageID: String?,
+        reason: String,
+        promotedRun: String?
+    ) {
+        var list = messages[conv] ?? []
+        let matchedIndex = list.firstIndex(where: { $0.steerID == steerID })
+            ?? clientMessageID.flatMap { cid in list.firstIndex(where: { $0.clientMessageID == cid }) }
+
+        if let promotedRun {
+            promotedSteers[steerID] = promotedRun
+            guard let i = matchedIndex else { return }
+            applyPromotedSteer(promotedRun, steerID: steerID, to: i, in: &list, conv: conv)
+            messages[conv] = list
+            clearOptimisticWorkingIfIdle(in: conv)
+        } else {
+            rejectedSteers[steerID] = reason
+            guard let i = matchedIndex else { return }
+            clearSlowSending(for: list[i].id)
+            list[i].status = .sent
+            list[i].disposition = .steered
+            list[i].steerID = steerID
+            list[i].targetRun = targetRun
+            if list[i].run == nil { list[i].run = targetRun }
+            list[i].sentWhileBusy = false
+            list[i].steerState = .rejected(reason: reason)
+            let messageID = list[i].id
+            messages[conv] = list
+            repositionInRun(messageID, run: targetRun, in: conv)
+            clearOptimisticWorkingIfIdle(in: conv)
+        }
     }
 
     private func receive(conv: String, run: String, delta: String?, content: String?, segment: Int?) {

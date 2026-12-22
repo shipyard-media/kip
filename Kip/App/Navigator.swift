@@ -88,8 +88,11 @@ final class Navigator {
         case .profile:
             nav.columnVisibility = .all
             nav.showingProfileMenu = true
-        case .conversation, .queued, .skills, .modelPicker, .modelPickerSearch, .reauthPrompt:
+        case .conversation, .queued, .steer, .skills, .modelPicker, .modelPickerSearch, .reauthPrompt:
             nav.show(.conversation("conv_demo_weather"))
+            if DemoScreen(environment: environment) == .steer {
+                ComposerDrafts.shared.setText("Skip Sunday if it\u{2019}s blowing onshore", for: "conv_demo_weather")
+            }
         case .inspector, .inspectorLinks:
             nav.show(.conversation("conv_demo_weather"))
             nav.showingInspector = true

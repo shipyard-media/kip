@@ -63,4 +63,23 @@ public final class ComposerDrafts {
     public func forget(_ key: String) {
         drafts[key] = nil
     }
+
+    /// Seeds the send count for a newly started local conversation from the new-message composer
+    /// so its text view identity advances once on Send (and stays stable on promotion).
+    public func inheritSendCount(for newKey: String, from oldKey: String? = nil) {
+        let sourceKey = oldKey ?? Self.newMessage
+        let inherited = max(sendCounts[sourceKey] ?? 0, 1)
+        sendCounts[newKey] = max(sendCounts[newKey] ?? 0, inherited)
+    }
+
+    /// Moves any in-progress draft and send count when a local conversation ID is promoted to its server ID.
+    public func migrate(from oldKey: String, to newKey: String) {
+        guard oldKey != newKey else { return }
+        if let oldDraft = drafts.removeValue(forKey: oldKey), drafts[newKey] == nil {
+            drafts[newKey] = oldDraft
+        }
+        if let oldCount = sendCounts.removeValue(forKey: oldKey) {
+            sendCounts[newKey] = max(sendCounts[newKey] ?? 0, oldCount)
+        }
+    }
 }

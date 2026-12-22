@@ -158,4 +158,23 @@ public enum WorkSummary {
         guard failed > 0 else { return nil }
         return failed == 1 ? String(localized: "1 step didn\u{2019}t work") : String(localized: "\(failed) steps didn\u{2019}t work")
     }
+
+    /// Plain-English live status text for the working indicator.
+    public static func liveStatus(
+        isCancelling: Bool,
+        currentStep: WorkStep?,
+        activity: String?,
+        activityAgent: String?
+    ) -> String {
+        if isCancelling {
+            return String(localized: "Stopping\u{2026}")
+        }
+        if let step = currentStep {
+            return step.present
+        }
+        if let tool = activity {
+            return ToolLabel.describe(tool, agent: activityAgent)
+        }
+        return String(localized: "Kip is on it")
+    }
 }

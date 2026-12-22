@@ -7,7 +7,7 @@ import SwiftUI
 struct WorkLine: View {
     @Environment(ChatStore.self) private var store
     let conv: String
-    let run: String
+    let run: String?
     /// What became of things Kip asked your OK for during this reply.
     var records: [Record] = []
 
@@ -17,8 +17,15 @@ struct WorkLine: View {
     /// are easy to see. The clip is 288 px square, so it stays crisp at 3x.
     static let markSize: CGFloat = 40
 
-    private var steps: [WorkStep] { store.work(in: conv, run: run) }
-    private var isLive: Bool { store.activeRuns[conv] == run }
+    private var steps: [WorkStep] {
+        run.map { store.work(in: conv, run: $0) } ?? []
+    }
+    private var isLive: Bool {
+        run.map { store.activeRuns[conv] == $0 } ?? store.optimisticWorkingConversations.contains(conv)
+    }
+    private var isCancelling: Bool {
+        run.map { store.cancellingRuns.contains($0) } ?? false
+    }
 
     var body: some View {
         let steps = self.steps
@@ -74,9 +81,12 @@ struct WorkLine: View {
     }
 
     private var liveText: String {
-        if let step = store.currentStep(in: conv) { return step.present }
-        if let tool = store.activity[conv] { return ToolLabel.describe(tool, agent: store.activityAgent[conv]) }
-        return String(localized: "Kip is on it")
+        WorkSummary.liveStatus(
+            isCancelling: isCancelling,
+            currentStep: run != nil ? store.currentStep(in: conv) : nil,
+            activity: run != nil ? store.activity[conv] : nil,
+            activityAgent: run != nil ? store.activityAgent[conv] : nil
+        )
     }
 
     private func doneText(_ steps: [WorkStep]) -> String {

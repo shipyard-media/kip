@@ -31,6 +31,69 @@ public struct AgentHealth: Decodable, Hashable, Sendable {
     public var displayName: String {
         [name, version].compactMap { $0 }.joined(separator: " ")
     }
+
+    public var supportsFastSubmit: Bool { capabilities.contains("fast_submit") }
+    public var supportsMidRunSteer: Bool { capabilities.contains("mid_run_steer") }
+    public var supportsCreateAndSend: Bool { capabilities.contains("create_and_send") }
+}
+
+/// How the daemon should handle a newly submitted message relative to an active run.
+public enum SendMode: String, Encodable, Hashable, Sendable {
+    case auto, steer, interrupt, queue
+}
+
+/// What the daemon did with a submitted message.
+public enum SendDisposition: Hashable, Sendable, Decodable {
+    case started
+    case steered
+    case interrupted
+    case stopped
+    case queued
+    case unknown(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "started": self = .started
+        case "steered": self = .steered
+        case "interrupted": self = .interrupted
+        case "stopped": self = .stopped
+        case "queued": self = .queued
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+}
+
+/// Lifecycle state of a message steered into an active run.
+public enum SteerState: Hashable, Sendable {
+    case pending
+    case applied(at: String?)
+    case rejected(reason: String)
+
+    /// Plain-English caption shown below a steered user bubble.
+    public var caption: String {
+        switch self {
+        case .pending:
+            return String(localized: "Steering\u{2026}")
+        case .applied:
+            return String(localized: "Added to current task")
+        case .rejected(let reason):
+            switch reason {
+            case "run_ended":
+                return String(localized: "Not added \u{2014} Kip had already finished")
+            case "run_cancelled":
+                return String(localized: "Not added \u{2014} stopped before it reached Kip")
+            case "run_errored":
+                return String(localized: "Not added \u{2014} the task ended with an error")
+            default:
+                return String(localized: "Not added to current task")
+            }
+        }
+    }
 }
 
 /// One row of `GET /v1/conversations`. The title is the first thing you said, on one line.
@@ -137,10 +200,17 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     /// Yours, typed while Kip was already working on an earlier message, and not yet confirmed
     /// by your Mac. Live only; history doesn't carry it.
     public var sentWhileBusy = false
+    /// Client-generated idempotency key used to reconcile receipts, SSE echoes, and history.
+    public var clientMessageID: String?
+    public var disposition: SendDisposition?
+    public var steerID: String?
+    public var targetRun: String?
+    public var steerState: SteerState?
 
     public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent,
                 attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil, scheduled: String? = nil,
-                segment: Int? = nil) {
+                segment: Int? = nil, clientMessageID: String? = nil, disposition: SendDisposition? = nil,
+                steerID: String? = nil, targetRun: String? = nil, steerState: SteerState? = nil) {
         self.id = id
         self.role = role
         self.text = text
@@ -152,6 +222,11 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
         self.about = about
         self.scheduled = scheduled
         self.segment = segment
+        self.clientMessageID = clientMessageID
+        self.disposition = disposition
+        self.steerID = steerID
+        self.targetRun = targetRun
+        self.steerState = steerState
     }
 
     /// A bubble, as opposed to a one-line record.
@@ -234,6 +309,11 @@ public struct ConversationHistory: Decodable, Sendable {
         var schedule: Lenient<ScheduledItem>?
         var late: Bool?
         var scheduled: String?
+        var client_message_id: Lenient<String>?
+        var disposition: Lenient<SendDisposition>?
+        var steered: Lenient<Bool>?
+        var steer_id: Lenient<String>?
+        var target_run: Lenient<String>?
 
         /// The row as Kip shows it, or nil for a kind this Kip doesn't know.
         func message(in conv: String) -> ChatMessage? {
@@ -271,8 +351,29 @@ public struct ConversationHistory: Decodable, Sendable {
             default:
                 return nil
             }
-            return ChatMessage(id: "\(conv)#\(seq)", role: role, text: content ?? "", run: run, date: Timestamp.date(ts),
-                               attachments: attachments ?? [], kind: kind, about: id, scheduled: scheduled)
+            let resolvedDisposition = disposition?.value ?? (steered?.value == true ? .steered : nil)
+            let resolvedSteerState: SteerState? = (resolvedDisposition == .steered || steered?.value == true)
+                ? .applied(at: nil)
+                : nil
+            let clientMessageID = client_message_id?.value.flatMap { $0.isEmpty ? nil : $0 }
+            let steerID = steer_id?.value.flatMap { $0.isEmpty ? nil : $0 }
+            let targetRun = target_run?.value.flatMap { $0.isEmpty ? nil : $0 }
+            return ChatMessage(
+                id: "\(conv)#\(seq)",
+                role: role,
+                text: content ?? "",
+                run: run,
+                date: Timestamp.date(ts),
+                attachments: attachments ?? [],
+                kind: kind,
+                about: id,
+                scheduled: scheduled,
+                clientMessageID: clientMessageID,
+                disposition: resolvedDisposition,
+                steerID: steerID,
+                targetRun: targetRun,
+                steerState: resolvedSteerState
+            )
         }
     }
 
@@ -283,9 +384,17 @@ public struct ConversationHistory: Decodable, Sendable {
         var ts: String?
         var attachments: [Attachment]?
         var scheduled: String?
+        var client_message_id: Lenient<String>?
+        var disposition: Lenient<SendDisposition>?
+        var steered: Lenient<Bool>?
+        var steer_id: Lenient<String>?
+        var target_run: Lenient<String>?
 
         func message(in conv: String) -> ChatMessage {
-            ChatMessage(
+            let clientMessageID = client_message_id?.value.flatMap { $0.isEmpty ? nil : $0 }
+            let steerID = steer_id?.value.flatMap { $0.isEmpty ? nil : $0 }
+            let targetRun = target_run?.value.flatMap { $0.isEmpty ? nil : $0 }
+            return ChatMessage(
                 id: "\(conv)#queued-\(run)",
                 role: role ?? .user,
                 text: content ?? "",
@@ -293,7 +402,11 @@ public struct ConversationHistory: Decodable, Sendable {
                 date: Timestamp.date(ts),
                 status: .queued,
                 attachments: attachments ?? [],
-                scheduled: scheduled
+                scheduled: scheduled,
+                clientMessageID: clientMessageID,
+                disposition: disposition?.value ?? .queued,
+                steerID: steerID,
+                targetRun: targetRun
             )
         }
     }
@@ -326,15 +439,34 @@ public struct SendReceipt: Decodable, Hashable, Sendable {
     public var run: String
     public var queued: Bool
     public var position: Int?
+    public var disposition: SendDisposition?
+    public var targetRun: String?
+    public var clientMessageID: String?
+    public var steerID: String?
 
     enum CodingKeys: String, CodingKey {
-        case run, queued, position
+        case run, queued, position, disposition
+        case targetRun = "target_run"
+        case clientMessageID = "client_message_id"
+        case steerID = "steer_id"
     }
 
-    public init(run: String, queued: Bool = false, position: Int? = nil) {
+    public init(
+        run: String,
+        queued: Bool = false,
+        position: Int? = nil,
+        disposition: SendDisposition? = nil,
+        targetRun: String? = nil,
+        clientMessageID: String? = nil,
+        steerID: String? = nil
+    ) {
         self.run = run
         self.queued = queued
         self.position = position
+        self.disposition = disposition
+        self.targetRun = targetRun
+        self.clientMessageID = clientMessageID
+        self.steerID = steerID
     }
 
     public init(from decoder: Decoder) throws {
@@ -342,6 +474,116 @@ public struct SendReceipt: Decodable, Hashable, Sendable {
         run = try c.decode(String.self, forKey: .run)
         queued = try c.decodeIfPresent(Bool.self, forKey: .queued) ?? false
         position = try c.decodeIfPresent(Int.self, forKey: .position)
+        disposition = try? c.decodeIfPresent(SendDisposition.self, forKey: .disposition)
+        targetRun = (try? c.decodeIfPresent(String.self, forKey: .targetRun)).flatMap { $0.isEmpty ? nil : $0 }
+        clientMessageID = (try? c.decodeIfPresent(String.self, forKey: .clientMessageID)).flatMap { $0.isEmpty ? nil : $0 }
+        steerID = (try? c.decodeIfPresent(String.self, forKey: .steerID)).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    public var effectiveDisposition: SendDisposition {
+        disposition ?? (queued ? .queued : .started)
+    }
+}
+
+/// Nested initial message payload for one-shot `POST /v1/conversations`.
+public struct CreateConversationMessage: Encodable, Hashable, Sendable {
+    public var content: String
+    public var clientMessageID: String?
+    public var mode: SendMode?
+    public var client: String
+    public var timeZone: String
+
+    enum CodingKeys: String, CodingKey {
+        case content, mode, client
+        case clientMessageID = "client_message_id"
+        case timeZone = "time_zone"
+    }
+
+    public init(
+        content: String,
+        clientMessageID: String? = nil,
+        mode: SendMode? = nil,
+        client: String = "kip",
+        timeZone: String = TimeZone.current.identifier
+    ) {
+        self.content = content
+        self.clientMessageID = clientMessageID
+        self.mode = mode
+        self.client = client
+        self.timeZone = timeZone
+    }
+}
+
+/// Response from `POST /v1/conversations`, optionally carrying the initial run receipt.
+public struct CreatedConversation: Decodable, Hashable, Sendable {
+    public var id: String
+    public var alias: String?
+    public var run: String?
+    public var queued: Bool?
+    public var position: Int?
+    public var disposition: SendDisposition?
+    public var targetRun: String?
+    public var clientMessageID: String?
+    public var steerID: String?
+    public var receipt: SendReceipt?
+
+    enum CodingKeys: String, CodingKey {
+        case id, alias, run, queued, position, disposition, receipt
+        case targetRun = "target_run"
+        case clientMessageID = "client_message_id"
+        case steerID = "steer_id"
+    }
+
+    public init(
+        id: String,
+        alias: String? = nil,
+        run: String? = nil,
+        queued: Bool? = nil,
+        position: Int? = nil,
+        disposition: SendDisposition? = nil,
+        targetRun: String? = nil,
+        clientMessageID: String? = nil,
+        steerID: String? = nil,
+        receipt: SendReceipt? = nil
+    ) {
+        self.id = id
+        self.alias = alias
+        self.run = run
+        self.queued = queued
+        self.position = position
+        self.disposition = disposition
+        self.targetRun = targetRun
+        self.clientMessageID = clientMessageID
+        self.steerID = steerID
+        self.receipt = receipt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        alias = try? c.decodeIfPresent(String.self, forKey: .alias)
+        run = (try? c.decodeIfPresent(String.self, forKey: .run)).flatMap { $0.isEmpty ? nil : $0 }
+        queued = try? c.decodeIfPresent(Bool.self, forKey: .queued)
+        position = try? c.decodeIfPresent(Int.self, forKey: .position)
+        disposition = try? c.decodeIfPresent(SendDisposition.self, forKey: .disposition)
+        targetRun = (try? c.decodeIfPresent(String.self, forKey: .targetRun)).flatMap { $0.isEmpty ? nil : $0 }
+        clientMessageID = (try? c.decodeIfPresent(String.self, forKey: .clientMessageID)).flatMap { $0.isEmpty ? nil : $0 }
+        steerID = (try? c.decodeIfPresent(String.self, forKey: .steerID)).flatMap { $0.isEmpty ? nil : $0 }
+        receipt = try? c.decodeIfPresent(SendReceipt.self, forKey: .receipt)
+    }
+
+    public var effectiveReceipt: SendReceipt? {
+        if let receipt { return receipt }
+        guard let run else { return nil }
+        return SendReceipt(
+            run: run,
+            queued: queued ?? (disposition == .queued),
+            position: position,
+            disposition: disposition,
+            targetRun: targetRun,
+            clientMessageID: clientMessageID,
+            steerID: steerID
+        )
     }
 }
 
@@ -395,6 +637,9 @@ public struct RunInfo: Decodable, Hashable, Sendable {
         guard state == "error" else { return nil }
         return SubscriptionSignInRequirement.extract(code: errorCode, agent: errorAgent, error: error, run: id)
     }
+    public var isCancelling: Bool { state == "cancelling" }
+    public var isActive: Bool { isRunning || isCancelling }
+    public var isTerminal: Bool { !isRunning && !isQueued && !isCancelling }
 }
 
 /// Something waiting for you: a tool call planloop asks about, a question the agent put to

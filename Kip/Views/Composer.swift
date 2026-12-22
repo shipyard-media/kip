@@ -14,6 +14,7 @@ struct Composer: View {
     /// Whether your Mac takes photos and files; an older one doesn't, and + stays hidden.
     var canAttach: Bool
     var isWorking: Bool
+    var isCancelling: Bool = false
     var focus: FocusState<Bool>.Binding
     var onSend: () -> Void
     var onStop: () -> Void
@@ -95,41 +96,56 @@ struct Composer: View {
                 DictationButton(owner: dictationOwner, text: text)
             }
 
-            button
-                .padding(.trailing, ComposerMetrics.inset)
+            actionButtons
         }
         .dictationField(owner: dictationOwner, text: $text)
     }
 
     @ViewBuilder
-    private var button: some View {
-        if isWorking && !canSend {
-            Button(action: onStop) {
-                Image(systemName: "stop.circle.fill")
-                    .symbolRenderingMode(.hierarchical)
-                    .modifier(RoundButtonSize(symbol: symbol, control: control))
+    private var actionButtons: some View {
+        HStack(spacing: 4) {
+            if isWorking {
+                stopButton
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .keyboardShortcut(".", modifiers: .command)
-            .help("Stop")
-            .accessibilityLabel("Stop")
-        } else {
-            Button(action: send) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(Color.white, canSend ? Color.accentColor : Color.secondary.opacity(0.4))
-                    .modifier(RoundButtonSize(symbol: symbol, control: control))
+            if !isWorking || canSend {
+                sendButton
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            #if os(iOS)
-            // On iPhone and iPad Return adds a line; with a keyboard attached, ⌘-Return sends.
-            .keyboardShortcut(.return, modifiers: .command)
-            #endif
-            .help("Send")
-            .accessibilityLabel("Send")
         }
+        .padding(.trailing, ComposerMetrics.inset)
+        .animation(.snappy(duration: 0.18), value: isWorking)
+        .animation(.snappy(duration: 0.18), value: canSend)
+    }
+
+    private var stopButton: some View {
+        Button(action: onStop) {
+            Image(systemName: "stop.circle.fill")
+                .symbolRenderingMode(.hierarchical)
+                .modifier(RoundButtonSize(symbol: symbol, control: control))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .opacity(isCancelling ? 0.45 : 1)
+        .disabled(isCancelling)
+        .keyboardShortcut(".", modifiers: .command)
+        .help(isCancelling ? "Stopping\u{2026}" : "Stop")
+        .accessibilityLabel(isCancelling ? "Stopping" : "Stop")
+    }
+
+    private var sendButton: some View {
+        Button(action: send) {
+            Image(systemName: "arrow.up.circle.fill")
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(Color.white, canSend ? Color.accentColor : Color.secondary.opacity(0.4))
+                .modifier(RoundButtonSize(symbol: symbol, control: control))
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSend)
+        #if os(iOS)
+        // On iPhone and iPad Return adds a line; with a keyboard attached, ⌘-Return sends.
+        .keyboardShortcut(.return, modifiers: .command)
+        #endif
+        .help("Send")
+        .accessibilityLabel("Send")
     }
 
     private var isListening: Bool {
