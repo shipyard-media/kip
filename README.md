@@ -111,15 +111,22 @@ Kip is signed with the same team as the copy already in `/Applications` (or `KIP
 
 It needs Xcode, XcodeGen, Rust and Go, and says which is missing. It doesn't sign in to anything or touch Kip's sign-ins and keys.
 
-KipKit, the model and networking, builds and tests on its own:
+### Check a change
+
+GitHub doesn't build or test pull requests: its Mac runners were a bottleneck, so the checks run on a Mac. Before merging, from the branch:
 
 ```sh
-swift test --package-path KipKit
+swift test --package-path KipKit     # KipKit, the model and networking, on its own
+xcodebuild build -project Kip.xcodeproj -scheme Kip -destination 'platform=macOS' -derivedDataPath build/DerivedData
+xcodebuild build -project Kip.xcodeproj -scheme Kip -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData
+scripts/test-screenshots.sh          # the screenshot script's own tests
 ```
+
+`scripts/screenshots.sh` then takes demo-mode screenshots from those two builds, into `build/shots`.
 
 ### Demo mode
 
-`KIP_DEMO=1` swaps the agent for a pretend one with a few conversations, so you can see the app without a running agent. `KIP_DEMO_SCREEN` (`list`, `conversation`, `approvals`, `settings`) picks where it opens; `unpaired` and `pairing` start with nothing paired, on the first window and on Settings. `scripts/screenshots.sh` uses it to take the screenshots the Screenshots workflow keeps.
+`KIP_DEMO=1` swaps the agent for a pretend one with a few conversations, so you can see the app without a running agent. `KIP_DEMO_SCREEN` (`list`, `conversation`, `approvals`, `settings`) picks where it opens; `unpaired` and `pairing` start with nothing paired, on the first window and on Settings. `scripts/screenshots.sh` uses it to take its screenshots.
 
 ## Layout
 
