@@ -64,12 +64,13 @@ main() {
   EXEAT_STATE="$HOME/.exeat"
   LISTEN="127.0.0.1:7878"
   QUIT_KIP=0
-  trap on_exit EXIT
 
   if [ "$status_only" = 1 ]; then
     print_status
     return 0
   fi
+  # Only runs that install anything need to put Kip back if they stop partway.
+  trap on_exit EXIT
 
   check_tools
   mkdir -p "$ROOT"
@@ -213,6 +214,10 @@ update_checkout() {
   if [ ! -d "$dir/.git" ]; then
     git clone --quiet "https://github.com/shipyard-media/$name.git" "$dir" \
       || die "Couldn't clone $name. Check that git can reach github.com/shipyard-media/$name."
+  fi
+  # Xcode rewrites KipKit/Package.resolved during a build; that's this script's own doing.
+  if [ "$name" = kip ] && [ "$(git -C "$dir" status --porcelain --untracked-files=no | sed 's/^...//')" = "KipKit/Package.resolved" ]; then
+    git -C "$dir" checkout --quiet -- KipKit/Package.resolved
   fi
   if [ -n "$(git -C "$dir" status --porcelain --untracked-files=no)" ]; then
     die "$dir has changes that aren't committed. This folder is only for kip-latest; move the changes elsewhere first."
@@ -436,7 +441,20 @@ stop_leftover_helpers() {
   [ "${#others[@]}" -gt 0 ] || return 0
 
   printf '\nThese were started outside Kip, and Kip would use them instead of starting the new ones:\n'
-  for line in "${others[@]}"; do printf '  %s  %s\n' "${line%%$'\t'*}" "${line#*$'\t'}"; done
+  local launchd=0 ppid
+  for line in "${others[@]}"; do
+    pid="${line%%$'\t'*}"
+    ppid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+    if [ "$ppid" = 1 ]; then
+      launchd=1
+      printf "  %s  %s  (kept running by launchd)\n" "$pid" "${line#*$'\t'}"
+    else
+      printf "  %s  %s\n" "$pid" "${line#*$'\t'}"
+    fi
+  done
+  if [ "$launchd" = 1 ]; then
+    note "A helper kept running by launchd starts again from its old binary if it's stopped. To move it to the new one, stop its launchd job (launchctl bootout gui/$(id -u)/<label>) and start it again from the new build."
+  fi
   local answer=""
   if [ -t 0 ]; then
     read -r -p "Stop them so Kip runs the new helpers? [y/N] " answer || answer=""
@@ -444,8 +462,16 @@ stop_leftover_helpers() {
   case "$answer" in
     y|Y|yes|YES)
       local pids=()
-      for line in "${others[@]}"; do pids+=("${line%%$'\t'*}"); done
-      stop_pids "${pids[@]}" ;;
+      for line in "${others[@]}"; do
+        pid="${line%%$'\t'*}"
+        # Stopping a launchd job only makes launchd start it again from the old binary.
+        if [ "$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" = 1 ]; then
+          warn "$pid is kept running by launchd, so it was left alone."
+        else
+          pids+=("$pid")
+        fi
+      done
+      if [ "${#pids[@]}" -gt 0 ]; then stop_pids "${pids[@]}"; fi ;;
     *) warn "Left them running, so Kip will connect to them, not to the new helpers." ;;
   esac
 }
