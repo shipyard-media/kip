@@ -45,6 +45,13 @@ targets:
       - package: WhisperKit
         product: WhisperKit
         platformFilters: [macOS]
+      # The helper for Apple Contacts, Notes and Reminders (KipKit/Sources/KipConnections),
+      # built first on the Mac only. The "Bundle local helpers" script copies it into
+      # Kip.app/Contents/Helpers; an embed here would also copy it into the iPhone app, whose
+      # signing then fails ("unsealed contents present in the bundle root").
+      - target: KipConnections
+        platformFilters: [macOS]
+        embed: false
     settings:
       base:
         PRODUCT_NAME: Kip
@@ -63,6 +70,12 @@ targets:
         # Scan Code and Take Photo on iPhone and iPad. Photos you pick from your library go
         # through Apple's picker, which needs no permission, and the Mac app never uses the camera.
         "INFOPLIST_KEY_NSCameraUsageDescription[sdk=iphone*]": "Kip uses the camera to scan the pairing code on your Mac and to take photos you send in a message."
+        # Apple Contacts, Notes and Reminders, on the Mac only. Kip asks when you turn one on in
+        # Settings › Connections; its helper (which the agent starts) works under Kip's access.
+        "INFOPLIST_KEY_NSContactsUsageDescription[sdk=macosx*]": "Kip looks up names, email addresses and phone numbers in your contacts when you ask, and asks you before it adds one."
+        "INFOPLIST_KEY_NSRemindersFullAccessUsageDescription[sdk=macosx*]": "Kip reads your Reminders lists when you ask, and asks you each time before it adds, changes or deletes a reminder."
+        "INFOPLIST_KEY_NSRemindersUsageDescription[sdk=macosx*]": "Kip reads your Reminders lists when you ask, and asks you each time before it adds, changes or deletes a reminder."
+        "INFOPLIST_KEY_NSAppleEventsUsageDescription[sdk=macosx*]": "Kip uses Notes to search and read your notes when you ask, and asks you each time before it makes or changes one."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
@@ -93,13 +106,39 @@ targets:
         inputFiles:
           - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)
         basedOnDependencyAnalysis: false
-      # Copies prebuilt local helper binaries (exeat, musterbook, planloopd) into
-      # Kip.app/Contents/Helpers when present on macOS builds; no-op otherwise.
+      # Copies kip-connections (built by the KipConnections target) and any prebuilt local
+      # helper binaries (exeat, musterbook, planloopd) into Kip.app/Contents/Helpers on macOS
+      # builds; does nothing for iPhone and iPad.
       - name: Bundle local helpers
         script: '"${SRCROOT}/scripts/bundle-daemons.sh"'
         basedOnDependencyAnalysis: false
     scheme:
       testTargets: [KipUITests]
+  KipConnections:
+    # kip-connections: Apple Contacts, Notes and Reminders for the agent on this Mac, as an MCP
+    # server over stdio. Built from the KipKit package's executable target's folder.
+    type: tool
+    platform: macOS
+    sources:
+      - path: KipKit/Sources/KipConnections
+    dependencies:
+      - package: KipKit
+    settings:
+      base:
+        PRODUCT_NAME: kip-connections
+        PRODUCT_BUNDLE_IDENTIFIER: com.toddw.Kip.Connections
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SKIP_INSTALL: YES
+        CODE_SIGN_ENTITLEMENTS: Kip/Resources/KipConnections.entitlements
+        # Its own copy of Kip's reasons, for when macOS counts it on its own (an agent that
+        # Kip didn't start). Normally macOS counts it as Kip and uses Kip's.
+        GENERATE_INFOPLIST_FILE: YES
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        INFOPLIST_KEY_NSContactsUsageDescription: "Kip looks up names, email addresses and phone numbers in your contacts when you ask, and asks you before it adds one."
+        INFOPLIST_KEY_NSRemindersFullAccessUsageDescription: "Kip reads your Reminders lists when you ask, and asks you each time before it adds, changes or deletes a reminder."
+        INFOPLIST_KEY_NSRemindersUsageDescription: "Kip reads your Reminders lists when you ask, and asks you each time before it adds, changes or deletes a reminder."
+        INFOPLIST_KEY_NSAppleEventsUsageDescription: "Kip uses Notes to search and read your notes when you ask, and asks you each time before it makes or changes one."
   KipUITests:
     type: bundle.ui-testing
     platform: iOS
