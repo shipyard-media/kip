@@ -594,21 +594,49 @@ public struct RunInfo: Decodable, Hashable, Sendable {
     public var state: String
     public var alias: String?
     public var error: String?
+    /// Structured error metadata when a run fails (for example `subscription_sign_in_required`).
+    public var errorCode: String?
+    public var errorAgent: String?
     /// The run stopped because today's usage limit was reached.
     public var limit: UsageLimitHit?
 
+    enum CodingKeys: String, CodingKey {
+        case id, conv, state, alias, error, limit
+        case errorCode = "code"
+        case errorAgent = "agent"
+    }
+
     public init(id: String, conv: String, state: String, alias: String? = nil, error: String? = nil,
-                limit: UsageLimitHit? = nil) {
+                errorCode: String? = nil, errorAgent: String? = nil, limit: UsageLimitHit? = nil) {
         self.id = id
         self.conv = conv
         self.state = state
         self.alias = alias
         self.error = error
+        self.errorCode = errorCode
+        self.errorAgent = errorAgent
         self.limit = limit
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        conv = try c.decode(String.self, forKey: .conv)
+        state = try c.decode(String.self, forKey: .state)
+        alias = try c.decodeIfPresent(String.self, forKey: .alias)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        errorCode = (try? c.decodeIfPresent(Lenient<String>.self, forKey: .errorCode))?.value
+        errorAgent = (try? c.decodeIfPresent(Lenient<String>.self, forKey: .errorAgent))?.value
+        limit = try? c.decodeIfPresent(UsageLimitHit.self, forKey: .limit)
     }
 
     public var isRunning: Bool { state == "running" }
     public var isQueued: Bool { state == "queued" }
+
+    public var subscriptionSignInRequirement: SubscriptionSignInRequirement? {
+        guard state == "error" else { return nil }
+        return SubscriptionSignInRequirement.extract(code: errorCode, agent: errorAgent, error: error, run: id)
+    }
     public var isCancelling: Bool { state == "cancelling" }
     public var isActive: Bool { isRunning || isCancelling }
     public var isTerminal: Bool { !isRunning && !isQueued && !isCancelling }

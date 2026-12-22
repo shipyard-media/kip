@@ -88,7 +88,7 @@ final class Navigator {
         case .profile:
             nav.columnVisibility = .all
             nav.showingProfileMenu = true
-        case .conversation, .queued, .steer, .skills, .modelPicker, .modelPickerSearch:
+        case .conversation, .queued, .steer, .skills, .modelPicker, .modelPickerSearch, .reauthPrompt:
             nav.show(.conversation("conv_demo_weather"))
             if DemoScreen(environment: environment) == .steer {
                 ComposerDrafts.shared.setText("Skip Sunday if it\u{2019}s blowing onshore", for: "conv_demo_weather")
@@ -101,6 +101,9 @@ final class Navigator {
             nav.show(.approvals)
         case .settings, .pairing, .pairingProblem:
             nav.showingSettings = true
+        case .subscriptionSignIn:
+            nav.showingSettings = true
+            nav.settingsTab = .codingAgents
         case .connections:
             // UI tests: Models & Connections, the page the profile menu opens on iPhone.
             nav.showingSettings = true

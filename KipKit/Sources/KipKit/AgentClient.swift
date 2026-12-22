@@ -22,6 +22,8 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
     case unreachableLink
     /// The Mac's agent is too old to sign coding agents in from Kip.
     case signInUnavailable
+    /// A coding agent subscription needs to be signed in before running this model.
+    case subscriptionSignInRequired(agent: String, message: String)
     case server(Int, String)
     case badResponse
     case missingHeadCommit
@@ -55,6 +57,8 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
             return "This code only works on your Mac itself. Update Kip on your Mac, then show a new code."
         case .signInUnavailable:
             return "Update Kip on this Mac to sign coding agents in from here."
+        case .subscriptionSignInRequired(let agent, _):
+            return "Sign in to \(SubscriptionSignInRequirement.agentDisplayName(for: agent)) to use this model."
         case .server(_, let message):
             return AgentWords.error(message)
         case .missingHeadCommit:
@@ -230,8 +234,12 @@ public protocol AgentService: Sendable {
     func signIn(_ id: String, method: String, value: String) async throws -> SignInChange
     /// Starts an account sign-in on your Mac; the status then shows a page and a code.
     func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus
+    /// Submits a pasted authorization code for an in-flight subscription sign-in.
+    func submitSignInCode(_ id: String, method: String, code: String) async throws -> SignInStatus
     /// Forgets a saved key or token, or signs out of the account.
     func signOut(_ id: String, method: String) async throws -> SignInChange
+    /// Forgets a saved key/token or cancels an in-flight sign-in without wiping an existing session.
+    func signOut(_ id: String, method: String, cancelOnly: Bool) async throws -> SignInChange
 }
 
 public extension AgentService {
@@ -335,7 +343,12 @@ public extension AgentService {
     func signInStatus(_ id: String) async throws -> SignInStatus { throw AgentError.notAllowed }
     func signIn(_ id: String, method: String, value: String) async throws -> SignInChange { throw AgentError.notAllowed }
     func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus { throw AgentError.notAllowed }
+    func submitSignInCode(_ id: String, method: String, code: String) async throws -> SignInStatus { throw AgentError.notAllowed }
     func signOut(_ id: String, method: String) async throws -> SignInChange { throw AgentError.notAllowed }
+    func signOut(_ id: String, method: String, cancelOnly: Bool) async throws -> SignInChange {
+        if !cancelOnly { return try await signOut(id, method: method) }
+        throw AgentError.notAllowed
+    }
 }
 
 /// A device paired with your Mac: `{id, name, admin, created, current}`.
@@ -948,19 +961,48 @@ public struct AgentClient: AgentService {
 
     public func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus {
         struct Body: Encodable { var method: String }
-        struct Started: Decodable { var account: AccountSignIn? }
         let safe = try Self.segment(id)
         let how = try Self.segment(method)
         let door = try await signInDoor()
-        let _: Started = try await door.send("POST", "v1/coding-agents/\(safe)/sign-in", body: Body(method: how))
+        let status: SignInStatus = try await door.send("POST", "v1/coding-agents/\(safe)/sign-in", body: Body(method: how))
+        if !status.methods.isEmpty { return status }
+        return try await door.get("v1/coding-agents/\(safe)/sign-in")
+    }
+
+    public func submitSignInCode(_ id: String, method: String, code: String) async throws -> SignInStatus {
+        struct Body: Encodable { var method: String; var code: String }
+        let safe = try Self.segment(id)
+        let how = try Self.segment(method)
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw AgentError.server(400, "Enter the code shown in your browser.")
+        }
+        let door = try await signInDoor()
+        let status: SignInStatus = try await door.send("POST", "v1/coding-agents/\(safe)/sign-in", body: Body(method: how, code: trimmed))
+        if !status.methods.isEmpty { return status }
         return try await door.get("v1/coding-agents/\(safe)/sign-in")
     }
 
     public func signOut(_ id: String, method: String) async throws -> SignInChange {
+        try await signOut(id, method: method, cancelOnly: false)
+    }
+
+    public func signOut(_ id: String, method: String, cancelOnly: Bool) async throws -> SignInChange {
         struct Nothing: Encodable {}
         let safe = try Self.segment(id)
         let how = try Self.segment(method)
-        return try await signInDoor().send("DELETE", "v1/coding-agents/\(safe)/sign-in/\(how)", body: Nothing())
+        let door = try await signInDoor()
+        if !cancelOnly {
+            return try await door.send("DELETE", "v1/coding-agents/\(safe)/sign-in/\(how)", body: Nothing())
+        }
+        var request = door.makeRequest("DELETE", "v1/coding-agents/\(safe)/sign-in/\(how)")
+        if let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.percentEncodedQuery = "cancel_only=true"
+            request.url = parts.url ?? url
+        }
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(Nothing())
+        return try await door.perform(request)
     }
 
     /// Trades a one-time code from your Mac's QR code for this device's own token, and returns
@@ -1227,7 +1269,7 @@ public struct AgentClient: AgentService {
     static func check(_ response: URLResponse, body: Data?) throws {
         guard let http = response as? HTTPURLResponse else { throw AgentError.badResponse }
         if (200..<300).contains(http.statusCode) { return }
-        struct Problem: Decodable { var error: String?; var code: String? }
+        struct Problem: Decodable { var error: String?; var code: String?; var agent: String? }
         let problem = body.flatMap { try? JSONDecoder().decode(Problem.self, from: $0) }
         switch problem?.code {
         case "bad_code": throw AgentError.badCode
@@ -1236,8 +1278,16 @@ public struct AgentClient: AgentService {
         case "too_large": throw AgentError.attachmentTooLarge
         case "secret_file": throw AgentError.attachmentPrivate
         case "empty": throw AgentError.attachmentEmpty
+        case "subscription_sign_in_required":
+            if let req = SubscriptionSignInRequirement.extract(code: problem?.code, agent: problem?.agent, error: problem?.error) {
+                throw AgentError.subscriptionSignInRequired(agent: req.agent, message: problem?.error ?? "")
+            }
         case "client_message_id_conflict": throw AgentError.clientMessageIDConflict
         default: break
+        }
+        if http.statusCode == 409,
+           let req = SubscriptionSignInRequirement.extract(code: problem?.code, agent: problem?.agent, error: problem?.error) {
+            throw AgentError.subscriptionSignInRequired(agent: req.agent, message: problem?.error ?? "")
         }
         if http.statusCode == 401 { throw AgentError.unauthorized }
         // Too big for your Mac to even read: no code, only the status.
