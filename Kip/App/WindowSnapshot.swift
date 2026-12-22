@@ -21,7 +21,7 @@ enum WindowSnapshot {
         Task { @MainActor in
             // Let the window lay out and the demo agent fill in.
             try? await Task.sleep(for: .seconds(4))
-            write(capture(includingPopover: ["profile", "modelPicker", "modelPickerSearch"].contains(environment["KIP_DEMO_SCREEN"] ?? "")))
+            write(capture(includingPopover: ["profile", "modelPicker", "modelPickerSearch", "subscriptionSignIn"].contains(environment["KIP_DEMO_SCREEN"] ?? "")))
             NSApp.terminate(nil)
         }
     }

@@ -112,7 +112,7 @@ struct CodingAgentsStatusSection: View {
                         Spacer()
                         Text(status(agent))
                             .font(.subheadline)
-                            .foregroundStyle(agent.state == .added && agent.signedIn ? .secondary : Color("Sunset"))
+                            .foregroundStyle(isReady(agent) ? .secondary : Color("Sunset"))
                             .multilineTextAlignment(.trailing)
                     }
                     .accessibilityElement(children: .combine)
@@ -128,10 +128,22 @@ struct CodingAgentsStatusSection: View {
         }
     }
 
+    private func isReady(_ agent: CodingAgent) -> Bool {
+        guard agent.state == .added else { return false }
+        if agent.subscriptionSignedIn == true { return true }
+        return agent.subscriptionSignedIn == nil && agent.signedIn
+    }
+
     private func status(_ agent: CodingAgent) -> String {
         switch agent.state {
         case .added:
-            return agent.signedIn ? String(localized: "Ready") : String(localized: "Sign in on your Mac")
+            if agent.subscriptionSignedIn == true {
+                return String(localized: "Subscription ready")
+            }
+            if agent.hasAPIKeyOnly {
+                return String(localized: "API key only")
+            }
+            return agent.hasAnyAuth ? String(localized: "Ready") : String(localized: "Sign in on your Mac")
         case .adding:
             return String(localized: "Adding\u{2026}")
         case .failed:

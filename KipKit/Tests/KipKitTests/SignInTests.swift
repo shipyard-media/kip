@@ -63,6 +63,22 @@ final class SignInTests: XCTestCase {
         XCTAssertEqual(saved.status?.signedIn, true)
         let removed = try JSONDecoder().decode(SignInChange.self, from: Data(#"{"removed":true,"note":"Removed. The key keeps working until you delete it where you made it."}"#.utf8))
         XCTAssertTrue(removed.note?.hasPrefix("Removed.") ?? false)
+        XCTAssertNil(removed.status)
+
+        // DELETE /v1/coding-agents/{id}/sign-in/{method} returning top-level SignInStatus JSON.
+        let topLevelStatus = try JSONDecoder().decode(SignInChange.self, from: Data(#"""
+        {"agent":"claude","signed_in":false,"subscription_signed_in":false,"methods":[{"id":"claude-subscription","kind":"subscription","title":"Claude subscription","signed_in":false}],"account":null}
+        """#.utf8))
+        XCTAssertNil(topLevelStatus.warning)
+        XCTAssertNil(topLevelStatus.note)
+        XCTAssertEqual(topLevelStatus.status?.agent, "claude")
+        XCTAssertEqual(topLevelStatus.status?.subscriptionSignedIn, false)
+        XCTAssertEqual(topLevelStatus.status?.methods.map(\.id), ["claude-subscription"])
+
+        // Removed with agent id but no methods/status must still leave status nil so caller reloads.
+        let removedWithAgentOnly = try JSONDecoder().decode(SignInChange.self, from: Data(#"{"agent":"claude","removed":true,"note":"Removed."}"#.utf8))
+        XCTAssertEqual(removedWithAgentOnly.note, "Removed.")
+        XCTAssertNil(removedWithAgentOnly.status)
     }
 
     func testKeysGoOnlyToThisMacsOwnDoor() {
@@ -163,6 +179,190 @@ final class SignInTests: XCTestCase {
             XCTAssertEqual(error as? AgentError, .notAllowed)
         }
     }
+
+    func testDecodesSubscriptionSignInFieldsAndLegacyCompatibility() throws {
+        let json = #"""
+        {
+          "agent": "claude",
+          "signed_in": false,
+          "subscription_signed_in": true,
+          "methods": [
+            {"id": "claude-subscription", "kind": "subscription", "title": "Claude subscription", "help": "Sign in with Claude.", "signed_in": true},
+            {"id": "anthropic", "kind": "key", "title": "Anthropic API key", "prefix": "sk-ant-", "signed_in": false}
+          ],
+          "account": {
+            "status": "needs_code",
+            "url": "https://claude.ai/oauth/authorize?client_id=123",
+            "user_code": "abcd-1234",
+            "needs_code": true
+          }
+        }
+        """#
+        let status = try JSONDecoder().decode(SignInStatus.self, from: Data(json.utf8))
+        XCTAssertFalse(status.signedIn)
+        XCTAssertEqual(status.subscriptionSignedIn, true)
+        XCTAssertTrue(status.isSubscriptionSignedIn)
+        XCTAssertTrue(status.hasAnyAuth)
+        XCTAssertEqual(status.methods[0].kind, .subscription)
+        XCTAssertFalse(status.methods[0].takesValue)
+        XCTAssertTrue(status.methods[0].isBrowserFlow)
+        XCTAssertEqual(status.account?.state, .needsCode)
+        XCTAssertEqual(status.account?.needsCode, true)
+        XCTAssertEqual(status.account?.code, "abcd-1234")
+        XCTAssertEqual(status.account?.url?.host, "claude.ai")
+        XCTAssertTrue(status.isWaiting)
+
+        // Alternative spellings: page, problem, needs-code, pending, signed_in, canceled.
+        let pending = try JSONDecoder().decode(AccountSignIn.self, from: Data(#"""
+        {"status":"pending","page":"https://accounts.google.com/o/oauth2/v2/auth","problem":"temporary"}
+        """#.utf8))
+        XCTAssertEqual(pending.state, .pending)
+        XCTAssertTrue(pending.isUnderWay)
+        XCTAssertEqual(pending.url?.host, "accounts.google.com")
+        XCTAssertEqual(pending.problem, "temporary")
+
+        let needsDash = try JSONDecoder().decode(AccountSignIn.self, from: Data(#"{"status":"needs-code"}"#.utf8))
+        XCTAssertEqual(needsDash.state, .needsCode)
+        XCTAssertTrue(needsDash.needsCode)
+
+        let signedUnderscore = try JSONDecoder().decode(AccountSignIn.self, from: Data(#"{"status":"signed_in"}"#.utf8))
+        XCTAssertEqual(signedUnderscore.state, .signedIn)
+        XCTAssertFalse(signedUnderscore.isUnderWay)
+
+        let canceled = try JSONDecoder().decode(AccountSignIn.self, from: Data(#"{"status":"canceled"}"#.utf8))
+        XCTAssertEqual(canceled.state, .cancelled)
+
+        // Empty/whitespace primary keys fall back to alternate keys.
+        let emptyFallback = try JSONDecoder().decode(AccountSignIn.self, from: Data(#"""
+        {"state":"","status":"pending","url":"   ","page":"https://claude.com/oauth","code":" ","user_code":"EFGH-5678","error":"","problem":"try again"}
+        """#.utf8))
+        XCTAssertEqual(emptyFallback.state, .pending)
+        XCTAssertEqual(emptyFallback.url?.absoluteString, "https://claude.com/oauth")
+        XCTAssertEqual(emptyFallback.code, "EFGH-5678")
+        XCTAssertEqual(emptyFallback.problem, "try again")
+    }
+
+    func testSafePageAllowsProviderHostsAndRejectsUnsafeURLs() throws {
+        func decodedURL(_ raw: String) throws -> URL? {
+            let json = #"{"state":"waiting","url":"\#(raw)"}"#
+            return try JSONDecoder().decode(AccountSignIn.self, from: Data(json.utf8)).url
+        }
+
+        let allowed = [
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            "https://claude.ai/oauth/authorize",
+            "https://claude.com/oauth",
+            "https://console.anthropic.com/login",
+            "https://anthropic.com/oauth",
+            "https://chatgpt.com/auth/login",
+            "https://auth.openai.com/authorize",
+            "https://openai.com/login",
+            "https://accounts.x.ai/device",
+            "https://grok.com/login",
+            "https://x.com/i/oauth2/authorize",
+        ]
+        for url in allowed {
+            XCTAssertNotNil(try decodedURL(url), "expected allowed URL: \(url)")
+        }
+
+        let rejected = [
+            "http://claude.ai/oauth/authorize",
+            "javascript:alert(1)",
+            "https://localhost/oauth",
+            "https://127.0.0.1/oauth",
+            "https://user@claude.ai/oauth",
+            "https://u:p@auth.openai.com/oauth",
+            "https://claude.ai:8443/oauth",
+            "https://evil.google.com/oauth",
+            "https://claude.ai.evil.com/oauth",
+            "https://evil-claude.ai/oauth",
+            "https://.claude.ai/oauth",
+            "https://claude..ai/oauth",
+            "https://not-openai.com/oauth",
+        ]
+        for url in rejected {
+            XCTAssertNil(try decodedURL(url), "expected rejected URL: \(url)")
+        }
+    }
+
+    func testSubscriptionHTTPSubmitCodeAndCancelOnly() async throws {
+        // Direct SignInStatus reply on startAccountSignIn + submitSignInCode.
+        let statusReply = #"""
+        {"agent":"claude","signed_in":false,"subscription_signed_in":false,
+         "methods":[{"id":"claude-subscription","kind":"subscription","title":"Claude","signed_in":false}],
+         "account":{"status":"needs_code","url":"https://claude.ai/oauth","needs_code":true}}
+        """#
+        StubProtocol.reset(reply: statusReply)
+        let client = StubProtocol.agent()
+
+        let started = try await client.startAccountSignIn("claude", method: "claude-subscription")
+        XCTAssertEqual(started.account?.state, .needsCode)
+        // Did not need a fallback GET because methods were present.
+        XCTAssertEqual(StubProtocol.seen().map(\.url), [
+            "http://127.0.0.1:7878/v1/devices/this-mac",
+            "http://127.0.0.1:51234/v1/coding-agents/claude/sign-in",
+        ])
+
+        StubProtocol.reset(reply: statusReply)
+        let submitted = try await client.submitSignInCode("claude", method: "claude-subscription", code: "  code-123  ")
+        XCTAssertEqual(submitted.account?.state, .needsCode)
+        let submitSeen = StubProtocol.seen()
+        XCTAssertEqual(submitSeen.last?.method, "POST")
+        XCTAssertTrue(submitSeen.last?.body.contains("\"code\":\"code-123\"") ?? false)
+
+        // Empty code fails locally without hitting the network, with code-entry guidance (not pairing badCode).
+        StubProtocol.reset()
+        do {
+            _ = try await client.submitSignInCode("claude", method: "claude-subscription", code: "   ")
+            XCTFail("expected error")
+        } catch {
+            XCTAssertNotEqual(error as? AgentError, .badCode)
+            XCTAssertEqual(error as? AgentError, .server(400, "Enter the code shown in your browser."))
+        }
+        XCTAssertTrue(StubProtocol.seen().isEmpty)
+
+        // cancelOnly=true encodes ?cancel_only=true as an actual query parameter.
+        StubProtocol.reset(reply: #"{"removed":false,"note":"Cancelled"}"#)
+        let change = try await client.signOut("claude", method: "claude-subscription", cancelOnly: true)
+        XCTAssertEqual(change.note, "Cancelled")
+        let cancelSeen = StubProtocol.seen()
+        XCTAssertEqual(cancelSeen.last?.method, "DELETE")
+        XCTAssertEqual(cancelSeen.last?.url, "http://127.0.0.1:51234/v1/coding-agents/claude/sign-in/claude-subscription?cancel_only=true")
+    }
+
+    func testAgentClientCheckParsesSubscriptionSignInRequiredAndPolicy409() throws {
+        let url = URL(string: "http://127.0.0.1:7878/v1/conversations/c/messages")!
+        func makeResp(_ status: Int) -> HTTPURLResponse {
+            HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+        }
+
+        // Structured 409.
+        XCTAssertThrowsError(try AgentClient.check(
+            makeResp(409),
+            body: Data(#"{"code":"subscription_sign_in_required","agent":"agy","error":"Not signed in"}"#.utf8)
+        )) { error in
+            XCTAssertEqual(error as? AgentError, .subscriptionSignInRequired(agent: "agy", message: "Not signed in"))
+        }
+
+        // Legacy 409 wording.
+        XCTAssertThrowsError(try AgentClient.check(
+            makeResp(409),
+            body: Data(#"{"error":"subscription agent `agent/codex/gpt-6` is not signed in"}"#.utf8)
+        )) { error in
+            XCTAssertEqual(error as? AgentError, .subscriptionSignInRequired(agent: "codex", message: "subscription agent `agent/codex/gpt-6` is not signed in"))
+        }
+
+        // Non-subscription 409 (e.g. POST /sign-in policy not loaded) remains AgentError.server(409, ...).
+        XCTAssertThrowsError(try AgentClient.check(
+            makeResp(409),
+            body: Data(#"{"error":"agent agy is not in the loaded exeat policy"}"#.utf8)
+        )) { error in
+            guard case .server(409, let msg) = error as? AgentError else {
+                return XCTFail("expected server(409), got \(error)")
+            }
+            XCTAssertTrue(msg.contains("loaded exeat policy"))
+        }
+    }
 }
 
 /// Answers like planloopd on the Mac: `this-mac` points at a loopback door, which saves the key.
@@ -233,10 +433,10 @@ final class StubProtocol: URLProtocol {
         }
 
         let reply: String
-        if let stubReply {
-            reply = stubReply
-        } else if url.hasSuffix("/v1/devices/this-mac") {
+        if url.hasSuffix("/v1/devices/this-mac") {
             reply = door.map { #"{"sign_in_url":"\#($0)"}"# } ?? #"{"sign_in_url":null}"#
+        } else if let stubReply {
+            reply = stubReply
         } else {
             reply = #"{"agent":"claude","saved":"anthropic","warning":null,"status":{"agent":"claude","signed_in":true,"methods":[],"account":null}}"#
         }
