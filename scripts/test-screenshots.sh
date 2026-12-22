@@ -153,6 +153,167 @@ EOF
 check "iPhone choice is empty when only a foldable exists" "" "$(device iPhone)"
 check "foldable lookup with only a foldable" "DUO" "$(foldable_device iPhone)"
 
+
+# --- Simulator reboot/retry (shoot_ios) ---------------------------------------------
+# These scenarios drive the whole shoot_ios flow through the fake xcrun, which logs every
+# simctl call to $FAKE_LOG. A "dead" simulator fails simctl calls with the CoreSimulator
+# NSMachErrorDomain -308 error (exit 204) until it is shut down and booted again.
+
+cat >"$work/bin/xcrun" <<'EOF'
+#!/bin/bash
+log=${FAKE_LOG:-/dev/null}
+state=${FAKE_STATE:-/dev/null}
+echo "$*" >>"$log"
+dead() { [ -f "$state.dead" ]; }
+mach_died() {
+  echo "An error was encountered processing the command (domain=NSMachErrorDomain, code=-308):" >&2
+  echo "The operation couldn’t be completed. (Mach error -308 - (ipc/mig) server died)" >&2
+  exit 204
+}
+if [ "$1" = simctl ] && [ "$2" = list ] && [ "$3" = devices ]; then
+  cat "$FAKE_DEVICES"
+  exit 0
+fi
+if [ -n "${FAKE_SCENARIO:-}" ] && [ "$1" = simctl ]; then
+  case "$2" in
+    boot) rm -f "$state.dead"; exit 0 ;;
+    bootstatus|install|status_bar|ui|terminate) exit 0 ;;
+    shutdown)
+      # Shutting down clears a dead simulator, and can arm the next failure.
+      rm -f "$state.dead"
+      exit 0 ;;
+    launch)
+      if dead; then mach_died; fi
+      n=$(cat "$state.launches" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$state.launches"
+      if [ "$FAKE_SCENARIO" = launch-dies-once ] && [ "$n" -eq 2 ]; then
+        : >"$state.dead"; mach_died
+      fi
+      echo "com.toddw.Kip: 123"
+      exit 0 ;;
+    io)
+      file=${@: -1}
+      if dead; then mach_died; fi
+      n=$(cat "$state.shots" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$state.shots"
+      case "$FAKE_SCENARIO" in
+        capture-dies-once)
+          if [ "$n" -eq 2 ]; then : >"$state.dead"; mach_died; fi ;;
+        always-dies)
+          : >"$state.dead"; mach_died ;;
+        tiny-once)
+          if [ "$n" -eq 2 ]; then printf '\211PNG' >"$file"; exit 0; fi ;;
+        hang-once)
+          if [ "$n" -eq 2 ]; then sleep 30; fi ;;
+      esac
+      printf '\211PNG\r\n\032\n' >"$file"
+      head -c 2048 /dev/zero | tr '\0' 'x' >>"$file"
+      exit 0 ;;
+  esac
+fi
+if [ "$1" = simctl ] && [ "$2" = io ] && [ "$4" = screenshot ]; then
+  shift 4
+  display=
+  if [[ "${1:-}" == --display=* ]]; then display=${1#--display=}; shift; fi
+  file=$1
+  echo "Detected file type from extension: PNG" >&2
+  case "${FAKE_MODE:-single}" in
+    error)
+      echo "An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):" >&2
+      echo "Unable to lookup in current state: Shutdown" >&2
+      exit 149 ;;
+    duo)
+      if [ -z "$display" ]; then
+        echo "Cannot choose between 2 displays. Specify one with --display:" >&2
+        echo "    --display=3  LCD-1 (primary-1) 2007x2853" >&2
+        echo "    --display=1  LCD (primary) 1398x2034" >&2
+        exit 22
+      fi
+      case " ${FAKE_BAD_DISPLAYS:-} " in
+        *" $display "*) echo "Error: Device does not have a '$display' display port" >&2; exit 22 ;;
+      esac
+      echo "png-of-display-$display" >"$file"
+      exit 0 ;;
+    *)
+      echo "png-of-single-display" >"$file"
+      exit 0 ;;
+  esac
+fi
+echo "fake xcrun: unexpected arguments: $*" >&2
+exit 99
+EOF
+chmod +x "$work/bin/xcrun"
+
+# run_shoot <scenario> [extra env...]: runs shoot_ios in a fresh directory with two screens
+# (so light and dark give 4 captures) and records status, log, and output.
+run_shoot() {
+  local scenario=$1 dir
+  shift
+  dir=$(mktemp -d "$work/shoot.XXXXXX")
+  mkdir -p "$dir/build/DerivedData/Build/Products/Debug-iphonesimulator/Kip.app" "$dir/build/shots"
+  export FAKE_LOG="$dir/simctl.log" FAKE_STATE="$dir/state" FAKE_SCENARIO="$scenario"
+  : >"$FAKE_LOG"
+  rm -f "$FAKE_STATE".*
+  set +e
+  (cd "$dir" && env SCREENSHOTS_SETTLE_SECONDS=0 "$@" bash -c 'SCREENSHOTS_LIB_ONLY=1 source "$1"; shoot_ios iphone SIM list profile' _ "$here/screenshots.sh") >"$dir/out" 2>"$dir/err"
+  shoot_rc=$?
+  set -e
+  shoot_dir=$dir
+}
+count_log() { grep -c -- "$1" "$shoot_dir/simctl.log" || true; }
+shots_written() { find "$shoot_dir/build/shots" -name '*.png' -size +1023c 2>/dev/null | wc -l | tr -d ' '; }
+reboots() { count_log "simctl bootstatus SIM -b"; }
+
+# Happy path: 4 captures, boot once at the start, no reboot.
+run_shoot ok
+check "happy path succeeds" 0 "$shoot_rc"
+check "happy path writes all 4 screenshots" 4 "$(shots_written)"
+check "happy path boots the simulator once" 1 "$(reboots)"
+check "happy path never shuts down before the end" 1 "$(count_log 'simctl shutdown SIM')"
+check "happy path logs no retry" "no" "$(grep -q 'retrying' "$shoot_dir/err" && echo yes || echo no)"
+
+# Transient NSMachErrorDomain -308 / exit 204 on the second capture: reboot and retry, then succeed.
+run_shoot capture-dies-once
+check "transient -308 on capture succeeds after retry" 0 "$shoot_rc"
+check "transient -308 still writes all 4 screenshots" 4 "$(shots_written)"
+check "transient -308 reboots once (initial boot + one reboot)" 2 "$(reboots)"
+check "transient -308 shuts the simulator down before rebooting" 2 "$(count_log 'simctl shutdown SIM')"
+check "transient -308 reinstalls the app after reboot" 2 "$(count_log 'simctl install SIM')"
+check "transient -308 restores the status bar after reboot" 2 "$(count_log 'simctl status_bar SIM override')"
+check "transient -308 restores the appearance after reboot" "yes" "$([ "$(count_log 'simctl ui SIM appearance light')" -ge 2 ] && echo yes || echo no)"
+check "transient -308 error is shown in the log" "yes" "$(grep -q 'server died' "$shoot_dir/err" && echo yes || echo no)"
+check "transient -308 retry is logged" "yes" "$(grep -q 'rebooting the simulator and retrying' "$shoot_dir/err" && echo yes || echo no)"
+order=$(grep -n -E 'simctl (shutdown|boot|bootstatus) SIM' "$shoot_dir/simctl.log" | sed -n '3,5p' | awk '{print $2, $3}' | tr '\n' ';')
+check "reboot order is shutdown, boot, bootstatus" "shutdown SIM;boot SIM;bootstatus SIM;" "$order"
+
+# The simulator dies on a launch instead of a capture.
+run_shoot launch-dies-once
+check "transient -308 on launch succeeds after retry" 0 "$shoot_rc"
+check "transient -308 on launch writes all 4 screenshots" 4 "$(shots_written)"
+check "transient -308 on launch reboots once" 2 "$(reboots)"
+
+# A capture that exits 0 but writes a tiny PNG is retried too.
+run_shoot tiny-once
+check "tiny PNG succeeds after retry" 0 "$shoot_rc"
+check "tiny PNG is replaced by a full screenshot" 4 "$(shots_written)"
+check "tiny PNG reboots once" 2 "$(reboots)"
+
+# A capture that hangs is stopped and retried.
+run_shoot hang-once SCREENSHOTS_SIM_TIMEOUT=2
+check "hung capture succeeds after retry" 0 "$shoot_rc"
+check "hung capture writes all 4 screenshots" 4 "$(shots_written)"
+check "hung capture is logged as stopped" "yes" "$(grep -q 'still running after 2s' "$shoot_dir/err" && echo yes || echo no)"
+
+# Retries exhausted: fails loudly, non-zero, bounded.
+run_shoot always-dies
+check "exhausted retries exit non-zero" "nonzero" "$([ "$shoot_rc" -ne 0 ] && echo nonzero || echo zero)"
+check "exhausted retries stop after 3 attempts (initial boot + 2 reboots)" 3 "$(reboots)"
+check "exhausted retries say giving up" "yes" "$(grep -q 'giving up' "$shoot_dir/err" && echo yes || echo no)"
+check "exhausted retries leave no bad screenshot" 0 "$(shots_written)"
+
+# A custom attempt limit is honored.
+run_shoot always-dies SCREENSHOTS_SIM_ATTEMPTS=2
+check "SCREENSHOTS_SIM_ATTEMPTS=2 exits non-zero" "nonzero" "$([ "$shoot_rc" -ne 0 ] && echo nonzero || echo zero)"
+check "SCREENSHOTS_SIM_ATTEMPTS=2 allows one reboot" 2 "$(reboots)"
+
 if [ "$fails" -ne 0 ]; then
   echo "$fails check(s) failed"
   exit 1

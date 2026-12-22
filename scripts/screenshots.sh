@@ -88,27 +88,195 @@ screenshot() {
   return 1
 }
 
+# Simulator reboot/retry.
+#
+# CoreSimulator sometimes dies mid-run (NSMachErrorDomain code=-308, "(ipc/mig) server died",
+# simctl exit status 204), or a capture fails, hangs, or writes a missing or tiny PNG.
+# When that happens the simulator is shut down and booted again, the app is reinstalled,
+# the status bar and appearance are set again, and the step is retried, up to
+# SCREENSHOTS_SIM_ATTEMPTS tries in all (default 3). If it still fails, the script exits
+# non-zero so the failure stays loud.
+sim_attempts=${SCREENSHOTS_SIM_ATTEMPTS:-3}
+sim_timeout=${SCREENSHOTS_SIM_TIMEOUT:-600}
+min_png_bytes=${SCREENSHOTS_MIN_PNG_BYTES:-1024}
+settle_seconds=${SCREENSHOTS_SETTLE_SECONDS:-4}
+
+# State to restore after a reboot.
+sim_appearance=""
+
+# run_logged <errfile> <cmd...>: runs cmd, copies its stderr to ours and to errfile, lets its
+# stdout through, and returns cmd's status. A command that hangs is stopped after
+# sim_timeout seconds (status 124), together with everything it started.
+run_logged() {
+  local err=$1 pid rc=0 ticks=0 limit monitor=0
+  shift
+  limit=$((sim_timeout * 5))
+  : >"$err"
+  rm -f "$err.rc"
+  # The exit status goes to a file, so a finished child isn't mistaken for a running one
+  # (kill -0 still succeeds on a zombie that hasn't been waited for).
+  # Monitor mode puts the job in its own process group, so a timeout can stop the whole tree.
+  case $- in *m*) ;; *) monitor=1; set -m ;; esac
+  ( rc=0; "$@" 2>"$err" || rc=$?; echo "$rc" >"$err.rc" ) &
+  pid=$!
+  [ "$monitor" -eq 1 ] && set +m
+  while [ ! -f "$err.rc" ]; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      sleep 0.2
+      [ -f "$err.rc" ] || echo 1 >"$err.rc"
+      break
+    fi
+    if [ "$ticks" -ge "$limit" ]; then
+      echo "screenshots: '$*' still running after ${sim_timeout}s; stopping it" >&2
+      kill -TERM -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+      sleep 1
+      kill -KILL -- "-$pid" 2>/dev/null || kill -9 "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      cat "$err" >&2
+      rm -f "$err.rc"
+      return 124
+    fi
+    sleep 0.2
+    ticks=$((ticks + 1))
+  done
+  wait "$pid" 2>/dev/null || true
+  rc=$(cat "$err.rc")
+  cat "$err" >&2
+  rm -f "$err.rc"
+  return "$rc"
+}
+
+# png_ok <file>: the file exists, is at least min_png_bytes long, and starts with the PNG signature.
+png_ok() {
+  local file=$1 size sig
+  [ -s "$file" ] || return 1
+  size=$(stat -f %z "$file" 2>/dev/null || stat -c %s "$file")
+  [ "$size" -ge "$min_png_bytes" ] || return 1
+  sig=$(od -An -tx1 -N8 "$file" | tr -d ' \n')
+  [ "$sig" = "89504e470d0a1a0a" ]
+}
+
+# reboot_simulator <udid>: shutdown, boot, wait for boot, reinstall the app, and restore the
+# status bar override and the appearance. Returns non-zero if the simulator doesn't come
+# back or the app or its display settings can't be restored.
+reboot_simulator() {
+  local udid=$1 err rc=0
+  echo "screenshots: shutting down and rebooting simulator $udid" >&2
+  err=$(mktemp)
+  run_logged "$err" xcrun simctl terminate "$udid" "$bundle" >/dev/null 2>&1 || true
+  run_logged "$err" xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+  run_logged "$err" xcrun simctl boot "$udid" >&2 || true
+  run_logged "$err" xcrun simctl bootstatus "$udid" -b >&2 || { echo "screenshots: simulator $udid didn't boot again" >&2; rc=1; }
+  if [ "$rc" -eq 0 ]; then
+    run_logged "$err" xcrun simctl install "$udid" "$ios_app" >&2 || { echo "screenshots: couldn't reinstall the app on $udid" >&2; rc=1; }
+  fi
+  if [ "$rc" -eq 0 ]; then
+    run_logged "$err" xcrun simctl status_bar "$udid" override --time 9:41 --dataNetwork wifi --wifiMode active \
+      --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100 >&2 \
+      || { echo "screenshots: couldn't restore the status bar on $udid" >&2; rc=1; }
+  fi
+  if [ "$rc" -eq 0 ] && [ -n "$sim_appearance" ]; then
+    run_logged "$err" xcrun simctl ui "$udid" appearance "$sim_appearance" >&2 \
+      || { echo "screenshots: couldn't restore the $sim_appearance appearance on $udid" >&2; rc=1; }
+  fi
+  rm -f "$err"
+  return "$rc"
+}
+
+# with_sim_retry <udid> <what> <function> [args...]: calls the function; if it fails, reboots
+# the simulator and tries again, up to sim_attempts tries. Returns non-zero when all fail.
+# A reboot that fails uses up the next try.
+with_sim_retry() {
+  local udid=$1 what=$2 attempt=1 rc=0
+  shift 2
+  while :; do
+    rc=0
+    "$@" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      return 0
+    fi
+    if [ "$attempt" -ge "$sim_attempts" ]; then
+      echo "screenshots: $what failed on simulator $udid (status $rc) after $attempt attempt(s); giving up" >&2
+      return "$rc"
+    fi
+    echo "screenshots: $what failed on simulator $udid (status $rc), attempt $attempt of $sim_attempts; rebooting the simulator and retrying" >&2
+    attempt=$((attempt + 1))
+    if ! reboot_simulator "$udid"; then
+      if [ "$attempt" -ge "$sim_attempts" ]; then
+        echo "screenshots: rebooting simulator $udid failed, attempt $attempt of $sim_attempts; giving up" >&2
+        return 1
+      fi
+      echo "screenshots: rebooting simulator $udid failed, attempt $attempt of $sim_attempts; trying the reboot again" >&2
+      attempt=$((attempt + 1))
+    fi
+  done
+}
+
+prepare_sim() {
+  local udid=$1 err rc=0
+  err=$(mktemp)
+  run_logged "$err" xcrun simctl boot "$udid" >/dev/null 2>&1 || true
+  run_logged "$err" xcrun simctl bootstatus "$udid" -b || rc=$?
+  if [ "$rc" -eq 0 ]; then run_logged "$err" xcrun simctl install "$udid" "$ios_app" || rc=$?; fi
+  if [ "$rc" -eq 0 ]; then
+    run_logged "$err" xcrun simctl status_bar "$udid" override --time 9:41 --dataNetwork wifi --wifiMode active \
+      --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100 || rc=$?
+  fi
+  rm -f "$err"
+  return "$rc"
+}
+
+set_appearance() {
+  local udid=$1 appearance=$2 err rc=0
+  err=$(mktemp)
+  run_logged "$err" xcrun simctl ui "$udid" appearance "$appearance" || rc=$?
+  rm -f "$err"
+  return "$rc"
+}
+
+# capture_screen <udid> <screen> <file>: relaunch the app on that demo screen and capture it.
+# Fails if launching fails or the PNG is missing, empty, tiny, or not a PNG.
+capture_screen() {
+  local udid=$1 screen=$2 file=$3 err rc=0
+  err=$(mktemp)
+  rm -f "$file"
+  run_logged "$err" xcrun simctl terminate "$udid" "$bundle" >/dev/null 2>&1 || true
+  run_logged "$err" env SIMCTL_CHILD_KIP_DEMO=1 SIMCTL_CHILD_KIP_DEMO_SCREEN="$screen" \
+    xcrun simctl launch "$udid" "$bundle" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    sleep "$settle_seconds"
+    run_logged "$err" screenshot "$udid" "$file" || rc=$?
+  fi
+  if [ "$rc" -eq 0 ] && ! png_ok "$file"; then
+    echo "screenshots: $file is missing, empty, or not a usable PNG after capture" >&2
+    rc=1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$file"
+  fi
+  rm -f "$err"
+  return "$rc"
+}
+
 shoot_ios() {
   local name=$1 udid=$2
   shift 2
   echo "== $name ($udid)"
-  xcrun simctl boot "$udid" 2>/dev/null || true
-  xcrun simctl bootstatus "$udid" -b
-  xcrun simctl install "$udid" "$ios_app"
-  xcrun simctl status_bar "$udid" override --time 9:41 --dataNetwork wifi --wifiMode active \
-    --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
+  sim_appearance=""
+  local rc=0 err
+  with_sim_retry "$udid" "preparing the simulator" prepare_sim "$udid" || return $?
   for appearance in light dark; do
-    xcrun simctl ui "$udid" appearance "$appearance"
+    sim_appearance=$appearance
+    with_sim_retry "$udid" "setting the $appearance appearance" set_appearance "$udid" "$appearance" || return $?
     for screen in "$@"; do
-      xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
-      SIMCTL_CHILD_KIP_DEMO=1 SIMCTL_CHILD_KIP_DEMO_SCREEN="$screen" \
-        xcrun simctl launch "$udid" "$bundle" >/dev/null
-      sleep 4
-      screenshot "$udid" "$out/$name-$screen-$appearance.png"
+      with_sim_retry "$udid" "capturing $name-$screen-$appearance" capture_screen "$udid" "$screen" "$out/$name-$screen-$appearance.png" || return $?
     done
   done
-  xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
-  xcrun simctl shutdown "$udid" || true
+  err=$(mktemp)
+  run_logged "$err" xcrun simctl terminate "$udid" "$bundle" >/dev/null 2>&1 || true
+  run_logged "$err" xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+  rm -f "$err"
+  return "$rc"
 }
 
 main() {
