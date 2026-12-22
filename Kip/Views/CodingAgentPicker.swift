@@ -6,14 +6,21 @@ import SwiftUI
 /// want. Grok Build is ticked, so one click on Add gets you going. Only the ones you pick are
 /// downloaded and kept up to date; Settings has the same list for later.
 struct CodingAgentPicker: View {
+    private struct SignInTarget: Identifiable {
+        let agent: CodingAgent
+        let preferredMethod: String?
+        var id: String { agent.id }
+    }
+
     @Environment(ChatStore.self) private var store
+    @Environment(LocalServicesController.self) private var services: LocalServicesController?
     @Environment(\.dismiss) private var dismiss
 
     @State var list: CodingAgentList
     @State private var picked: Set<String>
     @State private var started = false
     @State private var problem: String?
-    @State private var signingIn: CodingAgent?
+    @State private var signingInTarget: SignInTarget?
 
     /// Set once you've added agents or chosen Not Now, so the list doesn't come back.
     static let shownKey = "codingAgentPickerShown"
@@ -71,10 +78,13 @@ struct CodingAgentPicker: View {
         }
         .padding(24)
         .frame(width: 500)
-        .sheet(item: $signingIn) { agent in
-            SignInSheet(agent: agent) {
-                Task { if let fresh = try? await store.codingAgents() { list = fresh } }
-            }
+        .sheet(item: $signingInTarget) { target in
+            SignInSheet(agent: target.agent, preferredMethod: target.preferredMethod, done: {
+                Task {
+                    if let fresh = try? await store.codingAgents() { list = fresh }
+                    await store.refreshModels()
+                }
+            })
             .environment(store)
         }
         .task(id: started && list.isAdding) {
@@ -83,7 +93,11 @@ struct CodingAgentPicker: View {
                 try? await Task.sleep(for: .seconds(3))
                 guard let fresh = try? await store.codingAgents() else { return }
                 list = fresh
-                if !fresh.isAdding { return }
+                if !fresh.isAdding {
+                    await services?.reloadExeatIfPoliciesChanged()
+                    await store.refreshModels()
+                    return
+                }
             }
         }
     }
@@ -143,13 +157,27 @@ struct CodingAgentPicker: View {
             .accessibilityIdentifier("coding-agent-\(agent.id)")
             Spacer()
             if started, picked.contains(agent.id) || agent.added, agent.state != .failed {
-                if agent.signedIn {
+                if agent.subscriptionSignedIn == true {
+                    Text("Signed In")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if agent.hasAPIKeyOnly {
+                    Text("API Key Set")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Sign In…") {
+                        signingInTarget = SignInTarget(agent: agent, preferredMethod: agent.preferredSignInMethodID)
+                    }
+                    .accessibilityLabel("Sign in to \(agent.name)")
+                } else if agent.hasAnyAuth {
                     Text("Signed In")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    Button("Sign In…") { signingIn = agent }
-                        .accessibilityLabel("Sign in to \(agent.name)")
+                    Button("Sign In…") {
+                        signingInTarget = SignInTarget(agent: agent, preferredMethod: agent.preferredSignInMethodID)
+                    }
+                    .accessibilityLabel("Sign in to \(agent.name)")
                 }
             }
             switch agent.state {
@@ -180,6 +208,8 @@ struct CodingAgentPicker: View {
                 }
             }
             if let fresh = try? await store.codingAgents() { list = fresh }
+            await services?.reloadExeatIfPoliciesChanged()
+            await store.refreshModels()
         }
     }
 

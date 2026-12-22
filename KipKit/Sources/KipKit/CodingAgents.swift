@@ -25,6 +25,7 @@ public struct CodingAgent: Decodable, Identifiable, Hashable, Sendable {
     public var checked: Bool
     public var added: Bool
     public var signedIn: Bool
+    public var subscriptionSignedIn: Bool?
     /// The agent that works on a task when nobody names one.
     public var isDefault: Bool
     public var state: State
@@ -34,13 +35,14 @@ public struct CodingAgent: Decodable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, name, description, kind, checked, added
         case signedIn = "signed_in"
+        case subscriptionSignedIn = "subscription_signed_in"
         case isDefault = "default"
         case state, error
     }
 
     public init(
         id: String, name: String, summary: String = "", kind: Kind = .builtIn, checked: Bool = true,
-        added: Bool = false, signedIn: Bool = false, isDefault: Bool = false,
+        added: Bool = false, signedIn: Bool = false, subscriptionSignedIn: Bool? = nil, isDefault: Bool = false,
         state: State = .notAdded, problem: String? = nil
     ) {
         self.id = id
@@ -50,6 +52,7 @@ public struct CodingAgent: Decodable, Identifiable, Hashable, Sendable {
         self.checked = checked
         self.added = added
         self.signedIn = signedIn
+        self.subscriptionSignedIn = subscriptionSignedIn
         self.isDefault = isDefault
         self.state = state
         self.problem = problem
@@ -64,6 +67,7 @@ public struct CodingAgent: Decodable, Identifiable, Hashable, Sendable {
         checked = try c.decodeIfPresent(Bool.self, forKey: .checked) ?? false
         added = try c.decodeIfPresent(Bool.self, forKey: .added) ?? false
         signedIn = try c.decodeIfPresent(Bool.self, forKey: .signedIn) ?? false
+        subscriptionSignedIn = try c.decodeIfPresent(Bool.self, forKey: .subscriptionSignedIn)
         isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
         let raw = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
         state = State(rawValue: raw) ?? (added ? .added : .notAdded)
@@ -72,6 +76,21 @@ public struct CodingAgent: Decodable, Identifiable, Hashable, Sendable {
 
     /// Ticked in the first-launch list: the default agent, and any that's already here.
     public var startsPicked: Bool { isDefault || added || state == .adding }
+
+    /// Whether the agent has any form of authentication (API key/access token or subscription).
+    public var hasAnyAuth: Bool { signedIn || subscriptionSignedIn == true }
+
+    /// Signed in with an API key only while subscription sign-in is explicitly off.
+    public var hasAPIKeyOnly: Bool { signedIn && subscriptionSignedIn == false }
+
+    /// The browser/subscription sign-in method id for this agent, when applicable.
+    public var preferredSignInMethodID: String? {
+        if id == "grok" { return "grok-account" }
+        if subscriptionSignedIn != nil || ["claude", "agy", "codex"].contains(id) {
+            return "\(id)-subscription"
+        }
+        return nil
+    }
 }
 
 /// `GET /v1/coding-agents`: `{agents: [...], default: "grok"}`.

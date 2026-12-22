@@ -38,4 +38,45 @@ final class CodingAgentTests: XCTestCase {
         XCTAssertEqual(agent.state, .notAdded)
         XCTAssertFalse(agent.checked)
     }
+
+    func testSubscriptionSignedInVsSignedInAndHasAnyAuth() throws {
+        let json = #"""
+        {"agents":[
+          {"id":"claude","name":"Claude Code","kind":"built-in","added":true,"signed_in":true,"subscription_signed_in":false,"state":"added"},
+          {"id":"codex","name":"Codex","kind":"built-in","added":true,"signed_in":false,"subscription_signed_in":true,"state":"added"},
+          {"id":"agy","name":"Antigravity","kind":"built-in","added":true,"signed_in":false,"subscription_signed_in":false,"state":"added"},
+          {"id":"grok","name":"Grok Build","kind":"built-in","added":true,"signed_in":true,"state":"added"}
+        ]}
+        """#
+        let list = try JSONDecoder().decode(CodingAgentList.self, from: Data(json.utf8))
+        let byID = Dictionary(uniqueKeysWithValues: list.agents.map { ($0.id, $0) })
+
+        let claude = try XCTUnwrap(byID["claude"])
+        XCTAssertTrue(claude.signedIn)
+        XCTAssertEqual(claude.subscriptionSignedIn, false)
+        XCTAssertTrue(claude.hasAnyAuth)
+        XCTAssertTrue(claude.hasAPIKeyOnly)
+        XCTAssertEqual(claude.preferredSignInMethodID, "claude-subscription")
+
+        let codex = try XCTUnwrap(byID["codex"])
+        XCTAssertFalse(codex.signedIn)
+        XCTAssertEqual(codex.subscriptionSignedIn, true)
+        XCTAssertTrue(codex.hasAnyAuth)
+        XCTAssertFalse(codex.hasAPIKeyOnly)
+        XCTAssertEqual(codex.preferredSignInMethodID, "codex-subscription")
+
+        let agy = try XCTUnwrap(byID["agy"])
+        XCTAssertFalse(agy.signedIn)
+        XCTAssertEqual(agy.subscriptionSignedIn, false)
+        XCTAssertFalse(agy.hasAnyAuth)
+        XCTAssertFalse(agy.hasAPIKeyOnly)
+        XCTAssertEqual(agy.preferredSignInMethodID, "agy-subscription")
+
+        let grok = try XCTUnwrap(byID["grok"])
+        XCTAssertTrue(grok.signedIn)
+        XCTAssertNil(grok.subscriptionSignedIn)
+        XCTAssertTrue(grok.hasAnyAuth)
+        XCTAssertFalse(grok.hasAPIKeyOnly)
+        XCTAssertEqual(grok.preferredSignInMethodID, "grok-account")
+    }
 }

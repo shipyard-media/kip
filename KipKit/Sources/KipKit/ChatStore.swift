@@ -50,6 +50,8 @@ public final class ChatStore {
     /// The last run stopped at today's usage limit, shown under the conversation with a way to
     /// raise it, until you send again.
     public private(set) var limitHits: [String: UsageLimitHit] = [:]
+    /// The last send or run stopped because a coding agent subscription is not signed in.
+    public private(set) var reauthNeeded: [String: SubscriptionSignInRequirement] = [:]
     public private(set) var profile: UserProfile?
     /// A profile event can arrive while a GET is waiting for its response.
     private var profileRevision = 0
@@ -116,6 +118,8 @@ public final class ChatStore {
     /// The models your Mac can answer with, and the app-wide default. Empty with a Mac whose
     /// agent can't change models from here.
     public private(set) var modelList = ModelList(models: [], defaultAlias: nil)
+    /// Latest coding agents list fetched on this session, used to reconcile subscription auth state.
+    public private(set) var codingAgentsCache: CodingAgentList?
     /// Switch cards the agent offered, by conversation, until you tap Switch or Not Now.
     public private(set) var modelOffers: [String: [ModelOffer]] = [:]
     /// The model picked for a new message before it's sent. nil: the default.
@@ -276,6 +280,11 @@ public final class ChatStore {
         opened = []
         approvals = []
         timedOut = []
+        runErrors = [:]
+        limitHits = [:]
+        reauthNeeded = [:]
+        codingAgentsCache = nil
+        modelList = ModelList(models: [], defaultAlias: nil)
         toolClosedMessages = []
         subscriptionAgentRuns = []
         agentStreamedMessages = []
@@ -399,7 +408,10 @@ public final class ChatStore {
 
     public func codingAgents() async throws -> CodingAgentList {
         guard let service else { throw AgentError.notConnected }
-        return try await service.codingAgents()
+        let list = try await service.codingAgents()
+        codingAgentsCache = list
+        modelList = modelList.reconciling(codingAgents: list)
+        return list
     }
 
     public func addCodingAgent(_ id: String) async throws {
@@ -453,8 +465,16 @@ public final class ChatStore {
         try await macService().startAccountSignIn(id, method: method)
     }
 
+    public func submitSignInCode(_ id: String, method: String, code: String) async throws -> SignInStatus {
+        try await macService().submitSignInCode(id, method: method, code: code)
+    }
+
     public func signOut(_ id: String, method: String) async throws -> SignInChange {
-        try await macService().signOut(id, method: method)
+        try await signOut(id, method: method, cancelOnly: false)
+    }
+
+    public func signOut(_ id: String, method: String, cancelOnly: Bool) async throws -> SignInChange {
+        try await macService().signOut(id, method: method, cancelOnly: cancelOnly)
     }
 
     /// Forgets the token and stops listening.
@@ -479,6 +499,11 @@ public final class ChatStore {
         verifiedHTMLPaths = [:]
         approvals = []
         timedOut = []
+        runErrors = [:]
+        limitHits = [:]
+        reauthNeeded = [:]
+        codingAgentsCache = nil
+        modelList = ModelList(models: [], defaultAlias: nil)
         activeRuns = [:]
         activity = [:]
         opened = []
@@ -568,7 +593,7 @@ public final class ChatStore {
     /// Moves a conversation to another model from its next message on; nil follows the default
     /// again. With no conversation yet, it applies to the new message once it's sent.
     public func setModel(_ alias: String?, for conv: String?) async {
-        if let alias, let chosen = modelList.model(alias), !chosen.available {
+        if let alias, let chosen = modelList.model(alias), !chosen.effectiveAvailable {
             return
         }
         guard let rawConv = conv else {
@@ -582,6 +607,7 @@ public final class ChatStore {
         modelOffers[conv] = nil
         do {
             try await service.setModel(alias, for: conv)
+            reauthNeeded[conv] = nil
         } catch {
             if let j = conversations.firstIndex(where: { $0.id == conv }) { conversations[j].alias = before }
             alert = message(for: error)
@@ -590,7 +616,7 @@ public final class ChatStore {
 
     /// The model new conversations start with, on every paired device.
     public func setDefaultModel(_ alias: String) async {
-        if let chosen = modelList.model(alias), !chosen.available {
+        if let chosen = modelList.model(alias), !chosen.effectiveAvailable {
             return
         }
         guard let service else { return }
@@ -696,7 +722,74 @@ public final class ChatStore {
         if !busy { optimisticWorkingConversations.insert(conv) }
         scheduleSlowSending(for: again.id, in: conv)
         runErrors[conv] = nil
+        reauthNeeded[conv] = nil
         await deliver(again.id, in: conv, mode: .auto)
+    }
+
+    /// Refreshes available models and retries the turn blocked by reauthNeeded[conv].
+    ///
+    /// Only a message that never reached your Mac (a sync 409, left as failed) is sent
+    /// again. A turn that failed mid-run (async SSE error) was already saved by your Mac, so
+    /// sending it again would add a duplicate turn; instead its bubble becomes Not Delivered
+    /// so you can tap Try Again yourself. If the blocked turn can't be found, nothing is
+    /// re-sent. reauthNeeded[conv] is only cleared once the retry is committed, or once you
+    /// have moved on by sending something newer, so an aborted retry never hides the card.
+    public func retryAfterReauth(in conv: String) async {
+        let conv = resolvedConversationID(conv)
+        guard let req = reauthNeeded[conv] else { return }
+
+        let snapshotIDs = (messages[conv] ?? []).map(\.id)
+        let list = messages[conv] ?? []
+        let target: ChatMessage?
+        if let messageID = req.messageID {
+            target = list.first { $0.id == messageID && $0.role == .user }
+        } else if let run = req.run {
+            target = request(for: run, in: conv)
+        } else {
+            target = nil
+        }
+
+        await refreshModels()
+
+        guard resolvedConversationID(conv) == conv else { return }
+        guard reauthNeeded[conv] == req else { return }
+        guard let target,
+              let currentMessages = messages[conv],
+              currentMessages.map(\.id) == snapshotIDs,
+              let current = currentMessages.first(where: { $0.id == target.id }) else {
+            // Couldn't find the blocked turn, or a newer message arrived while refreshing.
+            // If you sent something newer yourself, you've moved on: hide the card.
+            if let target,
+               let currentMessages = messages[conv],
+               let i = currentMessages.firstIndex(where: { $0.id == target.id }),
+               currentMessages[(i + 1)...].contains(where: { $0.role == .user }) {
+                reauthNeeded[conv] = nil
+            } else if target == nil,
+                      let currentMessages = messages[conv],
+                      currentMessages.map(\.id) != snapshotIDs {
+                reauthNeeded[conv] = nil
+            }
+            return
+        }
+
+        if case .failed = current.status {
+            reauthNeeded[conv] = nil
+            runErrors[conv] = nil
+            await retry(current, in: conv)
+            return
+        }
+
+        // Already saved by your Mac (async SSE failure): don't re-POST automatically.
+        reauthNeeded[conv] = nil
+        runErrors[conv] = nil
+        update(current.id, in: conv) {
+            $0.status = .failed(String(localized: "Signed in. Tap Try Again to send this again."))
+        }
+    }
+
+    /// Reloads the models your Mac can answer with.
+    public func refreshModels() async {
+        await loadModels()
     }
 
     /// Switch on the agent's card.
@@ -715,7 +808,16 @@ public final class ChatStore {
 
     private func loadModels() async {
         guard let service, agent?.capabilities.contains("model_choice") == true else { return }
-        if let list = try? await service.models() { modelList = list }
+        async let modelsTask = service.models()
+        let freshAgents = try? await service.codingAgents()
+        if let freshAgents {
+            codingAgentsCache = freshAgents
+        }
+        if let list = try? await modelsTask {
+            modelList = list.reconciling(codingAgents: freshAgents ?? codingAgentsCache)
+        } else if let freshAgents {
+            modelList = modelList.reconciling(codingAgents: freshAgents)
+        }
     }
 
     // MARK: Reminders and scheduled tasks
@@ -1032,6 +1134,7 @@ public final class ChatStore {
         scheduleSlowSending(for: local.id, in: conv)
         runErrors[conv] = nil
         limitHits[conv] = nil
+        reauthNeeded[conv] = nil
         timedOut.removeAll { $0.conv == conv }
         bump(conv, title: title)
         return local.id
@@ -1302,6 +1405,14 @@ public final class ChatStore {
             applyReceipt(receipt, to: id, in: conv, clientMessageID: local.clientMessageID)
         } catch {
             clearSlowSending(for: id)
+            if case AgentError.subscriptionSignInRequired(let agent, let raw) = error {
+                reauthNeeded[conv] = SubscriptionSignInRequirement(
+                    agent: agent,
+                    message: raw,
+                    run: nil,
+                    messageID: id
+                )
+            }
             let isConflict = (error as? AgentError) == .clientMessageIDConflict
             update(id, in: conv) {
                 // SSE (or a history reload) may already have confirmed this message while the
@@ -1521,6 +1632,7 @@ public final class ChatStore {
         scheduleSlowSending(for: again.id, in: conv)
         runErrors[conv] = nil
         limitHits[conv] = nil
+        reauthNeeded[conv] = nil
         if isLocalConversation(conv) {
             if let existing = pendingCreations[conv] {
                 if let realID = await existing.value {
@@ -1945,6 +2057,7 @@ public final class ChatStore {
         activity[conv] = nil
         runErrors[conv] = nil
         limitHits[conv] = nil
+        reauthNeeded[conv] = nil
         approvals.removeAll { $0.conv == conv }
         activityAgent[conv] = nil
         timedOut.removeAll { $0.conv == conv }
@@ -2485,6 +2598,7 @@ public final class ChatStore {
                 if !promoted {
                     runErrors[run.conv] = nil
                     limitHits[run.conv] = nil
+                    reauthNeeded[run.conv] = nil
                 }
                 queuedRuns.remove(run.id)
                 if var list = messages[run.conv] {
@@ -2536,6 +2650,8 @@ public final class ChatStore {
                     if let hit = run.limit {
                         limitHits[run.conv] = hit
                         Task { await refreshUsage() }
+                    } else if let req = run.subscriptionSignInRequirement {
+                        reauthNeeded[run.conv] = req
                     } else if run.state == "error" {
                         runErrors[run.conv] = AgentWords.error(run.error ?? "")
                     }

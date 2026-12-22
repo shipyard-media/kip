@@ -33,6 +33,8 @@ public enum ExeatPlanloopPolicy {
     public static let managedPolicyFileName = "planloop.yaml"
     /// The policy the sandbox daemon loads by default.
     public static let defaultPolicyFileName = "claude.yaml"
+    /// Additional built-in subscription agent policies loaded alongside the primary policy.
+    public static let companionPolicyFileNames = ["agy.yaml", "codex.yaml"]
     /// First line of a policy file written by Kip.
     public static let managedHeader = "# Written by Kip: the sandbox policy for the local agent (planloopd)."
     /// The legacy name exeat still accepts for the planloopd client.
@@ -40,6 +42,19 @@ public enum ExeatPlanloopPolicy {
 
     /// Checks a candidate policy file. Returns true when the sandbox accepts it.
     public typealias PolicyValidator = @Sendable (_ candidate: URL) -> Bool
+    /// Checks a multi-policy list (`exeat policy check --policy <p1> --policy <p2> ...`).
+    public typealias MultiPolicyValidator = @Sendable (_ candidates: [URL]) -> Bool
+
+    /// Outcome of preparing a multi-policy list for exeat.
+    public enum MultiPolicyPreparationResult: Equatable, Sendable {
+        case ready([URL])
+        case failed(String)
+
+        public var urls: [URL]? {
+            if case .ready(let urls) = self { return urls }
+            return nil
+        }
+    }
 
     /// Outcome of preparing the sandbox policy.
     public enum PolicyPreparationResult: Equatable, Sendable {
@@ -52,6 +67,13 @@ public enum ExeatPlanloopPolicy {
         public var url: URL? {
             if case .ready(let url) = self { return url }
             return nil
+        }
+
+        var multiResult: MultiPolicyPreparationResult {
+            switch self {
+            case .ready(let url): return .ready([url])
+            case .failed(let reason): return .failed(reason)
+            }
         }
     }
 
@@ -172,32 +194,279 @@ public enum ExeatPlanloopPolicy {
     }
 
     #if os(macOS)
+    /// Probes `exeat daemon --help` (falling back to `exeat --help`) for `--policy-dir`,
+    /// which PR #50 added alongside repeatable `--policy`. Older exeat binaries silently keep
+    /// only the last `--policy` flag and exit 0, so `policy check` alone is not reliable.
+    public static func supportsMultiPolicy(executable: URL, timeout: TimeInterval = 5) -> Bool {
+        for args in [["daemon", "--help"], ["--help"]] {
+            if let output = runOutput(executable: executable, arguments: args, timeout: timeout),
+               output.contains("--policy-dir") {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Runs the sandbox's own policy check on a file: exeat policy check --policy <file>.
     public static func exeatPolicyValidator(executable: URL, timeout: TimeInterval = 10) -> PolicyValidator {
         { candidate in
-            let process = Process()
-            process.executableURL = executable
-            process.arguments = ["policy", "check", "--policy", candidate.path]
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            process.standardInput = FileHandle.nullDevice
-            do {
-                try process.run()
-            } catch {
-                return false
-            }
-            let deadline = Date().addingTimeInterval(timeout)
-            while process.isRunning && Date() < deadline {
-                usleep(20_000)
-            }
-            if process.isRunning {
-                process.terminate()
-                return false
-            }
-            return process.terminationStatus == 0
+            runPolicyCheck(executable: executable, candidates: [candidate], timeout: timeout)
         }
     }
+
+    /// Verifies multi-policy support via `--policy-dir` help-probe first, then runs
+    /// `exeat policy check --policy <p1> --policy <p2> ...` and returns true when exit == 0.
+    public static func exeatMultiPolicyValidator(executable: URL, timeout: TimeInterval = 10) -> MultiPolicyValidator {
+        { candidates in
+            guard !candidates.isEmpty else { return false }
+            if candidates.count > 1, !supportsMultiPolicy(executable: executable, timeout: min(timeout, 5)) {
+                return false
+            }
+            return runPolicyCheck(executable: executable, candidates: candidates, timeout: timeout)
+        }
+    }
+
+    private static func runPolicyCheck(executable: URL, candidates: [URL], timeout: TimeInterval) -> Bool {
+        guard !candidates.isEmpty else { return false }
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["policy", "check"] + candidates.flatMap { ["--policy", $0.path] }
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return false
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning && Date() < deadline {
+            usleep(20_000)
+        }
+        if process.isRunning {
+            process.terminate()
+            return false
+        }
+        return process.terminationStatus == 0
+    }
+
+    private static func runOutput(executable: URL, arguments: [String], timeout: TimeInterval) -> String? {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        process.standardInput = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        final class DataBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var data = Data()
+            func append(_ chunk: Data) { lock.withLock { data.append(chunk) } }
+            func value() -> Data { lock.withLock { data } }
+        }
+        let box = DataBox()
+        let group = DispatchGroup()
+        let outHandle = outPipe.fileHandleForReading
+        let errHandle = errPipe.fileHandleForReading
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            box.append(outHandle.readDataToEndOfFile())
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            box.append(errHandle.readDataToEndOfFile())
+            group.leave()
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning && Date() < deadline {
+            usleep(20_000)
+        }
+        if process.isRunning {
+            process.terminate()
+            return nil
+        }
+        _ = group.wait(timeout: .now() + 1)
+        return String(data: box.value(), encoding: .utf8)
+    }
     #endif
+
+    /// Finds present, regular, valid, subscription-free companion policy files (`agy.yaml`, `codex.yaml`).
+    /// Symlinks are skipped via `attributesOfItem` (`lstat`) and never followed.
+    public static func companionPolicies(
+        stateDir: URL,
+        fileManager: FileManager = .default
+    ) -> [URL] {
+        let dir = policiesDirectory(stateDir: stateDir)
+        var result: [URL] = []
+        for name in companionPolicyFileNames {
+            let url = dir.appendingPathComponent(name, isDirectory: false)
+            guard let attrs = try? fileManager.attributesOfItem(atPath: url.path),
+                  (attrs[.type] as? FileAttributeType) == .typeRegular else {
+                continue
+            }
+            guard let data = try? Data(contentsOf: url),
+                  let text = String(data: data, encoding: .utf8),
+                  parseRoot(text) != nil,
+                  subscriptionFree(text) else {
+                continue
+            }
+            result.append(url)
+        }
+        return result
+    }
+
+    #if os(macOS)
+    /// Prepares `[primary]` plus validated companion policies (`agy.yaml`, `codex.yaml`), falling
+    /// back cleanly to `[primary]` if the exeat binary does not advertise `--policy-dir` or rejects
+    /// multiple `--policy` flags.
+    public static func prepareMultiPolicy(
+        stateDir: URL,
+        executable: URL,
+        fileManager: FileManager = .default
+    ) -> MultiPolicyPreparationResult {
+        guard supportsMultiPolicy(executable: executable) else {
+            return prepare(stateDir: stateDir, fileManager: fileManager, validator: exeatPolicyValidator(executable: executable))
+                .multiResult
+        }
+        return prepareMultiPolicy(
+            stateDir: stateDir,
+            fileManager: fileManager,
+            validator: exeatPolicyValidator(executable: executable),
+            multiValidator: exeatMultiPolicyValidator(executable: executable)
+        )
+    }
+    #endif
+
+    /// Testable multi-policy preparation entrypoint.
+    public static func prepareMultiPolicy(
+        stateDir: URL,
+        fileManager: FileManager = .default,
+        validator: PolicyValidator? = nil,
+        multiValidator: MultiPolicyValidator? = nil
+    ) -> MultiPolicyPreparationResult {
+        switch prepare(stateDir: stateDir, fileManager: fileManager, validator: validator) {
+        case .failed(let reason):
+            return .failed(reason)
+        case .ready(let primary):
+            let rawCompanions = companionPolicies(stateDir: stateDir, fileManager: fileManager)
+            let companions = compatibleCompanions(primary: primary, candidates: rawCompanions)
+            guard !companions.isEmpty else {
+                return .ready([primary])
+            }
+            let combined = [primary] + companions
+            if let multiValidator {
+                if multiValidator(combined) {
+                    return .ready(combined)
+                }
+                if companions.count > 1 {
+                    let individuallyValid = companions.filter { multiValidator([primary, $0]) }
+                    if !individuallyValid.isEmpty && multiValidator([primary] + individuallyValid) {
+                        return .ready([primary] + individuallyValid)
+                    }
+                }
+                return .ready([primary])
+            }
+            return .ready(combined)
+        }
+    }
+
+    /// Filters out companion policies whose `secrets` or `hosts` definitions conflict with `primary`.
+    private static func compatibleCompanions(primary: URL, candidates: [URL]) -> [URL] {
+        guard !candidates.isEmpty,
+              let primaryData = try? Data(contentsOf: primary),
+              let primaryText = String(data: primaryData, encoding: .utf8),
+              let primaryRoot = parseRoot(primaryText) else {
+            return candidates
+        }
+        return candidates.filter { candidate in
+            guard let data = try? Data(contentsOf: candidate),
+                  let text = String(data: data, encoding: .utf8),
+                  let companionRoot = parseRoot(text) else {
+                return false
+            }
+            return !policiesConflict(primaryRoot, companionRoot)
+        }
+    }
+
+    static func policiesConflict(_ primary: Node, _ companion: Node) -> Bool {
+        let primarySecrets = normalizedSecrets(in: primary)
+        let companionSecrets = normalizedSecrets(in: companion)
+        for (id, cSecret) in companionSecrets {
+            if let pSecret = primarySecrets[id], pSecret != cSecret {
+                return true
+            }
+        }
+        let primaryHosts = normalizedHosts(in: primary)
+        let companionHosts = normalizedHosts(in: companion)
+        for (host, cHost) in companionHosts {
+            if let pHost = primaryHosts[host], pHost != cHost {
+                return true
+            }
+        }
+        return false
+    }
+
+    private struct NormalizedSecret: Equatable {
+        let env: String
+        let alsoEnv: [String]
+        let header: String
+        let prefix: String
+        let hosts: [String]
+        let kind: String
+        let optional: Bool
+    }
+
+    private struct NormalizedHost: Equatable {
+        let action: String
+        let upstream: String
+        let description: String
+    }
+
+    private static func normalizedSecrets(in root: Node) -> [String: NormalizedSecret] {
+        guard let seq = root["secrets"]?.sequence else { return [:] }
+        var map: [String: NormalizedSecret] = [:]
+        for item in seq {
+            guard let m = item.mapping, let id = stringValue(m["id"]) else { continue }
+            let env = stringValue(m["env"]) ?? ""
+            let alsoEnv = (m["also_env"]?.sequence ?? []).compactMap(stringValue)
+            let header = (stringValue(m["header"]) ?? "").lowercased()
+            let prefix = stringValue(m["prefix"]) ?? ""
+            let hosts = (m["hosts"]?.sequence ?? []).compactMap { stringValue($0)?.lowercased() }
+            let rawKind = stringValue(m["kind"]) ?? ""
+            let kind = rawKind.isEmpty ? "api-key" : rawKind
+            let optional = m["optional"]?.bool ?? false
+            map[id] = NormalizedSecret(
+                env: env,
+                alsoEnv: alsoEnv,
+                header: header,
+                prefix: prefix,
+                hosts: hosts,
+                kind: kind,
+                optional: optional
+            )
+        }
+        return map
+    }
+
+    private static func normalizedHosts(in root: Node) -> [String: NormalizedHost] {
+        guard let seq = root["hosts"]?.sequence else { return [:] }
+        var map: [String: NormalizedHost] = [:]
+        for item in seq {
+            guard let m = item.mapping, let host = stringValue(m["host"])?.lowercased(), !host.hasPrefix("*.") else { continue }
+            let action = (stringValue(m["action"]) ?? "").lowercased()
+            let upstream = stringValue(m["upstream"]) ?? ""
+            let description = stringValue(m["description"]) ?? ""
+            map[host] = NormalizedHost(action: action, upstream: upstream, description: description)
+        }
+        return map
+    }
 
     // MARK: Parsing
 
@@ -551,6 +820,7 @@ public enum ExeatPlanloopPolicy {
           - id: openai
             kind: api-key
             env: OPENAI_API_KEY
+            also_env: [CODEX_API_KEY]
             header: authorization
             prefix: "Bearer "
             hosts: ["api.openai.com"]
@@ -591,8 +861,7 @@ public enum ExeatPlanloopPolicy {
           - id: gemini
             kind: api-key
             env: GEMINI_API_KEY
-            header: authorization
-            prefix: "Bearer "
+            header: x-goog-api-key
             hosts: ["generativelanguage.googleapis.com"]
             optional: true
 
@@ -649,6 +918,7 @@ public enum ExeatPlanloopPolicy {
       - host: 127.0.0.1
         action: allow
         upstream: ollama
+        description: Local model server on this Mac. Only a local run may use it, and only this one port.
       - host: platform.claude.com
         action: deny
       - host: claude.ai

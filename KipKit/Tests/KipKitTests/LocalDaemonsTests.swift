@@ -2317,5 +2317,227 @@ final class LocalDaemonsTests: XCTestCase {
         XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - host: example.com\n    action: deny\n    secrets: []\n    routes:\n      - prefix_path: /a\n"))
         XCTAssertFalse(ExeatPlanloopPolicy.subscriptionFree("hosts:\n  - host: example.com\n    action: deny\n    secrets: []\n    routes: {path: /a}\n"))
     }
+
+    func testExeatMultiPolicyPreparesCompanionsAndFallsBackWhenUnsupported() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try writePolicy(Self.stockExeatClaudePolicy, stateDir: state)
+        try writePolicy("version: 1\ndefault: deny\nagents:\n  agy:\n    image: exeat-agy:local\n", stateDir: state, name: "agy.yaml")
+        try writePolicy("version: 1\ndefault: deny\nagents:\n  codex:\n    image: exeat-codex:local\n", stateDir: state, name: "codex.yaml")
+
+        // Accepted when multiValidator succeeds.
+        let accepted = ExeatPlanloopPolicy.prepareMultiPolicy(
+            stateDir: state,
+            validator: { _ in true },
+            multiValidator: { urls in urls.count == 3 }
+        )
+        guard case .ready(let urls) = accepted else {
+            return XCTFail("expected ready, got \(accepted)")
+        }
+        XCTAssertEqual(urls.map(\.lastPathComponent), ["planloop.yaml", "agy.yaml", "codex.yaml"])
+
+        // Launch arguments emit repeatable --policy flags.
+        let config = makeTestConfig(root: try makeTempDir())
+        let args = config.launchArguments(for: .exeat, exeatPolicies: urls)
+        XCTAssertEqual(args, [
+            "daemon", "--state", config.exeatStateDir.path,
+            "--policy", urls[0].path,
+            "--policy", urls[1].path,
+            "--policy", urls[2].path,
+        ])
+
+        // Falls back cleanly to [planloop.yaml] when multiValidator rejects repeatable --policy.
+        let fallback = ExeatPlanloopPolicy.prepareMultiPolicy(
+            stateDir: state,
+            validator: { _ in true },
+            multiValidator: { _ in false }
+        )
+        guard case .ready(let fallbackURLs) = fallback else {
+            return XCTFail("expected fallback ready, got \(fallback)")
+        }
+        XCTAssertEqual(fallbackURLs.map(\.lastPathComponent), ["planloop.yaml"])
+
+        // Unsafe companion policy (referencing CLAUDE_CODE_OAUTH_TOKEN) is skipped.
+        let unsafeState = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        try writePolicy(Self.stockExeatClaudePolicy, stateDir: unsafeState)
+        try writePolicy("version: 1\nsecrets:\n  - id: bad\n    env: CLAUDE_CODE_OAUTH_TOKEN\n", stateDir: unsafeState, name: "agy.yaml")
+        let safeOnly = ExeatPlanloopPolicy.prepareMultiPolicy(stateDir: unsafeState, validator: { _ in true })
+        XCTAssertEqual(safeOnly.urls?.map(\.lastPathComponent), ["planloop.yaml"])
+    }
+
+    @MainActor
+    func testReloadExeatIfPoliciesChangedRestartsManagedOnly() async throws {
+        let root = try makeTempDir()
+        let bundle = try makeBundledHelpers(in: root)
+        // Mock PR #50+ exeat advertising --policy-dir in `daemon --help`.
+        let exeatURL = bundle.appendingPathComponent("Contents/Helpers/exeat", isDirectory: false)
+        try makeExecutable(at: exeatURL, contents: """
+        #!/bin/sh
+        if [ "$1" = "daemon" ] && [ "$2" = "--help" ]; then
+          echo "Usage: exeat daemon [--policy <file>] [--policy-dir <dir>]"
+        fi
+        exit 0
+        """)
+        let config = makeTestConfig(root: root)
+        try writePolicy(Self.stockExeatClaudePolicy, stateDir: config.exeatStateDir)
+
+        let probe = FakeHealthProbe()
+        let launcher = FakeLauncher()
+        launcher.healthProbe = probe
+        probe.onProbe = { kind in
+            launcher.latestHandle(for: kind)?.isRunning ?? false
+        }
+        let manager = LocalDaemonManager(
+            configuration: config,
+            locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": "/usr/bin"]),
+            healthProbe: probe,
+            launcher: launcher
+        )
+        await manager.startAll()
+
+        let initialExeatLaunches = launcher.launches.filter { $0.kind == .exeat }
+        XCTAssertEqual(initialExeatLaunches.count, 1)
+        XCTAssertEqual(initialExeatLaunches[0].arguments.filter { $0 == "--policy" }.count, 1)
+
+        // Unchanged policies -> no restart.
+        await manager.reloadExeatIfPoliciesChanged()
+        XCTAssertEqual(launcher.launches.filter { $0.kind == .exeat }.count, 1)
+
+        // Adding agy.yaml -> restarts managed exeat with both planloop.yaml and agy.yaml.
+        try writePolicy("version: 1\ndefault: deny\nagents:\n  agy:\n    image: exeat-agy:local\n", stateDir: config.exeatStateDir, name: "agy.yaml")
+        await manager.reloadExeatIfPoliciesChanged()
+        let reloadedExeatLaunches = launcher.launches.filter { $0.kind == .exeat }
+        XCTAssertEqual(reloadedExeatLaunches.count, 2)
+        XCTAssertEqual(reloadedExeatLaunches[1].arguments.filter { $0 == "--policy" }.count, 2)
+        XCTAssertTrue(reloadedExeatLaunches[1].arguments.contains(where: { $0.hasSuffix("/agy.yaml") }))
+
+        await manager.stopAll()
+
+        // External exeat is never restarted or stopped by reloadExeatIfPoliciesChanged().
+        let extProbe = FakeHealthProbe()
+        for kind in DaemonKind.allCases { extProbe.setHealthy(kind, true) }
+        let extLauncher = FakeLauncher()
+        extLauncher.healthProbe = extProbe
+        let extManager = LocalDaemonManager(
+            configuration: config,
+            locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": "/usr/bin"]),
+            healthProbe: extProbe,
+            launcher: extLauncher
+        )
+        await extManager.startAll()
+        XCTAssertEqual(extManager.states[.exeat], .running(ownership: .external))
+        try writePolicy("version: 1\ndefault: deny\nagents:\n  codex:\n    image: exeat-codex:local\n", stateDir: config.exeatStateDir, name: "codex.yaml")
+        await extManager.reloadExeatIfPoliciesChanged()
+        XCTAssertTrue(extLauncher.launches.isEmpty)
+        await extManager.stopAll()
+    }
+
+    func testCompanionPoliciesSkipsSymlinksAndDetectsMultiPolicyViaHelpProbe() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        _ = try writePolicy(Self.stockExeatClaudePolicy, stateDir: state)
+
+        let outside = try makeTempDir().appendingPathComponent("outside.yaml", isDirectory: false)
+        try "version: 1\ndefault: deny\nagents:\n  agy:\n    image: exeat-agy:local\n".write(to: outside, atomically: true, encoding: .utf8)
+
+        let policiesDir = ExeatPlanloopPolicy.policiesDirectory(stateDir: state)
+        let symlinkURL = policiesDir.appendingPathComponent("agy.yaml", isDirectory: false)
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: outside)
+        _ = try writePolicy("version: 1\ndefault: deny\nagents:\n  codex:\n    image: exeat-codex:local\n", stateDir: state, name: "codex.yaml")
+
+        let companions = ExeatPlanloopPolicy.companionPolicies(stateDir: state)
+        XCTAssertEqual(companions.map(\.lastPathComponent), ["codex.yaml"], "symlinks must be skipped, never followed")
+
+        // Older exeat binary: `policy check --policy p1 --policy p2` exits 0, but `daemon --help` / `--help` lacks `--policy-dir`.
+        let binDir = try makeTempDir()
+        let oldExeat = binDir.appendingPathComponent("exeat-old", isDirectory: false)
+        try makeExecutable(at: oldExeat, contents: """
+        #!/bin/sh
+        if [ "$1" = "daemon" ] && [ "$2" = "--help" ]; then
+          echo "unknown daemon flag --help" >&2
+          exit 1
+        fi
+        if [ "$1" = "--help" ]; then
+          echo "exeat daemon [--policy ~/.exeat/policies/claude.yaml]"
+          exit 0
+        fi
+        exit 0
+        """)
+        XCTAssertFalse(ExeatPlanloopPolicy.supportsMultiPolicy(executable: oldExeat))
+        let oldResult = ExeatPlanloopPolicy.prepareMultiPolicy(stateDir: state, executable: oldExeat)
+        XCTAssertEqual(oldResult.urls?.map(\.lastPathComponent), ["planloop.yaml"])
+
+        // PR #50+ exeat binary: advertises `--policy-dir` in `daemon --help` and accepts valid companions.
+        let newExeat = binDir.appendingPathComponent("exeat-new", isDirectory: false)
+        try makeExecutable(at: newExeat, contents: """
+        #!/bin/sh
+        if [ "$1" = "daemon" ] && [ "$2" = "--help" ]; then
+          echo "exeat daemon [--policy FILE]... [--policy-dir DIR]"
+          exit 0
+        fi
+        exit 0
+        """)
+        XCTAssertTrue(ExeatPlanloopPolicy.supportsMultiPolicy(executable: newExeat))
+        let newResult = ExeatPlanloopPolicy.prepareMultiPolicy(stateDir: state, executable: newExeat)
+        XCTAssertEqual(newResult.urls?.map(\.lastPathComponent), ["planloop.yaml", "codex.yaml"])
+    }
+
+    func testPlanloopPolicyAlignsWithExeatCompanionsAndSkipsConflictingCompanions() throws {
+        let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
+        let primary = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
+
+        // Compatible codex.yaml & agy.yaml matching exeat's shipped schemas (gemini x-goog-api-key, openai CODEX_API_KEY, 127.0.0.1 description).
+        let codex = """
+        version: 1
+        default: deny
+        agents:
+          codex:
+            image: exeat-codex:local
+            command: ["codex"]
+            prompt_args: ["exec"]
+            secrets: ["openai"]
+        secrets:
+          - id: openai
+            env: OPENAI_API_KEY
+            also_env: [CODEX_API_KEY]
+            header: authorization
+            prefix: "Bearer "
+            hosts: ["api.openai.com"]
+            optional: true
+        hosts:
+          - host: 127.0.0.1
+            action: allow
+            upstream: ollama
+            description: Local model server on this Mac. Only a local run may use it, and only this one port.
+        """
+        let agy = """
+        version: 1
+        default: deny
+        agents:
+          agy:
+            image: exeat-agy:local
+        secrets:
+          - id: gemini
+            kind: api-key
+            env: GEMINI_API_KEY
+            header: x-goog-api-key
+            hosts: ["generativelanguage.googleapis.com"]
+            optional: true
+        hosts:
+          - host: 127.0.0.1
+            action: allow
+            upstream: ollama
+            description: Local model server on this Mac. Only a local run may use it, and only this one port.
+        """
+        _ = try writePolicy(codex, stateDir: state, name: "codex.yaml")
+        _ = try writePolicy(agy, stateDir: state, name: "agy.yaml")
+
+        let alignedResult = ExeatPlanloopPolicy.prepareMultiPolicy(stateDir: state, validator: { _ in true })
+        XCTAssertEqual(alignedResult.urls?.map(\.lastPathComponent), ["planloop.yaml", "agy.yaml", "codex.yaml"])
+
+        // If an older planloop.yaml or mismatched agy.yaml has a conflicting gemini secret header, only the conflicting companion is excluded.
+        let conflictingAgy = agy.replacingOccurrences(of: "header: x-goog-api-key", with: "header: authorization\n    prefix: \"Bearer \"")
+        _ = try writePolicy(conflictingAgy, stateDir: state, name: "agy.yaml")
+        let filteredResult = ExeatPlanloopPolicy.prepareMultiPolicy(stateDir: state, validator: { _ in true })
+        XCTAssertEqual(filteredResult.urls, [primary, ExeatPlanloopPolicy.policiesDirectory(stateDir: state).appendingPathComponent("codex.yaml", isDirectory: false)])
+    }
 #endif
 }

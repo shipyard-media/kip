@@ -405,11 +405,16 @@ public struct DaemonConfiguration: Sendable {
 
     /// CLI arguments for launching a helper, passing the prepared sandbox policy to exeat.
     public func launchArguments(for kind: DaemonKind, exeatPolicy: URL?) -> [String] {
+        launchArguments(for: kind, exeatPolicies: exeatPolicy.map { [$0] } ?? [])
+    }
+
+    /// CLI arguments for launching a helper, passing one or more prepared sandbox policies to exeat.
+    public func launchArguments(for kind: DaemonKind, exeatPolicies: [URL]) -> [String] {
         switch kind {
         case .exeat:
             var args = ["daemon", "--state", exeatStateDir.path]
-            if let exeatPolicy {
-                args += ["--policy", exeatPolicy.path]
+            for policy in exeatPolicies {
+                args += ["--policy", policy.path]
             }
             return args
         case .musterbook, .planloopd:
@@ -939,6 +944,7 @@ public final class LocalDaemonManager {
     }
 
     private var activeLaunches: [DaemonKind: ManagedLaunch] = [:]
+    private var loadedExeatPolicies: [URL] = []
     private var restartTasks: [DaemonKind: (id: UUID, task: Task<Void, Never>)] = [:]
     private var stabilityTasks: [DaemonKind: Task<Void, Never>] = [:]
     private var restartAttempts: [DaemonKind: Int] = [:]
@@ -1048,9 +1054,39 @@ public final class LocalDaemonManager {
                 handle.forceKill()
             }
             removePIDFile(for: kind)
+            if kind == .exeat { loadedExeatPolicies = [] }
             states[kind] = .stopped
         }
         restartAttempts.removeAll()
+        lastUpdated = Date()
+    }
+
+    /// Reloads managed `exeat` cleanly if companion policy files (`agy.yaml`, `codex.yaml`) were
+    /// added or removed on disk. Never interrupts externally owned `exeat`.
+    public func reloadExeatIfPoliciesChanged() async {
+        guard !isTerminating, isActive else { return }
+        guard case .running(ownership: .managed) = states[.exeat] else { return }
+        guard let executable = locator.locate(.exeat) else { return }
+        let result = ExeatPlanloopPolicy.prepareMultiPolicy(
+            stateDir: configuration.exeatStateDir,
+            executable: executable
+        )
+        guard case .ready(let target) = result else { return }
+        let targetPaths = target.map { $0.standardizedFileURL.path }
+        let currentPaths = loadedExeatPolicies.map { $0.standardizedFileURL.path }
+        guard targetPaths != currentPaths else { return }
+
+        let generation = lifecycleGeneration
+        await stopManagedDaemon(.exeat)
+        guard isCurrentGeneration(generation), !isTerminating else { return }
+        let resolved = resolveAllBinaries()
+        let augmentedPath = locator.augmentedPath(for: resolved)
+        await startDaemon(
+            .exeat,
+            generation: generation,
+            resolvedBinaries: resolved,
+            augmentedPath: augmentedPath
+        )
         lastUpdated = Date()
     }
 
@@ -1204,22 +1240,24 @@ public final class LocalDaemonManager {
         }
 
         let logFile = configuration.logFileURL(for: kind)
-        var exeatPolicy: URL?
+        var exeatPolicies: [URL] = []
         if kind == .exeat {
             // Fail closed: without --policy the daemon would load the person's own claude.yaml,
             // so if no safe policy can be prepared, exeat is not started at all.
-            switch ExeatPlanloopPolicy.prepare(
+            switch ExeatPlanloopPolicy.prepareMultiPolicy(
                 stateDir: configuration.exeatStateDir,
-                validator: ExeatPlanloopPolicy.exeatPolicyValidator(executable: executable)
+                executable: executable
             ) {
-            case .ready(let url):
-                exeatPolicy = url
+            case .ready(let urls):
+                exeatPolicies = urls
+                loadedExeatPolicies = urls
             case .failed(let reason):
+                loadedExeatPolicies = []
                 states[kind] = .failed("Could not prepare the sandbox policy for the local agent: \(reason)")
                 return
             }
         }
-        let args = configuration.launchArguments(for: kind, exeatPolicy: exeatPolicy)
+        let args = configuration.launchArguments(for: kind, exeatPolicies: exeatPolicies)
         let launchID = UUID()
 
         do {
@@ -1387,6 +1425,7 @@ public final class LocalDaemonManager {
         // may have replaced or removed it meanwhile.
         guard activeLaunches[kind]?.id == current.id else { return }
         activeLaunches.removeValue(forKey: kind)
+        if kind == .exeat { loadedExeatPolicies = [] }
         removePIDFile(for: kind, ownedBy: pid)
         if expectedLaunchID == nil || !isActive {
             if case .running(.external) = states[kind] { return }
@@ -1403,6 +1442,7 @@ public final class LocalDaemonManager {
         }
         let generation = current.generation
         activeLaunches.removeValue(forKey: kind)
+        if kind == .exeat { loadedExeatPolicies = [] }
         stabilityTasks.removeValue(forKey: kind)?.cancel()
         removePIDFile(for: kind, ownedBy: current.handle.processIdentifier)
 
