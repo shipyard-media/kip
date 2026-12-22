@@ -150,6 +150,21 @@ final class DoctorTests: XCTestCase {
         XCTAssertEqual(cantReach.checks.first { $0.id == "network" }?.status, .notice)
     }
 
+    func testKipOnTheMacNotConnectedToItsAssistant() {
+        let report = KipDoctor.evaluate(DoctorInputs(
+            services: .allRunning, thisMacConnected: false,
+            connectionProblem: "Another app is using the address Kip needs."
+        ))
+        let connection = try! XCTUnwrap(report.checks.first { $0.id == "connection" })
+        XCTAssertEqual(connection.status, .problem)
+        XCTAssertEqual(connection.fix?.action, .connectThisMac)
+        XCTAssertFalse(connection.fix!.remote)
+        XCTAssertEqual(connection.explanation, "Another app is using the address Kip needs.")
+        XCTAssertEqual(report.checks.map(\.id).prefix(2), ["assistant", "connection"])
+        XCTAssertNil(KipDoctor.evaluate(DoctorInputs(services: .allRunning, thisMacConnected: true)).checks.first { $0.id == "connection" })
+        assertPlain(report)
+    }
+
     func testStoppedServicesOfferStart() {
         let report = KipDoctor.evaluate(DoctorInputs(services: .stopped))
         let assistant = report.checks.first { $0.id == "assistant" }!

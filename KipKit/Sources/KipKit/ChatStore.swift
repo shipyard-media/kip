@@ -113,7 +113,8 @@ public final class ChatStore {
     #if os(macOS)
     /// On the Mac, remembers that the person chose Disconnect, so Kip doesn't pair itself with
     /// the local agent again on the next launch. Only the app's own store remembers it.
-    @ObservationIgnored private var localDisconnectMemory = LocalMacDisconnectMemory(defaults: nil)
+    /// Internal, not private, so tests can give a store its own defaults.
+    @ObservationIgnored var localDisconnectMemory = LocalMacDisconnectMemory(defaults: nil)
     /// Counted up on the Mac each time the person disconnects, so an auto-pair attempt that
     /// was already under way doesn't undo that Disconnect.
     @ObservationIgnored public private(set) var localDisconnectCount = 0

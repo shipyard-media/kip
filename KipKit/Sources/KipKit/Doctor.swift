@@ -359,6 +359,11 @@ public struct DoctorInputs: Equatable, Sendable {
     /// What Kip's own settings on this Mac could turn on, as the sandbox names it
     /// (`github`, `tavily`, `mcp`…). Empty when they're up to date.
     public var settingsUpdate: [String]
+    /// Kip on the Mac is connected to the assistant on this Mac: nil when that doesn't apply
+    /// (it isn't running, or Kip is paired with another Mac).
+    public var thisMacConnected: Bool?
+    /// Why Kip couldn't connect to this Mac's assistant, already in plain words.
+    public var connectionProblem: String?
 
     public init(
         services: LocalServicesStatus,
@@ -369,7 +374,9 @@ public struct DoctorInputs: Equatable, Sendable {
         network: Network = .notUsed,
         agents: [Agent] = [],
         autoRepairing: Bool = false,
-        settingsUpdate: [String] = []
+        settingsUpdate: [String] = [],
+        thisMacConnected: Bool? = nil,
+        connectionProblem: String? = nil
     ) {
         self.services = services
         self.missingParts = missingParts
@@ -380,6 +387,8 @@ public struct DoctorInputs: Equatable, Sendable {
         self.agents = agents
         self.autoRepairing = autoRepairing
         self.settingsUpdate = settingsUpdate
+        self.thisMacConnected = thisMacConnected
+        self.connectionProblem = connectionProblem
     }
 }
 
@@ -433,6 +442,14 @@ public enum KipDoctor {
         // The order things depend on: the assistant first, then the workspace, then memory.
         for kind in [DaemonKind.planloopd, .exeat, .musterbook] {
             checks.append(serviceCheck(kind, inputs: inputs))
+            if kind == .planloopd, inputs.thisMacConnected == false {
+                checks.append(DoctorCheck(
+                    id: "connection", title: "This Mac", status: .problem, summary: "Not connected",
+                    explanation: inputs.connectionProblem
+                        ?? "Kip on this Mac isn\u{2019}t connected to its own assistant, so it can\u{2019}t send messages.",
+                    fix: DoctorFix(action: .connectThisMac, label: "Connect")
+                ))
+            }
             if kind == .exeat {
                 checks.append(contentsOf: workspaceChecks(inputs))
             }

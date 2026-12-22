@@ -58,6 +58,11 @@ struct KipApp: App {
                 }
                 #if os(macOS)
                 .onChange(of: store.address?.url) { network.updateDoor() }
+                // Pair as soon as the local agent runs, not only at launch: it may finish starting
+                // later, or be restarted after a crash or from Settings (kip#108).
+                .onChange(of: localServices.localAgentRunning) { _, _ in
+                    Task { await localServices.pairWithLocalAgentIfNeeded(store: store) }
+                }
                 // Each change of a background service, the private network or the agent's
                 // abilities gets a fresh check, so the Doctor and other devices stay current.
                 .onChange(of: localServices.status) { doctor.checkSoon() }

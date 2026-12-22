@@ -137,6 +137,14 @@ final class DoctorController {
            let list = try? await store.codingAgents() {
             inputs.agents = DoctorInputs.Agent.from(list.agents)
         }
+        if !services.isDemo, let store, store.persistsAddress, services.localAgentRunning {
+            if let url = store.address?.url {
+                inputs.thisMacConnected = PrivateNetworkAddress.isLocalAgent(url) ? true : nil
+            } else {
+                inputs.thisMacConnected = false
+                inputs.connectionProblem = services.pairingProblem
+            }
+        }
         inputs.network = networkState()
         inputs.autoRepairing = autoRepairing
 
@@ -255,8 +263,8 @@ final class DoctorController {
             await services?.restart()
             return services?.status.isHealthy == true ? "Kip restarted its background services." : nil
         case .connectThisMac:
-            if let store { await services?.pairWithLocalAgentIfNeeded(store: store) }
-            return nil
+            if let store { await services?.connectToThisMac(store: store) }
+            return store?.isSetUp == true ? "Kip is connected to this Mac." : nil
         case .startEngine:
             guard let probe, let kind = lastEngine?.kind else { return nil }
             guard await probe.startEngine(kind) else {
