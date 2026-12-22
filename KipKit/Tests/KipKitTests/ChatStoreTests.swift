@@ -2005,6 +2005,135 @@ final class ChatStoreTests: XCTestCase {
         let historical = try XCTUnwrap(store.messages["b"]?.first { $0.id == "b#2" })
         XCTAssertFalse(store.isInterruptInProgress(for: historical, in: "b"))
     }
+
+    // MARK: Bosun review races on PR #105
+
+    func testDeliverTimeoutAfterSSEConfirmedKeepsSentOrQueued() async throws {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        await store.open("a")
+
+        // The POST is still in flight when the SSE echo confirms the message as sent.
+        agent.holdSends = true
+        let sending = Task { await store.send("Confirmed by echo", in: "a") }
+        await waitForHeldSend(agent)
+        let cid = try XCTUnwrap(store.messages["a"]?.last?.clientMessageID)
+        store.apply(.userMessage(conv: "a", run: "run_1", content: "Confirmed by echo", clientMessageID: cid))
+        XCTAssertEqual(store.messages["a"]?.last?.status, .sent)
+
+        // Then the HTTP request times out: the message must stay sent.
+        agent.sendError = AgentError.notConnected
+        agent.holdSends = false
+        agent.releaseSends()
+        _ = await sending.value
+        let rows = store.messages["a"]?.filter { $0.text == "Confirmed by echo" } ?? []
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.status, .sent)
+        XCTAssertEqual(rows.first?.clientMessageID, cid)
+
+        // Same for a follow-up the echo confirmed as queued.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        agent.sendError = nil
+        agent.holdSends = true
+        let sendingQueued = Task { await store.send("Queued follow up", in: "a") }
+        await waitForHeldSend(agent)
+        let qcid = try XCTUnwrap(store.messages["a"]?.last?.clientMessageID)
+        store.apply(.userMessage(conv: "a", run: "run_2", content: "Queued follow up", clientMessageID: qcid, disposition: .queued))
+        XCTAssertEqual(store.messages["a"]?.last?.status, .queued)
+
+        agent.sendError = AgentError.notConnected
+        agent.holdSends = false
+        agent.releaseSends()
+        _ = await sendingQueued.value
+        let queuedRows = store.messages["a"]?.filter { $0.text == "Queued follow up" } ?? []
+        XCTAssertEqual(queuedRows.count, 1)
+        XCTAssertEqual(queuedRows.first?.status, .queued)
+    }
+
+    func testDeliverFailureStillMarksUnconfirmedMessageFailed() async throws {
+        let agent = FakeAgent()
+        agent.failSends = true
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("Never arrived", in: "a")
+        guard case .failed = store.messages["a"]?.last?.status else {
+            return XCTFail("an unconfirmed send that fails is marked failed")
+        }
+    }
+
+    func testRetryIgnoresMessagesThatAreNotFailed() async throws {
+        let agent = FakeAgent()
+        agent.failSends = true
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("Retry me twice", in: "a")
+        let failed = try XCTUnwrap(store.messages["a"]?.last)
+        guard case .failed = failed.status else { return XCTFail("setup: message should be failed") }
+
+        // Double tap: both retries see the failed snapshot, but only the first may deliver.
+        agent.failSends = false
+        agent.holdSends = true
+        let first = Task { await store.retry(failed, in: "a") }
+        await waitForHeldSend(agent)
+        let second = Task { await store.retry(failed, in: "a") }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(agent.sentMessages.filter { $0.text == "Retry me twice" }.count, 2, "one failed send plus one retry")
+
+        agent.holdSends = false
+        agent.releaseSends()
+        _ = await first.value
+        _ = await second.value
+        XCTAssertEqual(agent.sentMessages.filter { $0.text == "Retry me twice" }.count, 2)
+        let rows = store.messages["a"]?.filter { $0.text == "Retry me twice" } ?? []
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.status, .sent)
+
+        // Retrying a message that is already sent does nothing.
+        let sent = try XCTUnwrap(rows.first)
+        await store.retry(sent, in: "a")
+        XCTAssertEqual(agent.sentMessages.filter { $0.text == "Retry me twice" }.count, 2)
+        XCTAssertEqual(store.messages["a"]?.filter { $0.text == "Retry me twice" }.count, 1)
+    }
+
+    func testSendQueuedNowDoesNotResendWhenQueuedRunStartedDuringCancel() async throws {
+        let agent = FakeAgent()
+        agent.capabilities = ["mid_run_steer"]
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+            SendReceipt(run: "run_2", queued: true, position: 1, disposition: .queued),
+            SendReceipt(run: "run_3", queued: false, disposition: .interrupted, targetRun: "run_1"),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        await store.send("Promote via send now", in: "a")
+        let queued = try XCTUnwrap(store.messages["a"]?.last)
+        XCTAssertEqual(queued.status, .queued)
+        let oldCID = try XCTUnwrap(queued.clientMessageID)
+        let sendsBefore = agent.sentMessages.count
+
+        agent.holdCancels = true
+        let sendNowTask = Task { await store.sendQueuedNow(queued, in: "a") }
+        for _ in 0..<200 where agent.heldCancelCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+
+        // run_1 finishes and the queued run_2 starts while cancel(run_2) is in flight; the cancel still returns 200.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "done")))
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "running")))
+
+        agent.holdCancels = false
+        agent.releaseCancels()
+        await sendNowTask.value
+
+        XCTAssertEqual(agent.sentMessages.count, sendsBefore, "a run that already started must not be re-submitted")
+        let rows = store.messages["a"]?.filter { $0.text == "Promote via send now" } ?? []
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.run, "run_2")
+        XCTAssertEqual(rows.first?.clientMessageID, oldCID)
+        XCTAssertEqual(rows.first?.status, .sent)
+        XCTAssertNotEqual(rows.first?.disposition, .interrupted)
+    }
+
 }
 
 /// An agent that records what Kip asked of it.

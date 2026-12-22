@@ -1294,6 +1294,10 @@ public final class ChatStore {
             clearSlowSending(for: id)
             let isConflict = (error as? AgentError) == .clientMessageIDConflict
             update(id, in: conv) {
+                // SSE (or a history reload) may already have confirmed this message while the
+                // POST was still on its way; a later timeout or dropped connection mustn't
+                // turn a delivered message into a failed one.
+                guard $0.status == .sending else { return }
                 if isConflict { $0.clientMessageID = nil }
                 $0.status = .failed(self.message(for: error))
             }
@@ -1468,6 +1472,9 @@ public final class ChatStore {
     public func retry(_ message: ChatMessage, in conv: String) async {
         let conv = resolvedConversationID(conv)
         guard let i = messages[conv]?.firstIndex(where: { $0.id == message.id }) else { return }
+        // Only a failed message can be retried: a double tap (or a second Retry racing the
+        // first) finds it already sending, sent, or queued and must not deliver it again.
+        guard case .failed = messages[conv]![i].status else { return }
         var again = messages[conv]!.remove(at: i)
         if again.clientMessageID == nil {
             again.clientMessageID = UUID().uuidString.lowercased()
@@ -1663,7 +1670,21 @@ public final class ChatStore {
         }
 
         guard let currentIdx = findMessageIndex() else { return }
-        if cancelReturned404 && (activeRuns[conv] == oldRun || messages[conv]![currentIdx].status == .sent) {
+        // The queued run started while the cancel was in flight, whether
+        // the cancel returned 404 or 200: it is being answered, so don't send it again.
+        if startedRuns.contains(oldRun) || activeRuns[conv] == oldRun {
+            if messages[conv]![currentIdx].status == .sending {
+                messages[conv]![currentIdx].status = .sent
+                messages[conv]![currentIdx].run = oldRun
+                messages[conv]![currentIdx].clientMessageID = oldClientMessageID
+                messages[conv]![currentIdx].disposition = oldDisposition ?? .started
+                messages[conv]![currentIdx].targetRun = oldTargetRun
+            }
+            clearSlowSending(for: messages[conv]![currentIdx].id)
+            queuedRuns.remove(oldRun)
+            return
+        }
+        if cancelReturned404 && messages[conv]![currentIdx].status == .sent {
             return
         }
 
