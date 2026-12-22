@@ -122,6 +122,7 @@ struct SettingsView: View {
                 Form {
                     DefaultModelSection()
                     ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                    ConnectorsSection()
                     AllowedSitesSection(sites: $sites)
                     AllowedSoftwareSection(software: $software)
                 }
@@ -196,6 +197,7 @@ struct SettingsView: View {
                     SettingsLink(title: "Connections", symbol: "link", color: .green) {
                         Form {
                             ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                            ConnectorsSection()
                             AllowedSitesSection(sites: $sites)
                             AllowedSoftwareSection(software: $software)
                         }

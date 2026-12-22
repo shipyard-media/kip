@@ -348,6 +348,22 @@ public final class ChatStore {
         try await service.removeAllowedSoftware(kind)
     }
 
+    // MARK: Connectors
+
+    /// Online services the agent can use. Throws when your Mac doesn't know about them yet,
+    /// which is how Settings knows to leave the section out.
+    public func connectors() async throws -> [Connector] {
+        try await connected().connectors()
+    }
+
+    public func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] {
+        try await connected().saveConnector(name: name, url: url, token: token)
+    }
+
+    public func removeConnector(_ name: String) async throws -> [Connector] {
+        try await connected().removeConnector(name)
+    }
+
     // MARK: Connections
 
     /// GitHub as your Mac sees it. Throws when your Mac doesn't know about connections yet,

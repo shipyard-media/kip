@@ -13,6 +13,7 @@ struct ModelsAndConnectionsPage: View {
         Form {
             DefaultModelSection()
             ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+            ConnectorsSection()
         }
         .gitHubCodeSheet(signIn: $gitHubSignIn, github: $github)
         .navigationTitle("Models & Connections")

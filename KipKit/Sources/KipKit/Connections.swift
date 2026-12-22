@@ -237,3 +237,77 @@ public struct PullRequestProposal: Decodable, Hashable, Sendable {
         draft = try c.decodeIfPresent(Bool.self, forKey: .draft) ?? false
     }
 }
+
+/// An online service the agent can use for you: a remote MCP server your Mac keeps, with its
+/// web address and, if it needs one, an access token (`GET /v1/connections/mcp`). The token
+/// stays on your Mac and is never sent back, so Kip only knows whether there is one.
+public struct Connector: Decodable, Hashable, Sendable, Identifiable {
+    /// The short name the agent knows it by, like `shop`.
+    public var name: String
+    public var url: String
+    public var hasToken: Bool
+
+    public var id: String { name }
+
+    public init(name: String, url: String, hasToken: Bool) {
+        self.name = name
+        self.url = url
+        self.hasToken = hasToken
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name, url
+        case hasToken = "has_token"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        hasToken = try c.decodeIfPresent(Bool.self, forKey: .hasToken) ?? false
+    }
+
+    /// The host, for showing: `mcp.shop.example`.
+    public var host: String { URL(string: url)?.host ?? url }
+
+    /// A name your Mac takes, from what someone typed: lower-case letters, digits and `_`,
+    /// starting with a letter, at most 32. "Shop Pay" becomes `shop_pay`. nil when nothing
+    /// usable is left.
+    public static func name(from typed: String) -> String? {
+        var out = ""
+        var lastWasGap = false
+        for scalar in typed.lowercased().unicodeScalars {
+            if ("a"..."z").contains(scalar) || ("0"..."9").contains(scalar) {
+                if out.isEmpty, ("0"..."9").contains(scalar) { continue }
+                out.unicodeScalars.append(scalar)
+                lastWasGap = false
+            } else if !out.isEmpty, !lastWasGap {
+                out.append("_")
+                lastWasGap = true
+            }
+        }
+        while out.hasSuffix("_") { out.removeLast() }
+        guard !out.isEmpty else { return nil }
+        return String(out.prefix(32))
+    }
+
+    /// Names the agent keeps for its own tools; a connector can't use them.
+    public static let reservedNames: Set<String> = [
+        "exeat", "user", "transcript", "plan", "kip", "preview", "web", "schedule", "github",
+        "files", "shell", "memory", "coding_agent", "musterbook", "hashmark",
+    ]
+
+    /// A name fit to put in a path.
+    static func isPlainName(_ name: String) -> Bool {
+        Self.name(from: name) == name
+    }
+
+    /// Whether `typed` looks like a web address your Mac will take: `https://` and a host name.
+    public static func looksLikeAddress(_ typed: String) -> Bool {
+        let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), url.scheme?.lowercased() == "https",
+              let host = url.host, host.contains("."), url.user == nil, url.password == nil
+        else { return false }
+        return true
+    }
+}
