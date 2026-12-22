@@ -509,6 +509,34 @@ public struct DemoAgent: AgentService {
     public func startGitHubSignIn() async throws -> GitHubConnection { await Self.gitHubState.start() }
     public func cancelGitHubSignIn() async throws -> GitHubConnection { await Self.gitHubState.cancel() }
 
+    /// Connectors in demo mode: two to start with; adding and removing change the list.
+    private actor ConnectorState {
+        var list = [
+            Connector(name: "shop", host: "mcp.shop.example", hasToken: true),
+            Connector(name: "field_notes", host: "notes.example.com", hasToken: false),
+        ]
+        func save(_ name: String, url: String, token: String?) -> [Connector] {
+            let host = URL(string: url)?.host ?? url
+            let entry = Connector(name: name, host: host, hasToken: token != nil)
+            if let i = list.firstIndex(where: { $0.name == name }) { list[i] = entry } else { list.append(entry) }
+            return list
+        }
+        func remove(_ name: String) -> [Connector] {
+            list.removeAll { $0.name == name }
+            return list
+        }
+    }
+
+    private static let connectorState = ConnectorState()
+
+    public func connectors() async throws -> [Connector] { await Self.connectorState.list }
+    public func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] {
+        await Self.connectorState.save(name, url: url, token: token)
+    }
+    public func removeConnector(_ name: String) async throws -> [Connector] {
+        await Self.connectorState.remove(name)
+    }
+
     /// Contacts, Notes and Reminders in demo mode: Reminders is on, the others are off.
     private actor AppleState {
         var on: Set<AppleConnections.Kind> = [.reminders]

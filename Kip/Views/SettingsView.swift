@@ -131,6 +131,7 @@ struct SettingsView: View {
                     DefaultModelSection()
                     ConnectionsSection(github: $github, signIn: $gitHubSignIn)
                     AppleConnectionsSection(status: $apple)
+                    ConnectorsSection()
                     AllowedSitesSection(sites: $sites)
                     AllowedSoftwareSection(software: $software)
                 }
@@ -207,6 +208,7 @@ struct SettingsView: View {
                         Form {
                             ConnectionsSection(github: $github, signIn: $gitHubSignIn)
                             AppleConnectionsSection(status: $apple)
+                            ConnectorsSection()
                             AllowedSitesSection(sites: $sites)
                             AllowedSoftwareSection(software: $software)
                         }
