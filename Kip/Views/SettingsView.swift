@@ -221,8 +221,10 @@ struct SettingsView: View {
                     }
                     SettingsLink(title: "Connections", symbol: "link", color: .green) {
                         Form {
-                            ConnectionsSection(github: $github, signIn: $gitHubSignIn)
-                            AppleConnectionsSection(status: $apple)
+                            if store.isMacOwner {
+                                ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                                AppleConnectionsSection(status: $apple)
+                            }
                             AllowedSitesSection(sites: $sites)
                             AllowedSoftwareSection(software: $software)
                         }
