@@ -140,19 +140,6 @@ public enum ExeatPlanloopPolicy {
                   parseRoot(text) != nil else {
                 return .failed("policies/\(managedPolicyFileName) cannot be read as a YAML mapping.")
             }
-            if let upgraded = addingConnectionProviders(text) {
-                // Kip's own file from before connections: add GitHub, Google and search to
-                // planloopd's list, through a checked temp file, or keep the old file.
-                let temp = managedURL.deletingLastPathComponent()
-                    .appendingPathComponent(".planloop.yaml.\(UUID().uuidString)", isDirectory: false)
-                if (try? Data(upgraded.utf8).write(to: temp, options: [.atomic])) != nil {
-                    try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temp.path)
-                    if validator?(temp) ?? true {
-                        _ = try? fileManager.replaceItemAt(managedURL, withItemAt: temp)
-                    }
-                    try? fileManager.removeItem(at: temp)
-                }
-            }
             if let validator, !validator(managedURL) {
                 return .failed("The sandbox rejected policies/\(managedPolicyFileName).")
             }
@@ -880,53 +867,6 @@ public enum ExeatPlanloopPolicy {
 
         """),
     ]
-
-    /// The models planloopd's client rule listed before it also listed connections and search.
-    static let olderModelProviders = ["anthropic", "openai", "xai", "groq", "openrouter", "gemini"]
-    /// What planloopd reaches besides models: GitHub and Google (Gmail and Calendar) through
-    /// exeat's connections, and web search. Without them exeat refuses those calls.
-    static let connectionProviders = ["github", "google", "tavily", "exa", "brave"]
-
-    /// planloopd's providers in a policy (or its legacy alias's), or nil when there's no such
-    /// list.
-    static func planloopdProviders(_ yaml: String) -> [String]? {
-        guard let clients = parseRoot(yaml)?["clients"] else { return nil }
-        let entry = clients["planloopd"] ?? clients[legacyClientAlias]
-        return entry?["providers"]?.sequence?.compactMap { stringValue($0) }
-    }
-
-    /// A planloop.yaml Kip wrote before connections, its planloopd providers still exactly the
-    /// six models Kip put there, with the connection providers added. Only that one list
-    /// changes, in place, found by where the parser saw its last item, so the person's other
-    /// edits and comments stay. Works for both `[a, b]` and `- a` lists. nil when the file
-    /// isn't Kip's, the list was changed, or there's nothing to add.
-    public static func addingConnectionProviders(_ text: String) -> String? {
-        guard text.hasPrefix(managedHeader),
-              let clients = parseRoot(text)?["clients"] else { return nil }
-        let entry = clients["planloopd"] ?? clients[legacyClientAlias]
-        guard let providers = entry?["providers"]?.sequence,
-              providers.compactMap({ stringValue($0) }) == olderModelProviders,
-              let mark = providers.last?.mark else { return nil }
-        var lines = text.components(separatedBy: "\n")
-        let row = mark.line - 1
-        guard lines.indices.contains(row) else { return nil }
-        let line = lines[row]
-        let crlf = line.hasSuffix("\r") ? "\r" : ""
-        if providers.style == .flow {
-            // Add the names just before the "]" that follows the last item.
-            let start = line.index(line.startIndex, offsetBy: min(max(mark.column - 1, 0), line.count))
-            guard let close = line[start...].firstIndex(of: "]") else { return nil }
-            lines[row] = String(line[..<close]) + ", " + connectionProviders.joined(separator: ", ") + String(line[close...])
-        } else {
-            // A "- gemini" line: the new items go right after it, at the same indent.
-            let indent = String(line.prefix { $0 == " " })
-            guard line.dropFirst(indent.count).hasPrefix("-") else { return nil }
-            lines.insert(contentsOf: connectionProviders.map { indent + "- " + $0 + crlf }, at: row + 1)
-        }
-        let replaced = lines.joined(separator: "\n")
-        guard planloopdProviders(replaced) == olderModelProviders + connectionProviders else { return nil }
-        return replaced
-    }
 
     /// The planloopd client. No daily caps, so a fresh install is not stopped mid-day;
     /// the person can add daily_token_cap or daily_cost_cap_usd in planloop.yaml.
