@@ -149,10 +149,14 @@ struct ApprovalCard: View {
             Text("Allow Once").frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
-        Button { decide(approve: true, always: true) } label: {
-            Text("Always Allow").frame(maxWidth: .infinity)
+        // The allowed sites and software are the Mac owner's to keep; a family member answers
+        // each time.
+        if store.isMacOwner {
+            Button { decide(approve: true, always: true) } label: {
+                Text("Always Allow").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
         }
-        .buttonStyle(.bordered)
         Button(role: .destructive) { decide(approve: false) } label: {
             Text("Don't Allow").frame(maxWidth: .infinity)
         }

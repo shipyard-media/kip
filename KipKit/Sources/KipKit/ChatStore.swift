@@ -53,6 +53,12 @@ public final class ChatStore {
     /// The last send or run stopped because a coding agent subscription is not signed in.
     public private(set) var reauthNeeded: [String: SubscriptionSignInRequirement] = [:]
     public private(set) var profile: UserProfile?
+    /// Whose space this device works in on the Mac (`GET /v1/me`). nil until it's read; a Mac
+    /// from before family spaces reads as the owner's.
+    public private(set) var me: KipMe?
+    /// Whether this device works in the Mac owner's own space. True until the Mac says
+    /// otherwise, so nothing the owner can change is hidden from them while it's read.
+    public var isMacOwner: Bool { me?.isOwner ?? true }
     /// A profile event can arrive while a GET is waiting for its response.
     private var profileRevision = 0
     /// Today's model use and the daily limit, once Settings or a limit card has read it.
@@ -232,6 +238,38 @@ public final class ChatStore {
             }
         }
         Task { await refresh() }
+        Task { await refreshMe() }
+    }
+
+    /// Reads whose space this device works in.
+    public func refreshMe() async {
+        guard let service else { return }
+        let generation = pairing
+        if let fresh = try? await service.me(), generation == pairing {
+            me = fresh
+        }
+    }
+
+    // MARK: Family (the owner's Mac adds people)
+
+    public func people() async throws -> [KipPerson] {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.people()
+    }
+
+    public func addPerson(named name: String) async throws -> NewKipPerson {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.addPerson(named: name)
+    }
+
+    public func removePerson(_ id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.removePerson(id)
+    }
+
+    public func newPairingCode(forPerson id: String) async throws -> PairingOffer {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.newPairingCode(forPerson: id)
     }
 
     public func stop() {
@@ -302,6 +340,7 @@ public final class ChatStore {
         resetTransientState()
         // The previous Mac's reminders: its list, and whether it was read.
         pairing += 1
+        me = nil
         scheduled = []
         scheduleLoaded = false
         itemChanges = [:]
@@ -514,6 +553,7 @@ public final class ChatStore {
         modelOffers = [:]
         resetTransientState()
         pairing += 1
+        me = nil
         scheduled = []
         scheduleLoaded = false
         itemChanges = [:]

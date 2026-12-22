@@ -14,6 +14,9 @@ struct SettingsView: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
+    @Environment(LocalServicesController.self) private var services
+    #endif
 
     /// A link waiting for you to tap Pair. Kip never pairs from a link by itself, so a link
     /// on a web page can't point Kip at someone else's computer.
@@ -75,6 +78,7 @@ struct SettingsView: View {
                 // while this device stayed open.
                 await store.refreshHealth()
                 await store.refreshProfile()
+                await store.refreshMe()
             }
             .onAppear(perform: takePairing)
             .onChange(of: navigator.pairing) { takePairing() }
@@ -91,7 +95,11 @@ struct SettingsView: View {
                 Form {
                     YourNameSection()
                     yourMac
-                    LocalServicesSection()
+                    // A family member's Kip uses the agent the owner's login runs: nothing to
+                    // start or stop here.
+                    if store.isMacOwner && !services.joinedAnotherLogin {
+                        LocalServicesSection()
+                    }
                     DefaultModelSection()
                     PrivateNetworkSection()
                     DictationSection()
@@ -102,7 +110,9 @@ struct SettingsView: View {
                 .tag(SettingsTab.general)
                 Form {
                     DefaultAgentSection(list: $agents)
-                    CodingAgentsSection(list: $agents)
+                    if store.isMacOwner {
+                        CodingAgentsSection(list: $agents)
+                    }
                 }
                 .formStyle(.grouped)
                 .tabItem { Label("Coding Agents", systemImage: "hammer") }
@@ -121,7 +131,9 @@ struct SettingsView: View {
                 }
                 Form {
                     DefaultModelSection()
-                    ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                    if store.isMacOwner {
+                        ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                    }
                     AllowedSitesSection(sites: $sites)
                     AllowedSoftwareSection(software: $software)
                 }
@@ -133,11 +145,18 @@ struct SettingsView: View {
                     .formStyle(.grouped)
                     .tabItem { Label("Devices", systemImage: "iphone") }
                     .tag(SettingsTab.devices)
+                if store.me?.managesPeople == true {
+                    Form { FamilySection() }
+                        .formStyle(.grouped)
+                        .tabItem { Label("Family", systemImage: "person.2") }
+                        .tag(SettingsTab.family)
+                }
             }
             .frame(width: 520, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
         } else {
             Form {
                 pairing
+                JoinThisMacSection()
                 LocalServicesSection()
                 PrivateNetworkSection()
                 DictationSection()
@@ -252,6 +271,9 @@ struct SettingsView: View {
     private var disconnect: some View {
         Section {
             Button("Disconnect", role: .destructive) {
+                #if os(macOS)
+                services.leaveAnotherLogin()
+                #endif
                 store.disconnect()
                 navigator.selection = nil
             }

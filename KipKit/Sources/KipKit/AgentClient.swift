@@ -157,6 +157,17 @@ public protocol AgentService: Sendable {
     /// A new one-time code for pairing another device. Only the Mac itself may ask.
     func newPairingCode() async throws -> PairingOffer
     func removeDevice(_ id: String) async throws
+    /// Whose space this device works in, and whether it may add people (the owner's Mac).
+    func me() async throws -> KipMe
+    /// Everyone with a space on the Mac, by name.
+    func people() async throws -> [KipPerson]
+    /// Gives someone a space of their own on the Mac, with a code for their first device.
+    /// Only the owner's Mac may.
+    func addPerson(named name: String) async throws -> NewKipPerson
+    /// Their devices stop working at once; their conversations and files stay on the Mac.
+    func removePerson(_ id: String) async throws
+    /// A code for another of that person's devices, such as their iPhone.
+    func newPairingCode(forPerson id: String) async throws -> PairingOffer
     /// Allow a website for good ("Always Allow"), not only for this run. Only a `.site` ask
     /// takes `always`; for anything else it is the same as `approve(_:)`.
     func approve(_ id: String, always: Bool) async throws
@@ -321,6 +332,12 @@ public extension AgentService {
     func devices() async throws -> [PairedDevice] { throw AgentError.notAllowed }
     func newPairingCode() async throws -> PairingOffer { throw AgentError.notAllowed }
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
+    // A test double or a Mac from before family spaces: everything is the owner's.
+    func me() async throws -> KipMe { KipMe(person: KipPerson(id: "owner", name: nil, owner: true, me: true), managesPeople: false) }
+    func people() async throws -> [KipPerson] { [] }
+    func addPerson(named name: String) async throws -> NewKipPerson { throw AgentError.needsUpdate }
+    func removePerson(_ id: String) async throws { throw AgentError.needsUpdate }
+    func newPairingCode(forPerson id: String) async throws -> PairingOffer { throw AgentError.needsUpdate }
     func projectFile(_ path: String, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
     func previewPicture(_ id: String) async throws -> Data { throw AgentError.needsUpdate }
     func share(_ path: String) async throws -> SharedLink { throw AgentError.notAllowed }
@@ -845,6 +862,36 @@ public struct AgentClient: AgentService {
         try await send("POST", "v1/devices/pairing", body: [String: String]())
     }
 
+    // MARK: Family
+
+    public func me() async throws -> KipMe {
+        do {
+            return try await get("v1/me")
+        } catch AgentError.server(404, _) {
+            // A Mac from before family spaces: this device is the owner's.
+            return KipMe(person: KipPerson(id: "owner", name: nil, owner: true, me: true), managesPeople: false)
+        }
+    }
+
+    public func people() async throws -> [KipPerson] {
+        struct List: Decodable { var people: [KipPerson] }
+        return try await (get("v1/people") as List).people
+    }
+
+    public func addPerson(named name: String) async throws -> NewKipPerson {
+        try await send("POST", "v1/people", body: ["name": name])
+    }
+
+    public func removePerson(_ id: String) async throws {
+        let safe = try Self.segment(id)
+        try await sendWithoutBody("DELETE", "v1/people/\(safe)")
+    }
+
+    public func newPairingCode(forPerson id: String) async throws -> PairingOffer {
+        let safe = try Self.segment(id)
+        return try await send("POST", "v1/people/\(safe)/pairing", body: [String: String]())
+    }
+
     public func removeDevice(_ id: String) async throws {
         let safe = try Self.segment(id)
         var request = makeRequest("DELETE", "v1/devices/\(safe)")
@@ -1273,7 +1320,7 @@ public struct AgentClient: AgentService {
         let problem = body.flatMap { try? JSONDecoder().decode(Problem.self, from: $0) }
         switch problem?.code {
         case "bad_code": throw AgentError.badCode
-        case "not_admin", "mac_only": throw AgentError.notAllowed
+        case "not_admin", "mac_only", "owner_only": throw AgentError.notAllowed
         case "unpaired": throw AgentError.unauthorized
         case "too_large": throw AgentError.attachmentTooLarge
         case "secret_file": throw AgentError.attachmentPrivate

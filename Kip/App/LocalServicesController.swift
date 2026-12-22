@@ -18,6 +18,10 @@ final class LocalServicesController {
     private(set) var startAtLogin: Bool = false
     private(set) var loginItemError: String?
     private let autoPairer: LocalMacAutoPairer?
+    /// Set when Kip in this Mac login joined the Kip another login runs, as a family member:
+    /// that login's agent serves this one too, so nothing starts here.
+    private let membership = FamilyMembership()
+    var joinedAnotherLogin: Bool { membership.joinedAnotherLogin }
 
     var status: LocalServicesStatus {
         if isDemo { return demoStatus }
@@ -61,8 +65,26 @@ final class LocalServicesController {
     }
 
     func start() async {
-        guard !isDemo, let manager else { return }
+        guard !isDemo, let manager, !membership.joinedAnotherLogin else { return }
         await manager.startAll()
+    }
+
+    /// Kip in this login now uses the agent another login on this Mac runs: stop any helpers
+    /// started here, and don't start them again.
+    func joinAnotherLogin() async {
+        membership.setJoinedAnotherLogin(true)
+        guard !isDemo, let manager else { return }
+        await manager.stopAll()
+    }
+
+    /// After Disconnect: this login may run its own agent again.
+    func leaveAnotherLogin() {
+        membership.setJoinedAnotherLogin(false)
+    }
+
+    /// Where the agent listens on this Mac, for joining another login's Kip.
+    var localAgentURL: URL? {
+        LocalMacPairing.localURL(listen: DaemonConfiguration.standard(environment: ProcessInfo.processInfo.environment).planloopListen)
     }
 
     /// Pairs Mac Kip with the local agent it supervises when this Mac has no agent paired yet,
@@ -72,7 +94,7 @@ final class LocalServicesController {
     /// See LocalMacAutoPairer for the checks before a device is minted, retry bounding, and
     /// cleanup of a device whose pairing didn't complete.
     func pairWithLocalAgentIfNeeded(store: ChatStore) async {
-        guard !isDemo, let autoPairer, store.persistsAddress else { return }
+        guard !isDemo, let autoPairer, store.persistsAddress, !membership.joinedAnotherLogin else { return }
         let running = status.state(for: .planloopd).isRunning
         autoPairer.noteLocalAgentRunning(running)
         await autoPairer.pairIfNeeded(store: store, localAgentRunning: running)
