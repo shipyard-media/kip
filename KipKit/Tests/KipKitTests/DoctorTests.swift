@@ -137,6 +137,28 @@ final class DoctorTests: XCTestCase {
         assertPlain(report)
     }
 
+    func testAnAPIKeyAloneIsNotASubscriptionSignIn() {
+        let agents = DoctorInputs.Agent.from([
+            CodingAgent(id: "claude", name: "Claude Code", added: true, signedIn: true, subscriptionSignedIn: false, isDefault: true, state: .added),
+            CodingAgent(id: "codex", name: "Codex", added: true, signedIn: false, subscriptionSignedIn: true, state: .added),
+        ])
+        XCTAssertEqual(agents.map(\.state), [.apiKeyOnly, .ready], "a subscription alone is signed in")
+
+        let keyIsEnough = KipDoctor.evaluate(DoctorInputs(services: .allRunning, agents: agents))
+        let saved = keyIsEnough.checks.first { $0.id == "agent.claude" }!
+        XCTAssertEqual(saved.status, .ok)
+        XCTAssertEqual(saved.summary, "API key saved")
+
+        let needed = KipDoctor.evaluate(DoctorInputs(services: .allRunning, agents: agents, defaultModelNeedsSignIn: "claude"))
+        let claude = needed.checks.first { $0.id == "agent.claude" }!
+        XCTAssertEqual(claude.status, .problem)
+        XCTAssertEqual(claude.summary, "Subscription not signed in")
+        XCTAssertEqual(claude.fix?.action, .signInAgent)
+        XCTAssertEqual(claude.fix?.target, "claude")
+        XCTAssertEqual(needed.checks.first { $0.id == "agent.codex" }?.status, .ok)
+        assertPlain(needed)
+    }
+
     func testPrivateNetworkNotUsedIsFine() {
         let report = KipDoctor.evaluate(DoctorInputs(services: .allRunning))
         let network = report.checks.first { $0.id == "network" }!

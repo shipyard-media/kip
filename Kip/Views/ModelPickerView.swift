@@ -243,8 +243,7 @@ private struct ModelPickerView: View {
             .disabled(!available)
             .accessibilityAddTraits(choice.alias == selectedAlias ? .isSelected : [])
             #if os(macOS)
-            if let model, model.kind == .subscription, !available,
-               let agent = subscriptionAgentID(for: model) {
+            if let agent = model?.signInAgentID {
                 Button("Sign In…") {
                     dismiss()
                     onSignInSubscription(agent)
@@ -260,13 +259,6 @@ private struct ModelPickerView: View {
             if inside && available { highlighted = choice }
         }
         #endif
-    }
-
-    private func subscriptionAgentID(for model: AgentModel) -> String? {
-        if let agent = model.agent, !agent.isEmpty { return agent }
-        let parts = model.alias.split(separator: "/")
-        guard parts.first == "agent", parts.count >= 2 else { return nil }
-        return String(parts[1])
     }
 
     private func choose(_ choice: Choice) {

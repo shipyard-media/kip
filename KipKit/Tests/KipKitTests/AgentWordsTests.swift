@@ -31,6 +31,38 @@ final class AgentWordsTests: XCTestCase {
         }
     }
 
+    func testOnlyARefusedSiteReadsAsOne() {
+        let site = "isn't allowed"
+        XCTAssertTrue(AgentWords.error("exeat's policy denied example.com").contains(site))
+        for raw in ["container run --env http_proxy=http://192.0.2.1:3128 failed: image not found",
+                    "container run failed: Error: image not found",
+                    "apple container refused: pf is disabled. Run `sudo exeat setup-firewall`.",
+                    "this daemon's policy has no 'claude' agent"] {
+            let got = AgentWords.error(raw)
+            assertPlain(got)
+            XCTAssertFalse(got.contains(site), "\(raw) became \(got)")
+        }
+    }
+
+    func testASignInThatFailsNeverBlamesASite() {
+        let cases: [(String, String)] = [
+            ("container run --env http_proxy=http://192.0.2.1:3128 failed: image not found", "workspace isn't ready"),
+            ("apple container refused: pf is disabled. Run `sudo exeat setup-firewall`.", "workspace isn't ready"),
+            ("Coding agents aren't available right now: the sandbox on this Mac isn't running", "workspace isn't ready"),
+            ("fetch failed: proxy said 403 Forbidden", "couldn't start"),
+            ("the sign-in CLI couldn't start: No such file or directory", "couldn't start"),
+            ("the sign-in couldn't start", "couldn't start"),
+            ("the sign-in didn't finish", "didn't finish"),
+            ("", "couldn't start"),
+        ]
+        for (raw, want) in cases {
+            let got = AgentWords.signInError(raw)
+            assertPlain(got)
+            XCTAssertTrue(got.contains(want), "\(raw) became \(got)")
+        }
+        XCTAssertEqual(AgentWords.signInError("paste the authorization code"), "paste the authorization code")
+    }
+
     func testPlainErrorsAreShownAsTheyAre() {
         XCTAssertEqual(AgentWords.error("content is empty"), "content is empty")
         XCTAssertEqual(AgentWords.error("cancelled by you"), "cancelled by you")

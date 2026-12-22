@@ -17,6 +17,9 @@ public enum AgentWords {
         if l.contains("already has a running run") {
             return String(localized: "Kip is still working on your last message. Wait for it to finish, or stop it.")
         }
+        if workspaceTrouble(l) {
+            return String(localized: "Kip's workspace on your Mac couldn't start. The Doctor in Kip on your Mac shows what it needs.")
+        }
         if l.contains("subscription agent") || l.contains("exeat login") || l.contains("not signed in") {
             return String(localized: "Sign in on your Mac to use this model.")
         }
@@ -42,10 +45,44 @@ public enum AgentWords {
         if l.contains("unproven") || l.contains("plan step") || l.contains("run stopped") {
             return String(localized: "Kip stopped before it could finish every step. You can ask it to try again.")
         }
-        if l.contains("policy") || l.contains("proxy") || l.contains("403") {
+        if siteRefused(l) {
             return String(localized: "That site isn't allowed yet, so Kip couldn't open it.")
         }
         return String(localized: "Something went wrong on your Mac. Try again.")
+    }
+
+    /// What to say when signing a coding agent in fails. A site is never the reason: the page
+    /// opens in your own browser.
+    public static func signInError(_ text: String) -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let l = t.lowercased()
+        if workspaceTrouble(l) {
+            return String(localized: "The sign-in couldn't start because Kip's workspace isn't ready. The Doctor in Kip's Settings shows what it needs.")
+        }
+        if l.contains("shutting down") {
+            return error(t)
+        }
+        if l.contains("didn't finish") {
+            return String(localized: "The sign-in didn't finish. Try again.")
+        }
+        if t.isEmpty || leaks(l) || l.contains("sign-in cli") || l.contains("sign-in couldn't start") || l.contains("sign-in couldn't be set up") {
+            return String(localized: "The sign-in couldn't start on this Mac. Try again in a moment.")
+        }
+        return t
+    }
+
+    /// The workspace, or the container tool under it, couldn't start.
+    private static func workspaceTrouble(_ lowercased: String) -> Bool {
+        ["container run ", "container refused", "container network", "no container backend",
+         "network is not prepared", "setup-firewall", "docker run", "coding agents aren't available"].contains(where: lowercased.contains)
+    }
+
+    /// A site was really refused, rather than an error that only mentions the way out.
+    private static func siteRefused(_ lowercased: String) -> Bool {
+        if lowercased.contains("403") { return true }
+        guard lowercased.contains("policy") || lowercased.contains("proxy") else { return false }
+        return ["denied", "denies", "refused", "blocked", "forbidden", "not allowed", "doesn't allow", "does not allow"]
+            .contains(where: lowercased.contains)
     }
 
     /// Does the text name a part Kip is built from, or internal plumbing?
@@ -53,7 +90,7 @@ public enum AgentWords {
         let words = ["planloop", "exeat", "musterbook", "hashmark", "sandbox", "proxy", "policy",
                      "config.yaml", "alias", "egress", "mcp server", "socket", "unproven",
                      "cannot reach", "connection refused", "model error", "subscription agent"]
-        if words.contains(where: lowercased.contains) { return true }
+        if words.contains(where: lowercased.contains) || workspaceTrouble(lowercased) { return true }
         // Internal ids: tc_…, sbx_…, ap_…, run_…, conv_….
         if lowercased.range(of: #"\b(tc|sbx|ap|run|conv)_[0-9a-z]{6,}"#, options: .regularExpression) != nil {
             return true

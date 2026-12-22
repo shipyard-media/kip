@@ -293,7 +293,7 @@ struct SignInSheet: View {
             }
         } else {
             if account?.state == .failed, let why = account?.problem, !why.isEmpty {
-                Text(AgentWords.error(why)).foregroundStyle(.red)
+                Text(AgentWords.signInError(why)).foregroundStyle(.red)
             }
             if !signedIn || method.kind == .subscription || onSignedIn != nil {
                 HStack {
@@ -476,6 +476,9 @@ struct SignInSheet: View {
                 guard !Task.isCancelled, !isDismissed else { return }
                 status = fresh
                 authCode = ""
+                if fresh.account?.needsCode == true {
+                    problem = String(localized: "That wasn't the whole code. Copy all of it and paste it again.")
+                }
                 if isCompleted(fresh, for: method) {
                     await handleSignInCompleted()
                 }
@@ -572,7 +575,8 @@ struct SignInSheet: View {
     }
 
     private func words(for error: Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        if case AgentError.server(_, let raw) = error { return AgentWords.signInError(raw) }
+        return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 }
 #endif
