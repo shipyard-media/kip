@@ -84,6 +84,10 @@ struct SettingsView: View {
                 await store.refreshProfile()
                 await store.refreshMe()
             }
+            .onChange(of: store.codingAgentsRevision) {
+                // The default coding agent changed from a card in a conversation.
+                Task { if let fresh = try? await store.codingAgents() { agents = fresh } }
+            }
             .onAppear(perform: takePairing)
             .onChange(of: navigator.pairing) { takePairing() }
     }
@@ -135,10 +139,11 @@ struct SettingsView: View {
                 }
                 Form {
                     DefaultModelSection()
-                    // GitHub, Google and Apple data on this Mac are the owner's.
+                    // GitHub, Google, Apple and online connectors on this Mac are the owner's.
                     if store.isMacOwner {
                         ConnectionsSection(github: $github, signIn: $gitHubSignIn)
                         AppleConnectionsSection(status: $apple)
+                        ConnectorsSection()
                     }
                     AllowedSitesSection(sites: $sites)
                     AllowedSoftwareSection(software: $software)
@@ -224,6 +229,7 @@ struct SettingsView: View {
                             if store.isMacOwner {
                                 ConnectionsSection(github: $github, signIn: $gitHubSignIn)
                                 AppleConnectionsSection(status: $apple)
+                                ConnectorsSection()
                             }
                             AllowedSitesSection(sites: $sites)
                             AllowedSoftwareSection(software: $software)
@@ -237,6 +243,9 @@ struct SettingsView: View {
                             PairedDevicesSection(devices: $devices)
                         }
                         .navigationTitle("Devices")
+                    }
+                    SettingsLink(title: "Doctor", symbol: "stethoscope", color: .pink) {
+                        RemoteDoctorPage()
                     }
                 }
                 disconnect

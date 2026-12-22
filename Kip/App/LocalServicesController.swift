@@ -11,7 +11,8 @@ import ServiceManagement
 @MainActor
 final class LocalServicesController {
     private let manager: LocalDaemonManager?
-    private let isDemo: Bool
+    private let locator: DaemonBinaryLocator?
+    let isDemo: Bool
     private nonisolated(unsafe) var terminateObserver: NSObjectProtocol?
 
     private(set) var demoStatus: LocalServicesStatus = .allRunning
@@ -49,6 +50,7 @@ final class LocalServicesController {
         self.isDemo = demo
         if demo {
             self.manager = nil
+            self.locator = nil
             self.autoPairer = nil
             self.startAtLogin = true
             // Screenshots of Connect to This Mac when it couldn't connect.
@@ -63,6 +65,7 @@ final class LocalServicesController {
             let locator = DaemonBinaryLocator(environment: environment)
             let mgr = LocalDaemonManager(configuration: config, locator: locator)
             self.manager = mgr
+            self.locator = locator
             self.autoPairer = LocalMacAutoPairer(
                 configuration: config,
                 planloopd: locator.locate(.planloopd),
@@ -85,6 +88,31 @@ final class LocalServicesController {
         if let terminateObserver {
             NotificationCenter.default.removeObserver(terminateObserver)
         }
+    }
+
+    /// Where the helpers keep their state, sockets and logs. nil in demo mode.
+    var configuration: DaemonConfiguration? { manager?.configuration }
+
+    /// The helpers this copy of Kip can't find, inside the app or anywhere it looks.
+    var missingParts: Set<DaemonKind> {
+        guard let locator else { return [] }
+        return Set(DaemonKind.allCases.filter { locator.locate($0) == nil })
+    }
+
+    /// Companion sandbox policies left out because the workspace wouldn't start with them.
+    var exeatPoliciesLeftOut: [String] { manager?.exeatPoliciesLeftOut ?? [] }
+
+    /// Where a helper is, or nil.
+    func locate(_ kind: DaemonKind) -> URL? { locator?.locate(kind) }
+
+    /// Where each helper was found, for the Doctor's diagnostics.
+    var helperLocations: [DaemonKind: String] {
+        guard let locator else { return [:] }
+        var out: [DaemonKind: String] = [:]
+        for kind in DaemonKind.allCases {
+            out[kind] = locator.locate(kind)?.path ?? "not found"
+        }
+        return out
     }
 
     func start() async {

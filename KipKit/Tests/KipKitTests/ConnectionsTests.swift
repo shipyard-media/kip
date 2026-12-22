@@ -133,4 +133,42 @@ final class ConnectionsTests: XCTestCase {
             XCTAssertEqual(error as? AgentError, .notConnected)
         }
     }
+
+    // MARK: Google
+
+    func testConnectedGoogleStatus() throws {
+        let json = #"{"provider":"google","name":"Google","configured":true,"state":"connected","account":"todd@example.com","mail":true,"calendar":false}"#
+        let google = try JSONDecoder().decode(GoogleConnection.self, from: Data(json.utf8))
+        XCTAssertTrue(google.isConnected)
+        XCTAssertEqual(google.account, "todd@example.com")
+        XCTAssertTrue(google.mail)
+        XCTAssertFalse(google.calendar)
+        XCTAssertNil(google.signIn)
+    }
+
+    func testGoogleSignInOpensOnlyGooglesPage() throws {
+        let good = #"{"configured":true,"state":"signing_in","sign_in":{"auth_url":"https://accounts.google.com/o/oauth2/v2/auth?client_id=1-a.apps.googleusercontent.com&state=x","callback_scheme":"com.googleusercontent.apps.1-a"}}"#
+        let google = try JSONDecoder().decode(GoogleConnection.self, from: Data(good.utf8))
+        XCTAssertEqual(google.state, .signingIn)
+        XCTAssertEqual(google.signIn?.url.host, "accounts.google.com")
+        XCTAssertEqual(google.signIn?.callbackScheme, "com.googleusercontent.apps.1-a")
+        for bad in [
+            #"{"state":"signing_in","sign_in":{"auth_url":"https://evil.example/o/oauth2/v2/auth","callback_scheme":"com.googleusercontent.apps.1-a"}}"#,
+            #"{"state":"signing_in","sign_in":{"auth_url":"http://accounts.google.com/o/oauth2/v2/auth","callback_scheme":"com.googleusercontent.apps.1-a"}}"#,
+            #"{"state":"signing_in","sign_in":{"auth_url":"https://accounts.google.com/o/oauth2/v2/auth","callback_scheme":"https"}}"#,
+            #"{"state":"signing_in","sign_in":{"auth_url":"https://accounts.google.com/o/oauth2/v2/auth","callback_scheme":"com.googleusercontent.apps.A B"}}"#,
+        ] {
+            let decoded = try JSONDecoder().decode(GoogleConnection.self, from: Data(bad.utf8))
+            XCTAssertNil(decoded.signIn, bad)
+        }
+    }
+
+    func testGoogleStatesAndSharedServices() throws {
+        let notSetUp = try JSONDecoder().decode(GoogleConnection.self, from: Data(#"{"configured":false,"state":"not_set_up"}"#.utf8))
+        XCTAssertEqual(notSetUp.state, .notSetUp)
+        let again = try JSONDecoder().decode(GoogleConnection.self, from: Data(#"{"configured":true,"state":"needs_sign_in","account":"a@b.co","mail":true,"calendar":true}"#.utf8))
+        XCTAssertEqual(again.state, .needsSignIn)
+        XCTAssertEqual(again.sharedServices, "Mail and Calendar")
+        XCTAssertEqual(GoogleConnection(state: .connected, calendar: true).sharedServices, "Calendar only")
+    }
 }

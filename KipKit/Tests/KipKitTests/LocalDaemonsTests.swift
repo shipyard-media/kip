@@ -43,7 +43,7 @@ final class LocalDaemonsTests: XCTestCase {
             .planloopd: .restarting(attempt: 2),
         ])
         XCTAssertEqual(restarting.headline, "Starting\u{2026}")
-        XCTAssertTrue(restarting.detail.contains("Restarting agent"))
+        XCTAssertTrue(restarting.detail.contains("Restarting assistant"))
 
         let missing = LocalServicesStatus(states: [
             .exeat: .unavailable("exeat was not found on this Mac."),
@@ -52,7 +52,27 @@ final class LocalDaemonsTests: XCTestCase {
         ])
         XCTAssertEqual(missing.headline, "Needs attention")
         XCTAssertTrue(missing.hasProblem)
-        XCTAssertTrue(missing.detail.contains("Sandbox"))
+        XCTAssertTrue(missing.detail.contains("Workspace"))
+
+        // Settings never shows the helpers' names or raw reasons, only plain words (#122).
+        let missingMemory = LocalServicesStatus(states: [
+            .exeat: .running(ownership: .managed),
+            .musterbook: .unavailable("musterbook was not found on this Mac."),
+            .planloopd: .running(ownership: .managed),
+        ])
+        XCTAssertTrue(missingMemory.detail.hasPrefix("Memory is missing"), missingMemory.detail)
+        let failed = LocalServicesStatus(states: [
+            .exeat: .failed("Could not prepare the sandbox policy for the local agent: exeat init exited with status 1"),
+            .musterbook: .running(ownership: .managed),
+            .planloopd: .running(ownership: .managed),
+        ])
+        XCTAssertEqual(failed.detail, "Workspace isn\u{2019}t running. Open Doctor to fix it.")
+        for status in [missing, missingMemory, failed, restarting, starting, allExternal, LocalServicesStatus.stopped] {
+            for word in ["planloop", "exeat", "musterbook", "sandbox policy", "status 1"] {
+                XCTAssertFalse(status.detail.lowercased().contains(word), "\(word) in: \(status.detail)")
+            }
+        }
+        XCTAssertEqual(DaemonKind.allCases.map(\.displayName), ["Workspace", "Memory", "Assistant"])
     }
 
 #if os(macOS)
@@ -178,6 +198,14 @@ final class LocalDaemonsTests: XCTestCase {
         func hasRunningProcess(matchingCommandTokens: [String]) async -> Bool {
             let all: [String] = lock.withLock { Array(pidCommands.values) + extraCommands }
             return all.contains { LiveDaemonProcessInspector.commandLine($0, matches: matchingCommandTokens) }
+        }
+
+        func hasRunningProcess(matchingCommandTokens: [String], rootArgument: String) async -> Bool {
+            let all: [String] = lock.withLock { Array(pidCommands.values) + extraCommands }
+            return all.contains {
+                LiveDaemonProcessInspector.commandLine($0, matches: matchingCommandTokens)
+                    && LiveDaemonProcessInspector.commandLine($0, passesRoot: rootArgument)
+            }
         }
     }
 
@@ -389,11 +417,37 @@ final class LocalDaemonsTests: XCTestCase {
         let staleResult = await probe.isHealthy(.musterbook)
         XCTAssertFalse(staleResult, "A reused PID belonging to another process must not false-positive as musterbook")
 
-        // 2. Externally started musterbook watch with NO PID file in Kip/run must be detected.
+        // 2. A watch of another folder (a stray or test watcher) must not stand in for Kip's own.
         try? FileManager.default.removeItem(at: cfg.pidFileURL(for: .musterbook))
-        inspector.setExtraCommands(["/opt/homebrew/bin/musterbook watch --root /Users/example/Musterbook"])
+        inspector.setExtraCommands(["/opt/homebrew/bin/musterbook --root /Users/example/Musterbook watch"])
+        let otherFolder = await probe.isHealthy(.musterbook)
+        XCTAssertFalse(otherFolder, "A musterbook watching another folder is not Kip's memory")
+
+        // 3. Externally started musterbook watch of Kip's own folder, with NO PID file, is adopted.
+        inspector.setExtraCommands(["/opt/homebrew/bin/musterbook --root \(cfg.musterbookHome.path) watch"])
         let externalResult = await probe.isHealthy(.musterbook)
-        XCTAssertTrue(externalResult, "An externally started musterbook watch must be detected even without a Kip PID file")
+        XCTAssertTrue(externalResult, "An externally started musterbook watch of Kip's folder must be detected even without a Kip PID file")
+    }
+
+    func testSandboxDropsCompanionPoliciesOnlyWhenItDiesStarting() {
+        // exeat#59: one conflicting companion policy stops the sandbox at startup.
+        XCTAssertTrue(LocalDaemonManager.shouldDropCompanions(loadedPolicyCount: 3, stateWhenItExited: .starting, alreadyDropped: false))
+        XCTAssertFalse(LocalDaemonManager.shouldDropCompanions(loadedPolicyCount: 1, stateWhenItExited: .starting, alreadyDropped: false),
+                       "with the main policy alone there is nothing to leave out")
+        XCTAssertFalse(LocalDaemonManager.shouldDropCompanions(loadedPolicyCount: 3, stateWhenItExited: .running(ownership: .managed), alreadyDropped: false),
+                       "a crash after it was running isn't a policy conflict")
+        XCTAssertFalse(LocalDaemonManager.shouldDropCompanions(loadedPolicyCount: 3, stateWhenItExited: .starting, alreadyDropped: true))
+    }
+
+    func testMusterbookRootMatchingNeedsTheExactFolder() {
+        let line = "/opt/homebrew/bin/musterbook --root /Users/todd/Musterbook watch"
+        XCTAssertTrue(LiveDaemonProcessInspector.commandLine(line, passesRoot: "/Users/todd/Musterbook"))
+        XCTAssertTrue(LiveDaemonProcessInspector.commandLine(line, passesRoot: "/Users/todd/Musterbook/"))
+        XCTAssertTrue(LiveDaemonProcessInspector.commandLine("musterbook --root=/Users/todd/Musterbook watch", passesRoot: "/Users/todd/Musterbook"))
+        XCTAssertTrue(LiveDaemonProcessInspector.commandLine("musterbook --root /Users/todd/My Notes watch", passesRoot: "/Users/todd/My Notes"))
+        XCTAssertFalse(LiveDaemonProcessInspector.commandLine(line, passesRoot: "/Users/todd/Musterbook-test"))
+        XCTAssertFalse(LiveDaemonProcessInspector.commandLine("musterbook --root /Users/todd/Musterbook-test watch", passesRoot: "/Users/todd/Musterbook"))
+        XCTAssertFalse(LiveDaemonProcessInspector.commandLine("musterbook watch", passesRoot: "/Users/todd/Musterbook"))
     }
 
     // MARK: - Supervisor lifecycle & concurrency race tests
@@ -1279,6 +1333,13 @@ final class LocalDaemonsTests: XCTestCase {
         let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
         XCTAssertEqual(chosen.standardizedFileURL, managed.standardizedFileURL)
         XCTAssertEqual(try String(contentsOf: managed, encoding: .utf8), custom)
+    }
+
+    func testNewPlanloopdRuleListsConnectionsAndSearch() throws {
+        let text = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady(Self.stockExeatClaudePolicy))
+        for provider in ["github", "google", "tavily", "exa", "brave", "anthropic"] {
+            XCTAssertTrue(text.contains(provider), "\(provider) missing:\n\(text)")
+        }
     }
 
     func testExistingClientsSectionGetsPlanloopdWithoutDroppingOtherClients() throws {

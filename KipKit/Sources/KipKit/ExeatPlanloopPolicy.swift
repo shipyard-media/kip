@@ -872,7 +872,7 @@ public enum ExeatPlanloopPolicy {
     /// the person can add daily_token_cap or daily_cost_cap_usd in planloop.yaml.
     /// The planloopd client entry, as a mapping.
     static let planloopdClientYAML = """
-        providers: [anthropic, openai, xai, groq, openrouter, gemini]
+        providers: [anthropic, openai, xai, groq, openrouter, gemini, github, google, tavily, exa, brave, mcp]
         models: ["claude-*", "gpt-*", "o1*", "o3*", "o4*", "grok-*", "qwen/*", "meta-llama/*", "openai/gpt-oss-*", "moonshotai/*", "deepseek/*", "mistralai/*", "gemini-*"]
 
     """

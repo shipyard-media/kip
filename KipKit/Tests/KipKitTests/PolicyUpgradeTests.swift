@@ -1,0 +1,85 @@
+import Foundation
+import XCTest
+@testable import KipKit
+
+final class PolicyUpgradeTests: XCTestCase {
+    /// A planloop.yaml as an older Kip wrote it, with an edit of the person's own.
+    private let older = ExeatPlanloopPolicy.managedHeader + """
+
+    version: 1
+    default: deny
+    agents:
+      tools:
+        image: exeat-tools:local
+        command: ["sleep", "infinity"]
+    # my note about clients
+    clients:
+      planloopd:
+        providers: [anthropic, openai, xai, groq, openrouter, gemini]  # models I pay for
+        models: ["claude-*", "gpt-*"]
+        daily_token_cap: 1000
+      other:
+        providers: [openai]
+
+    """
+
+    func testFindsWhatAnOlderMacIsMissing() {
+        XCTAssertEqual(PolicyUpgrade.planloopdProviders(in: older), ["anthropic", "openai", "xai", "groq", "openrouter", "gemini"])
+        XCTAssertEqual(PolicyUpgrade.missingProviders(in: older), ["github", "google", "tavily", "exa", "brave", "mcp"])
+        XCTAssertTrue(PolicyUpgrade.isKipsOwn(older))
+        XCTAssertFalse(PolicyUpgrade.isKipsOwn("version: 1\n"), "the person's own claude.yaml is never changed")
+        XCTAssertEqual(PolicyUpgrade.missingProviders(in: "version: 1\n"), [], "no rule, nothing to add")
+    }
+
+    func testAddsOnlyTheProvidersAndKeepsEverythingElse() throws {
+        let updated = try XCTUnwrap(PolicyUpgrade.adding(["github", "tavily"], to: older))
+        XCTAssertEqual(PolicyUpgrade.planloopdProviders(in: updated),
+                       ["anthropic", "openai", "xai", "groq", "openrouter", "gemini", "github", "tavily"])
+        let before = older.components(separatedBy: "\n")
+        let after = updated.components(separatedBy: "\n")
+        XCTAssertEqual(before.count, after.count)
+        let changed = zip(before, after).filter { $0 != $1 }
+        XCTAssertEqual(changed.count, 1, "one line changes")
+        XCTAssertEqual(changed.first?.1, "    providers: [anthropic, openai, xai, groq, openrouter, gemini, github, tavily]  # models I pay for")
+        XCTAssertTrue(updated.hasPrefix(ExeatPlanloopPolicy.managedHeader))
+        XCTAssertTrue(updated.contains("# my note about clients"))
+        XCTAssertTrue(updated.contains("daily_token_cap: 1000"))
+        XCTAssertTrue(updated.contains("  other:\n    providers: [openai]"), "another client's list stays")
+        XCTAssertEqual(PolicyUpgrade.missingProviders(in: updated), ["google", "exa", "brave", "mcp"])
+    }
+
+    func testLeavesShapesItCantEditSafely() {
+        let block = ExeatPlanloopPolicy.managedHeader + "\nversion: 1\nclients:\n  planloopd:\n    providers:\n      - anthropic\n"
+        XCTAssertNil(PolicyUpgrade.adding(["github"], to: block), "a block list isn't edited by hand")
+        let inline = ExeatPlanloopPolicy.managedHeader + "\nversion: 1\nclients: {planloopd: {providers: [anthropic]}}\n"
+        XCTAssertNil(PolicyUpgrade.adding(["github"], to: inline))
+        XCTAssertNil(PolicyUpgrade.adding(["git hub"], to: older), "only plain provider names")
+        XCTAssertNil(PolicyUpgrade.adding(["anthropic"], to: older), "nothing new to add")
+        let legacy = ExeatPlanloopPolicy.managedHeader + "\nversion: 1\nclients:\n  skipperd:\n    providers: [anthropic]\n"
+        XCTAssertEqual(PolicyUpgrade.planloopdProviders(in: PolicyUpgrade.adding(["github"], to: legacy) ?? ""), ["anthropic", "github"])
+        let empty = ExeatPlanloopPolicy.managedHeader + "\nversion: 1\nclients:\n  planloopd:\n    providers: []\n"
+        XCTAssertEqual(PolicyUpgrade.planloopdProviders(in: PolicyUpgrade.adding(["github"], to: empty) ?? ""), ["github"])
+    }
+
+    func testNewMacsGetGitHubAndWebSearch() {
+        let ready = ExeatPlanloopPolicy.makePlanloopReady("version: 1\ndefault: deny\n") ?? ""
+        let providers = PolicyUpgrade.planloopdProviders(in: ready) ?? []
+        for p in ["github", "google", "tavily", "exa", "brave"] {
+            XCTAssertTrue(providers.contains(p), "\(p) in \(providers)")
+        }
+    }
+
+    func testTheDoctorOffersTheUpdateInPlainWords() {
+        let report = KipDoctor.evaluate(DoctorInputs(services: .allRunning, settingsUpdate: ["github", "tavily", "exa", "mcp"]))
+        let check = try! XCTUnwrap(report.checks.first { $0.id == "settings" })
+        XCTAssertEqual(check.status, .notice)
+        XCTAssertEqual(check.fix?.action, .updateSettings)
+        XCTAssertTrue(check.fix!.needsApproval)
+        XCTAssertTrue(check.fix!.remote)
+        XCTAssertTrue(check.explanation!.contains("GitHub, web search and connectors"), check.explanation!)
+        for word in ["tavily", "mcp", "exeat", "planloop", "provider", "yaml"] {
+            XCTAssertFalse((check.explanation! + check.fix!.approvalMessage!).lowercased().contains(word), word)
+        }
+        XCTAssertNil(KipDoctor.evaluate(DoctorInputs(services: .allRunning)).checks.first { $0.id == "settings" })
+    }
+}

@@ -514,7 +514,8 @@ install_on_devices() {
     note "Skipped: couldn't list devices."
     return 0
   fi
-  # Paired iPhones and iPads that aren't marked unavailable: "udid<TAB>name" per line.
+  # Real (not simulated) paired iPhones and iPads that aren't marked unavailable:
+  # "udid<TAB>name" per line.
   local devices
   devices=$(/usr/bin/python3 - "$list" "${KIP_DEVICE:-}" <<'PY'
 import json, sys
@@ -522,6 +523,9 @@ wanted = sys.argv[2]
 for d in json.load(open(sys.argv[1])).get("result", {}).get("devices", []):
     hw, props, conn = d.get("hardwareProperties", {}), d.get("deviceProperties", {}), d.get("connectionProperties", {})
     if hw.get("platform") != "iOS" or conn.get("pairingState") != "paired":
+        continue
+    # Booted simulators are listed as paired iOS devices too; only real ones get Kip.
+    if hw.get("reality") != "physical":
         continue
     if conn.get("tunnelState") == "unavailable":
         continue

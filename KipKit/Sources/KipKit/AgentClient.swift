@@ -194,6 +194,13 @@ public protocol AgentService: Sendable {
     func allowedSoftware() async throws -> [AllowedSoftware]
     /// Ask again before installing that kind of software.
     func removeAllowedSoftware(_ kind: String) async throws
+    /// Online services the agent can use (remote MCP servers your Mac keeps).
+    func connectors() async throws -> [Connector]
+    /// Adds or replaces one. Leave `token` nil to keep the current one while the address stays
+    /// the same. Only the Mac itself may ask.
+    func saveConnector(name: String, url: String, token: String?) async throws -> [Connector]
+    /// Removes one and forgets its token. Only the Mac itself may ask.
+    func removeConnector(_ name: String) async throws -> [Connector]
     /// Reminders and scheduled tasks: those waiting, and those that ended this week.
     func schedule() async throws -> [ScheduledItem]
     /// Cancels one that's still waiting. Gone already: no error.
@@ -231,6 +238,15 @@ public protocol AgentService: Sendable {
     func disconnectGitHub() async throws -> GitHubConnection
     /// Reads again which repositories you chose for Kip on GitHub.
     func refreshGitHubRepositories() async throws -> GitHubConnection
+    /// Gmail and Google Calendar as your Mac sees them. A Mac too old to know answers 404.
+    func google() async throws -> GoogleConnection
+    /// A Google sign-in page to open; the Mac keeps what it needs to finish.
+    func startGoogleSignIn() async throws -> GoogleConnection
+    /// Hands the Mac the address Google sent Kip back to. The Mac checks it and signs in.
+    func finishGoogleSignIn(callback: URL) async throws -> GoogleConnection
+    func cancelGoogleSignIn() async throws -> GoogleConnection
+    /// Forgets the sign-in on your Mac and asks Google to end it. Only the Mac itself may ask.
+    func disconnectGoogle() async throws -> GoogleConnection
     func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus
     /// Apple Contacts, Notes and Reminders on your Mac. A Mac too old to know them answers 404.
     func appleConnections() async throws -> AppleConnections
@@ -251,6 +267,10 @@ public protocol AgentService: Sendable {
     /// Which added agent does coding work when you don't name one. Any paired device may
     /// choose; nil goes back to your Mac's own setting.
     func setDefaultAgent(_ id: String?) async throws
+    /// Change on Kip's settings card in `conv`: your Mac applies the changes it offered there.
+    func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult
+    /// Not Now on Kip's settings card in `conv`.
+    func dismissSettingsOffer(_ id: String, in conv: String) async throws
     /// How an agent is signed in, and the ways it can be. Kip on the Mac only.
     func signInStatus(_ id: String) async throws -> SignInStatus
     /// Saves a key or token on your Mac. Kip on the Mac only; it goes to this Mac itself and
@@ -264,6 +284,12 @@ public protocol AgentService: Sendable {
     func signOut(_ id: String, method: String) async throws -> SignInChange
     /// Forgets a saved key/token or cancels an in-flight sign-in without wiping an existing session.
     func signOut(_ id: String, method: String, cancelOnly: Bool) async throws -> SignInChange
+    /// Kip on the Mac's latest Doctor report, and the fixes waiting for it.
+    func doctor() async throws -> DoctorSnapshot
+    /// Kip on the Mac hands over its Doctor report; `handled` lists requests it ran.
+    func publishDoctor(_ report: DoctorReport, handled: [String]) async throws -> DoctorSnapshot
+    /// Asks Kip on the Mac to run a fix its Doctor offers this device.
+    func requestDoctorFix(_ fix: String) async throws
 }
 
 public extension AgentService {
@@ -329,6 +355,10 @@ public extension AgentService {
     // A test double or a Mac too old to keep a limit Kip can change.
     func profile() async throws -> UserProfile? { nil }
     func setProfile(displayName: String?) async throws -> UserProfile { throw AgentError.needsUpdate }
+    // A test double or a Mac too old to have a Doctor.
+    func doctor() async throws -> DoctorSnapshot { throw AgentError.needsUpdate }
+    func publishDoctor(_ report: DoctorReport, handled: [String]) async throws -> DoctorSnapshot { throw AgentError.needsUpdate }
+    func requestDoctorFix(_ fix: String) async throws { throw AgentError.needsUpdate }
     func usage() async throws -> UsageSummary { throw AgentError.needsUpdate }
     func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary { throw AgentError.needsUpdate }
     func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary { throw AgentError.needsUpdate }
@@ -336,6 +366,10 @@ public extension AgentService {
     // A test double or a Mac too old to install software.
     func allowedSoftware() async throws -> [AllowedSoftware] { throw AgentError.needsUpdate }
     func removeAllowedSoftware(_ kind: String) async throws { throw AgentError.needsUpdate }
+    // A test double or a Mac too old to use online services.
+    func connectors() async throws -> [Connector] { throw AgentError.needsUpdate }
+    func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] { throw AgentError.needsUpdate }
+    func removeConnector(_ name: String) async throws -> [Connector] { throw AgentError.needsUpdate }
     // A test double or a Mac too old to keep reminders.
     func schedule() async throws -> [ScheduledItem] { throw AgentError.needsUpdate }
     func cancelScheduled(_ id: String) async throws { throw AgentError.needsUpdate }
@@ -363,6 +397,11 @@ public extension AgentService {
     func cancelGitHubSignIn() async throws -> GitHubConnection { throw AgentError.notAllowed }
     func disconnectGitHub() async throws -> GitHubConnection { throw AgentError.notAllowed }
     func refreshGitHubRepositories() async throws -> GitHubConnection { throw AgentError.notAllowed }
+    func google() async throws -> GoogleConnection { throw AgentError.notAllowed }
+    func startGoogleSignIn() async throws -> GoogleConnection { throw AgentError.notAllowed }
+    func finishGoogleSignIn(callback: URL) async throws -> GoogleConnection { throw AgentError.notAllowed }
+    func cancelGoogleSignIn() async throws -> GoogleConnection { throw AgentError.notAllowed }
+    func disconnectGoogle() async throws -> GoogleConnection { throw AgentError.notAllowed }
     func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus { throw AgentError.notAllowed }
     func appleConnections() async throws -> AppleConnections { throw AgentError.needsUpdate }
     func setAppleConnection(_ kind: AppleConnections.Kind, enabled: Bool) async throws -> AppleConnections { throw AgentError.needsUpdate }
@@ -373,6 +412,8 @@ public extension AgentService {
     func updateCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
     func removeCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
     func setDefaultAgent(_ id: String?) async throws { throw AgentError.needsUpdate }
+    func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult { throw AgentError.needsUpdate }
+    func dismissSettingsOffer(_ id: String, in conv: String) async throws { throw AgentError.needsUpdate }
     func signInStatus(_ id: String) async throws -> SignInStatus { throw AgentError.notAllowed }
     func signIn(_ id: String, method: String, value: String) async throws -> SignInChange { throw AgentError.notAllowed }
     func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus { throw AgentError.notAllowed }
@@ -823,6 +864,24 @@ public struct AgentClient: AgentService {
         try await get("v1/usage")
     }
 
+    // MARK: Doctor
+
+    public func doctor() async throws -> DoctorSnapshot {
+        try await get("v1/doctor")
+    }
+
+    public func publishDoctor(_ report: DoctorReport, handled: [String]) async throws -> DoctorSnapshot {
+        struct Body: Encodable {
+            var report: DoctorReport
+            var handled: [String]
+        }
+        return try await send("PUT", "v1/doctor", body: Body(report: report, handled: handled))
+    }
+
+    public func requestDoctorFix(_ fix: String) async throws {
+        let _: Ignored = try await send("POST", "v1/doctor/fixes", body: ["fix": fix])
+    }
+
     public func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary {
         struct Body: Encodable {
             var tokens: Int?
@@ -853,6 +912,18 @@ public struct AgentClient: AgentService {
     public func setModel(_ alias: String?, for conv: String) async throws {
         let safe = try Self.segment(conv)
         let _: Ignored = try await send("PUT", "v1/conversations/\(safe)/model", body: AliasBody(alias: alias))
+    }
+
+    // MARK: Settings cards
+
+    public func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult {
+        let (c, tc) = (try Self.segment(conv), try Self.segment(id))
+        return try await send("POST", "v1/conversations/\(c)/settings-offers/\(tc)/apply", body: [String: String]())
+    }
+
+    public func dismissSettingsOffer(_ id: String, in conv: String) async throws {
+        let (c, tc) = (try Self.segment(conv), try Self.segment(id))
+        let _: Ignored = try await send("POST", "v1/conversations/\(c)/settings-offers/\(tc)/dismiss", body: [String: String]())
     }
 
     /// `{"alias": "…"}`, or `{"alias": null}` to follow the default again.
@@ -925,6 +996,61 @@ public struct AgentClient: AgentService {
         try Self.check(response, body: nil)
     }
 
+    // MARK: Connectors
+
+    private struct ConnectorList: Decodable { var servers: [Connector] }
+
+    public func connectors() async throws -> [Connector] {
+        try await (get("v1/connections/mcp") as ConnectorList).servers
+    }
+
+    /// Adding or removing a connector goes from this Mac straight to exeat's own socket, never
+    /// over the network and never through the agent, so the token stays on the Mac.
+    public func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] {
+        guard Connector.isPlainName(name) else { throw AgentError.badResponse }
+        struct Body: Encodable {
+            var url: String
+            var token: String?
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encode(url, forKey: .url)
+                // Absent keeps the current token; present sets it.
+                try c.encodeIfPresent(token, forKey: .token)
+            }
+            enum CodingKeys: String, CodingKey { case url, token }
+        }
+        let body = try JSONEncoder().encode(Body(url: url.trimmingCharacters(in: .whitespacesAndNewlines), token: token))
+        return try await exeatConnectors("PUT", name: name, body: body)
+    }
+
+    public func removeConnector(_ name: String) async throws -> [Connector] {
+        guard Connector.isPlainName(name) else { throw AgentError.badResponse }
+        return try await exeatConnectors("DELETE", name: name, body: nil)
+    }
+
+    private func exeatConnectors(_ method: String, name: String, body: Data?) async throws -> [Connector] {
+        #if os(macOS)
+        guard PrivateNetworkAddress.isLocalAgent(address.url) else { throw AgentError.notAllowed }
+        let socket = DaemonConfiguration.standard().exeatSocketURL.path
+        let (status, data) = try await Task.detached(priority: .userInitiated) {
+            try ExeatSocket.request(method: method, path: "/v1/connections/mcp/\(name)", body: body, socketPath: socket)
+        }.value
+        guard (200..<300).contains(status) else {
+            struct Problem: Decodable { var error: String? }
+            let message = (try? JSONDecoder().decode(Problem.self, from: data))?.error
+                ?? HTTPURLResponse.localizedString(forStatusCode: status)
+            if status == 404, message == HTTPURLResponse.localizedString(forStatusCode: 404) {
+                throw AgentError.needsUpdate
+            }
+            throw AgentError.server(status, message)
+        }
+        guard let list = try? JSONDecoder().decode(ConnectorList.self, from: data) else { throw AgentError.badResponse }
+        return list.servers
+        #else
+        throw AgentError.notAllowed
+        #endif
+    }
+
     // MARK: Connections
 
     public func gitHub() async throws -> GitHubConnection {
@@ -945,6 +1071,26 @@ public struct AgentClient: AgentService {
 
     public func refreshGitHubRepositories() async throws -> GitHubConnection {
         try await send("POST", "v1/connections/github/repos/refresh", body: [String: String]())
+    }
+
+    public func google() async throws -> GoogleConnection {
+        try await get("v1/connections/google")
+    }
+
+    public func startGoogleSignIn() async throws -> GoogleConnection {
+        try await send("POST", "v1/connections/google/sign-in", body: [String: String]())
+    }
+
+    public func finishGoogleSignIn(callback: URL) async throws -> GoogleConnection {
+        try await send("POST", "v1/connections/google/sign-in/finish", body: ["callback_url": callback.absoluteString])
+    }
+
+    public func cancelGoogleSignIn() async throws -> GoogleConnection {
+        try await send("DELETE", "v1/connections/google/sign-in", body: [String: String]())
+    }
+
+    public func disconnectGoogle() async throws -> GoogleConnection {
+        try await send("DELETE", "v1/connections/google", body: [String: String]())
     }
 
     public func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus {
