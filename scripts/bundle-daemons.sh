@@ -2,7 +2,10 @@
 # Copies Kip's own kip-connections helper, and local helper binaries (exeat, musterbook,
 # planloopd) when present in KIP_BUNDLE_DAEMONS_DIR or Vendor/Helpers, into
 # Kip.app/Contents/Helpers on macOS builds. Does nothing for iPhone and iPad builds, and exits
-# cleanly when the prebuilt helpers are absent so builds without them still succeed.
+# cleanly when the prebuilt helpers are absent so builds without them still succeed. A
+# versions.txt beside them (scripts/run-latest.sh writes one) goes to
+# Contents/Resources/HelperVersions.txt, so `run-latest.sh --status` can say which commit of
+# each helper the app carries.
 set -eu
 
 if [ "${PLATFORM_NAME:-macosx}" != "macosx" ]; then
@@ -42,3 +45,7 @@ for bin in exeat musterbook planloopd; do
     echo "Bundled helper: $bin -> $dest_dir/$bin"
   fi
 done
+
+if [ -f "$src_dir/versions.txt" ]; then
+  cp -f "$src_dir/versions.txt" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH:?}/HelperVersions.txt"
+fi

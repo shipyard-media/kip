@@ -597,11 +597,13 @@ public struct LiveDaemonHealthProbe: DaemonHealthProbing {
             return false
 
         case .planloopd:
-            // Probe the local Unix domain socket FIRST: planloopd serves /v1/health with 200 OK
+            // Probe the local Unix domain socket: planloopd serves /v1/health with 200 OK
             // without bearer auth on its Unix socket, whereas its TCP listener requires a token.
-            if let socket = configuration.planloopSocket,
-               await Self.probeUnixSocketHealthAsync(path: socket.path) {
-                return true
+            // With a socket configured, only the socket counts: another planloopd (a test one, or
+            // one with its own folder) answering on the same TCP port isn't this Mac's agent, and
+            // counting it as running left Kip unable to pair while showing "Running" (kip#108).
+            if let socket = configuration.planloopSocket {
+                return await Self.probeUnixSocketHealthAsync(path: socket.path)
             }
             return await probeHTTPHealth(url: configuration.planloopHealthURL, acceptPlanloopUnauthorized: true)
 
