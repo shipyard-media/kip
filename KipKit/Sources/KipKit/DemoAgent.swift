@@ -101,7 +101,7 @@ public struct DemoAgent: AgentService {
     public func doctor() async throws -> DoctorSnapshot {
         DoctorSnapshot(report: KipDoctor.evaluate(DoctorInputs(
             services: .allRunning,
-            engine: .running(.docker),
+            engine: .running,
             workspaceImage: .present,
             network: .connected(devicesCanReach: true),
             agents: [

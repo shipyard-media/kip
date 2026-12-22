@@ -32,7 +32,8 @@ fi
 mkdir -p "$dest_dir"
 
 # What Kip's Doctor needs to set up the workspace image (exeat-tools:local) itself, when the
-# image is missing: exeat's Dockerfile.tools and the two files it copies in. Taken from
+# image is missing: exeat's Dockerfile.tools and the two files it copies in, which Apple's
+# container tool builds. Taken from
 # $src_dir/WorkspaceImage when it is there, else from an exeat checkout in KIP_EXEAT_SOURCE_DIR.
 image_dest="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH:-${CONTENTS_FOLDER_PATH}/Resources}/WorkspaceImage"
 image_src=""

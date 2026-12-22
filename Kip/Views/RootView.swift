@@ -8,6 +8,8 @@ struct RootView: View {
     @Environment(\.openSettings) private var openSettings
     /// The first-launch list of coding agents, once your Mac has said this is the Mac itself.
     @State private var agentPicker: CodingAgentList?
+    @Environment(DoctorController.self) private var doctor
+    @State private var showingWorkspaceSetup = false
     #endif
     @State private var newName = ""
 
@@ -28,8 +30,21 @@ struct RootView: View {
         }
         #if os(macOS)
         .onAppear { if navigator.showingSettings { openSettings() } }
-        .task(id: store.isConnected) {
-            guard store.isConnected, CodingAgentPicker.shouldShow, agentPicker == nil else { return }
+        // First what the workspace needs, then the coding agents, which are downloaded with it.
+        .onChange(of: doctor.setupStep, initial: true) { _, step in
+            // Not on a Mac that uses another Mac's agent.
+            let local = store.address.map { PrivateNetworkAddress.isLocalAgent($0.url) } ?? true
+            if step != nil, local, WorkspaceSetupSheet.shouldShow, agentPicker == nil { showingWorkspaceSetup = true }
+        }
+        .sheet(isPresented: $showingWorkspaceSetup) {
+            WorkspaceSetupSheet()
+        }
+        .task(id: store.isConnected && !showingWorkspaceSetup) {
+            guard store.isConnected, !showingWorkspaceSetup, CodingAgentPicker.shouldShow, agentPicker == nil else { return }
+            // Let the first check say whether the workspace needs setting up, so the two
+            // windows don't both open.
+            while !doctor.hasChecked, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(300)) }
+            guard !Task.isCancelled, !showingWorkspaceSetup else { return }
             // Only the Mac that runs your agent may list them for adding; anywhere else this
             // fails and nothing shows.
             if let list = try? await store.codingAgents(), !list.agents.isEmpty {
@@ -166,12 +181,21 @@ struct PairPrompt: View {
     #endif
     let openSettings: () -> Void
 
+    private var title: LocalizedStringKey {
+        #if os(macOS)
+        if !services.canRunAgent { return "Link to Another Mac" }
+        #endif
+        return "Pair with Your Mac"
+    }
+
     var body: some View {
         ContentUnavailableView {
-            Label("Pair with Your Mac", systemImage: "laptopcomputer.and.iphone")
+            Label(title, systemImage: "laptopcomputer.and.iphone")
         } description: {
             #if os(macOS)
-            if let problem = services.pairingProblem {
+            if !services.canRunAgent {
+                Text(AgentMac.cannotRunAgent)
+            } else if let problem = services.pairingProblem {
                 Text(problem)
             } else {
                 Text("Kip connects to this Mac by itself once its background services are running. If it hasn\u{2019}t, choose Connect to This Mac.")
@@ -189,9 +213,14 @@ struct PairPrompt: View {
             .buttonStyle(.borderedProminent)
             Button("Open Settings", action: openSettings)
             #else
-            ConnectThisMacButton()
-                .buttonStyle(.borderedProminent)
-            Button("Open Settings", action: openSettings)
+            if services.canRunAgent {
+                ConnectThisMacButton()
+                    .buttonStyle(.borderedProminent)
+                Button("Open Settings", action: openSettings)
+            } else {
+                Button("Open Settings", action: openSettings)
+                    .buttonStyle(.borderedProminent)
+            }
             #endif
         }
         #if os(iOS)

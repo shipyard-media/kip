@@ -9,7 +9,7 @@
 #   1. Fetches main of each repository into its own checkouts under ~/.kip-latest (or
 #      $KIP_LATEST_DIR). Your other checkouts are never touched.
 #   2. Builds release planloopd, exeat and musterbook, and the sandbox tools image
-#      (exeat-tools:local) when Docker Desktop is installed.
+#      (exeat-tools:local) with Apple's container tool, when that's installed.
 #   3. Builds Kip for Mac (Release) with those three bundled in Contents/Helpers, signed with
 #      the same team as the Kip already in /Applications, so Kip keeps its Keychain items.
 #   4. Quits Kip (which stops the helpers it runs), installs the new Kip over the top of
@@ -109,7 +109,7 @@ main() {
     echo "musterbook $(commit_of musterbook)"
     echo "built $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   } > "$helpers/versions.txt"
-
+  stage_workspace_image
   if [ "$no_tools_image" = 0 ]; then
     build_tools_image
   fi
@@ -256,28 +256,70 @@ cargo_build() {
   install -m 755 "$ROOT/$repo/target/release/$bin" "$ROOT/helpers/$bin"
 }
 
-docker_ready() { command -v docker >/dev/null && docker info >/dev/null 2>&1; }
+# What the tools image is built from, and nothing else. Kip carries the same files
+# (scripts/bundle-daemons.sh), so its Doctor can build the image too.
+stage_workspace_image() {
+  local stage="$ROOT/helpers/WorkspaceImage" file
+  rm -rf "$ROOT/helpers/WorkspaceImage"
+  for file in images/Dockerfile.tools images/chromium-policy.json demo/entrypoint.sh; do
+    mkdir -p "$stage/$(dirname "$file")"
+    cp "$ROOT/exeat/$file" "$stage/$file"
+  done
+}
+
+# Apple's container tool: where its installer and Homebrew put it, or on the PATH.
+container_bin() {
+  local bin
+  for bin in /usr/local/bin/container /opt/homebrew/bin/container; do
+    if [ -x "$bin" ]; then echo "$bin"; return 0; fi
+  done
+  command -v container
+}
+
+# `system status` can say no from tmux while the service runs, so `list` has the last word.
+container_ready() {
+  local bin
+  bin=$(container_bin) || return 1
+  "$bin" system status >/dev/null 2>&1 || "$bin" list --all --quiet >/dev/null 2>&1
+}
 
 build_tools_image() {
   step "Building the sandbox tools image"
-  if ! docker_ready; then
-    if [ -d /Applications/Docker.app ]; then
-      note "Opening Docker Desktop"
-      open -g -a Docker
-      for _ in $(seq 1 45); do
-        docker_ready && break
-        sleep 2
-      done
-    fi
-  fi
-  if ! docker_ready; then
-    warn "Docker isn't running, so the tools image wasn't rebuilt. The sandbox keeps the one it has. Open Docker Desktop and run this again to update it."
+  local bin
+  if ! bin=$(container_bin); then
+    warn "Apple's container tool isn't installed, so the sandbox has no tools image yet. Kip helps you install it when it opens."
     return 0
   fi
-  (cd "$ROOT/exeat" && run_quiet "$ROOT/logs/docker-tools.log" \
-    docker build -f images/Dockerfile.tools -t exeat-tools:local \
-      --label "dev.exeat.commit=$(commit_of exeat)" .)
+  if ! container_ready; then
+    note "Starting Apple's container tool"
+    "$bin" system start --enable-kernel-install >/dev/null 2>&1 || true
+  fi
+  if ! container_ready; then
+    warn "Apple's container tool didn't start, so the tools image wasn't rebuilt. The sandbox keeps the one it has. Kip > Settings > Open Doctor can start it."
+    return 0
+  fi
+  # The builder is a small virtual machine of its own. If this run started it, it stops again
+  # after: the sandbox's firewall names the network interface the sandbox gets when it's the
+  # first one up.
+  local builder_was_up=0
+  "$bin" list --quiet 2>/dev/null | grep -qx buildkit && builder_was_up=1
+  local stage="$ROOT/helpers/WorkspaceImage"
+  run_quiet "$ROOT/logs/tools-image.log" \
+    "$bin" build -f "$stage/images/Dockerfile.tools" -t exeat-tools:local \
+      --label "dev.exeat.commit=$(commit_of exeat)" "$stage"
+  if [ "$builder_was_up" = 0 ]; then "$bin" builder stop >/dev/null 2>&1 || true; fi
   note "exeat-tools:local from exeat $(commit_of exeat)"
+}
+
+# The commit in the image's label, wherever `image inspect` puts labels in its JSON.
+tools_image_commit() {
+  local json commit
+  if ! json=$("$(container_bin)" image inspect exeat-tools:local 2>/dev/null); then
+    echo "not built"
+    return 0
+  fi
+  commit=$(printf '%s' "$json" | sed -n 's/.*"dev\.exeat\.commit" *: *"\([^"]*\)".*/\1/p' | head -n 1 || true)
+  echo "${commit:-built outside kip-latest}"
 }
 
 # Signs like the Kip already installed: Kip's Keychain items (its device tokens) can only be
@@ -599,10 +641,8 @@ print_status() {
     fi
     note "$(printf '%-12s pid %-6s %s' "$(printf '%s' "$cmd" | awk '{ n=split($1, p, "/"); print p[n] }')" "$pid" "$source")"
   done < <(helper_processes)
-  if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
-    local label
-    label=$(docker image inspect exeat-tools:local --format '{{ index .Config.Labels "dev.exeat.commit" }}' 2>/dev/null || true)
-    note "tools image  ${label:-built before kip-latest}"
+  if container_ready; then
+    note "tools image  $(tools_image_commit)"
   fi
 }
 
