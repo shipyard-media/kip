@@ -92,8 +92,13 @@ struct RootView: View {
         }
         .onChange(of: store.conversations.map(\.id)) { before, now in
             // Deleted on another device: stop showing it.
-            for id in before where !now.contains(id) {
+            for id in before where !now.contains(id) && store.promotedConversations[id] == nil {
                 navigator.forget(id)
+            }
+        }
+        .onChange(of: store.promotedConversations) { _, promoted in
+            if let current = navigator.selectedConversation, let realID = promoted[current] {
+                navigator.selection = .conversation(realID)
             }
         }
     }
@@ -122,7 +127,7 @@ struct RootView: View {
                 ApprovalsView()
             case .conversation(let id):
                 ConversationView(conv: id)
-                    .id(id)
+                    .id(store.viewIdentity(for: id))
             case .newMessage:
                 ConversationView(conv: nil)
             case nil:

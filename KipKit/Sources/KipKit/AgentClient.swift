@@ -34,6 +34,8 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
     case attachmentEmpty
     /// The agent on your Mac is too old for this.
     case needsUpdate
+    /// A client_message_id conflicted with a different message already sent.
+    case clientMessageIDConflict
 
     public var errorDescription: String? {
         switch self {
@@ -71,6 +73,8 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
             return "That file is empty."
         case .needsUpdate:
             return "Kip on your Mac needs an update for this."
+        case .clientMessageIDConflict:
+            return "That message couldn\u{2019}t be sent. Try sending it again."
         }
     }
 
@@ -101,6 +105,11 @@ public protocol AgentService: Sendable {
     func health() async throws -> AgentHealth
     func conversations() async throws -> [ConversationSummary]
     func createConversation() async throws -> String
+    func createConversation(
+        title: String?,
+        alias: String?,
+        message: CreateConversationMessage?
+    ) async throws -> CreatedConversation
     func history(_ conv: String) async throws -> ConversationHistory
     /// Names a conversation; nil or blank goes back to the agent's name for it. Returns the
     /// conversation as it is now.
@@ -118,6 +127,14 @@ public protocol AgentService: Sendable {
     /// Posts a message with optional attachments; returns the run id and whether it was queued
     /// behind an active run.
     func sendMessage(_ text: String, attachments: [String], to conv: String) async throws -> SendReceipt
+    /// Posts a message with idempotency key and mode; returns the disposition receipt.
+    func sendMessage(
+        _ text: String,
+        attachments: [String],
+        clientMessageID: String?,
+        mode: SendMode?,
+        to conv: String
+    ) async throws -> SendReceipt
     /// A photo or file from a conversation, as it was sent.
     func attachmentData(_ id: String, in conv: String) async throws -> Data
     /// The media, files and links shared in a conversation, newest first, for the inspector.
@@ -235,6 +252,26 @@ public extension AgentService {
             run = try await send(text, attachments: attachments, to: conv)
         }
         return SendReceipt(run: run, queued: false)
+    }
+
+    func sendMessage(
+        _ text: String,
+        attachments: [String],
+        clientMessageID: String?,
+        mode: SendMode?,
+        to conv: String
+    ) async throws -> SendReceipt {
+        try await sendMessage(text, attachments: attachments, to: conv)
+    }
+
+    func createConversation(
+        title: String?,
+        alias: String?,
+        message: CreateConversationMessage?
+    ) async throws -> CreatedConversation {
+        guard message == nil else { throw AgentError.needsUpdate }
+        let id = try await createConversation()
+        return CreatedConversation(id: id)
     }
 
     func attachmentData(_ id: String, in conv: String) async throws -> Data {
@@ -437,6 +474,24 @@ public struct AgentClient: AgentService {
         return try await (send("POST", "v1/conversations", body: [String: String]()) as Made).id
     }
 
+    public func createConversation(
+        title: String? = nil,
+        alias: String? = nil,
+        message: CreateConversationMessage?
+    ) async throws -> CreatedConversation {
+        struct Body: Encodable {
+            var title: String?
+            var alias: String?
+            var message: CreateConversationMessage?
+        }
+        var sanitized = message
+        if var msg = sanitized {
+            msg.clientMessageID = Self.validClientMessageID(msg.clientMessageID)
+            sanitized = msg
+        }
+        return try await send("POST", "v1/conversations", body: Body(title: title, alias: alias, message: sanitized))
+    }
+
     public func history(_ conv: String) async throws -> ConversationHistory {
         let safe = try Self.segment(conv)
         return try await get("v1/conversations/\(safe)/messages")
@@ -481,14 +536,33 @@ public struct AgentClient: AgentService {
     }
 
     public func sendMessage(_ text: String, attachments: [String], to conv: String) async throws -> SendReceipt {
-        try await sendMessage(text, attachments: attachments, alias: nil, to: conv)
+        try await sendMessage(text, attachments: attachments, alias: nil, clientMessageID: nil, mode: nil, to: conv)
     }
 
-    public func sendMessage(_ text: String, attachments: [String] = [], alias: String? = nil, to conv: String) async throws -> SendReceipt {
+    public func sendMessage(
+        _ text: String,
+        attachments: [String],
+        clientMessageID: String?,
+        mode: SendMode?,
+        to conv: String
+    ) async throws -> SendReceipt {
+        try await sendMessage(text, attachments: attachments, alias: nil, clientMessageID: clientMessageID, mode: mode, to: conv)
+    }
+
+    public func sendMessage(
+        _ text: String,
+        attachments: [String] = [],
+        alias: String?,
+        clientMessageID: String? = nil,
+        mode: SendMode? = nil,
+        to conv: String
+    ) async throws -> SendReceipt {
         struct Body: Encodable {
             var content: String
             var attachments: [String]?
             var alias: String?
+            var client_message_id: String?
+            var mode: SendMode?
             let client = "kip"
             var time_zone = TimeZone.current.identifier
         }
@@ -497,9 +571,17 @@ public struct AgentClient: AgentService {
         let body = Body(
             content: text,
             attachments: attachments.isEmpty ? nil : attachments,
-            alias: alias
+            alias: alias,
+            client_message_id: Self.validClientMessageID(clientMessageID),
+            mode: mode
         )
         return try await send("POST", "v1/conversations/\(safe)/messages", body: body)
+    }
+
+    static func validClientMessageID(_ id: String?) -> String? {
+        guard let id, !id.isEmpty, id.count <= 128 else { return nil }
+        guard id.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value <= 0x7E }) else { return nil }
+        return id
     }
 
     public func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
@@ -1154,6 +1236,7 @@ public struct AgentClient: AgentService {
         case "too_large": throw AgentError.attachmentTooLarge
         case "secret_file": throw AgentError.attachmentPrivate
         case "empty": throw AgentError.attachmentEmpty
+        case "client_message_id_conflict": throw AgentError.clientMessageIDConflict
         default: break
         }
         if http.statusCode == 401 { throw AgentError.unauthorized }

@@ -7,7 +7,47 @@ public enum AgentEvent: Sendable, Equatable {
     /// Part of an assistant reply segment (`delta`), or the finished text that closes one segment (`content`).
     case message(conv: String, run: String, delta: String?, content: String?, segment: Int? = nil)
     /// A user message written to the conversation trace when a run starts (including a queued run promoted to running).
-    case userMessage(conv: String, run: String, content: String, attachments: [Attachment] = [], scheduled: String? = nil)
+    case userMessage(
+        conv: String,
+        run: String,
+        content: String,
+        attachments: [Attachment] = [],
+        scheduled: String? = nil,
+        clientMessageID: String? = nil,
+        disposition: SendDisposition? = nil,
+        steered: Bool = false,
+        steerID: String? = nil,
+        targetRun: String? = nil
+    )
+    /// A steer message was accepted into an active run.
+    case steerAccepted(
+        conv: String,
+        run: String,
+        targetRun: String,
+        steerID: String,
+        clientMessageID: String?,
+        content: String
+    )
+    /// A steer message was applied to the active run's model loop.
+    case steerApplied(
+        conv: String,
+        run: String,
+        targetRun: String,
+        steerID: String,
+        clientMessageID: String?,
+        at: String?,
+        stage: String?
+    )
+    /// A steer message could not be applied to the active run (optionally promoted to a new run).
+    case steerRejected(
+        conv: String,
+        run: String,
+        targetRun: String,
+        steerID: String,
+        clientMessageID: String?,
+        reason: String,
+        promotedRun: String?
+    )
     /// A tool started or finished. `tc` is the call's id, and `target` what it's about in a
     /// few words ("README.md"), from an agent that sends them. `agent` names the coding agent
     /// doing the work, the way people call it ("Grok Build"), when the tool hands a job to one.
@@ -85,6 +125,15 @@ public enum AgentEvent: Sendable, Equatable {
         var late: Lenient<Bool>?
         var segment: Lenient<Int>?
         var scheduled: Lenient<String>?
+        var client_message_id: Lenient<String>?
+        var disposition: Lenient<SendDisposition>?
+        var steered: Lenient<Bool>?
+        var steer_id: Lenient<String>?
+        var target_run: Lenient<String>?
+        var at: Lenient<String>?
+        var stage: Lenient<String>?
+        var reason: Lenient<String>?
+        var promoted_run: Lenient<String>?
         // `assets.updated`; Lenient, so one item a newer Mac writes differently is left out.
         var conversation_id: Lenient<String>?
         var added_media_and_files: Lenient<[Lenient<ConversationAsset>]>?
@@ -127,11 +176,72 @@ public enum AgentEvent: Sendable, Equatable {
             case "assistant":
                 return .message(conv: conv, run: run, delta: raw.delta, content: raw.content, segment: raw.segment?.value)
             case "user":
-                return .userMessage(conv: conv, run: run, content: raw.content ?? "",
-                                    attachments: raw.attachments ?? [], scheduled: raw.scheduled?.value)
+                let clientMessageID = raw.client_message_id?.value.flatMap { $0.isEmpty ? nil : $0 }
+                let steerID = raw.steer_id?.value.flatMap { $0.isEmpty ? nil : $0 }
+                let targetRun = raw.target_run?.value.flatMap { $0.isEmpty ? nil : $0 }
+                return .userMessage(
+                    conv: conv,
+                    run: run,
+                    content: raw.content ?? "",
+                    attachments: raw.attachments ?? [],
+                    scheduled: raw.scheduled?.value,
+                    clientMessageID: clientMessageID,
+                    disposition: raw.disposition?.value,
+                    steered: raw.steered?.value ?? false,
+                    steerID: steerID,
+                    targetRun: targetRun
+                )
             default:
                 return nil
             }
+        case "steer.accepted":
+            let rawRun = raw.run?.id.flatMap { $0.isEmpty ? nil : $0 }
+            let rawTarget = raw.target_run?.value.flatMap { $0.isEmpty ? nil : $0 }
+            guard let conv = raw.conv, !conv.isEmpty,
+                  let steerID = raw.steer_id?.value, !steerID.isEmpty,
+                  let fallback = rawRun ?? rawTarget else { return nil }
+            let clientMessageID = raw.client_message_id?.value.flatMap { $0.isEmpty ? nil : $0 }
+            return .steerAccepted(
+                conv: conv,
+                run: rawRun ?? fallback,
+                targetRun: rawTarget ?? fallback,
+                steerID: steerID,
+                clientMessageID: clientMessageID,
+                content: raw.content ?? ""
+            )
+        case "steer.applied":
+            let rawRun = raw.run?.id.flatMap { $0.isEmpty ? nil : $0 }
+            let rawTarget = raw.target_run?.value.flatMap { $0.isEmpty ? nil : $0 }
+            guard let conv = raw.conv, !conv.isEmpty,
+                  let steerID = raw.steer_id?.value, !steerID.isEmpty,
+                  let fallback = rawRun ?? rawTarget else { return nil }
+            let clientMessageID = raw.client_message_id?.value.flatMap { $0.isEmpty ? nil : $0 }
+            return .steerApplied(
+                conv: conv,
+                run: rawRun ?? fallback,
+                targetRun: rawTarget ?? fallback,
+                steerID: steerID,
+                clientMessageID: clientMessageID,
+                at: raw.at?.value,
+                stage: raw.stage?.value
+            )
+        case "steer.rejected":
+            let rawRun = raw.run?.id.flatMap { $0.isEmpty ? nil : $0 }
+            let rawTarget = raw.target_run?.value.flatMap { $0.isEmpty ? nil : $0 }
+            guard let conv = raw.conv, !conv.isEmpty,
+                  let steerID = raw.steer_id?.value, !steerID.isEmpty,
+                  let fallback = rawRun ?? rawTarget else { return nil }
+            let clientMessageID = raw.client_message_id?.value.flatMap { $0.isEmpty ? nil : $0 }
+            let promotedRun = raw.promoted_run?.value.flatMap { $0.isEmpty ? nil : $0 }
+            return .steerRejected(
+                conv: conv,
+                run: rawRun ?? fallback,
+                targetRun: rawTarget ?? fallback,
+                steerID: steerID,
+                clientMessageID: clientMessageID,
+                reason: raw.reason?.value ?? "unknown",
+                promotedRun: promotedRun
+            )
         case "tool":
             guard let tool = raw.tool else { return nil }
             let agent = raw.agent_name?.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -80,6 +80,9 @@ struct ConversationRow: View {
             let what = first.title
             return waiting.count == 1 ? what : String(localized: "\(what), and \(waiting.count - 1) more")
         }
+        if store.isCancelling(in: conversation.id) {
+            return String(localized: "Stopping\u{2026}")
+        }
         if store.isWorking(in: conversation.id) {
             return store.currentStep(in: conversation.id).map { "\($0.present)\u{2026}" } ?? String(localized: "Kip is on it\u{2026}")
         }

@@ -1182,14 +1182,841 @@ final class ChatStoreTests: XCTestCase {
         let legacy = try await client.sendMessage("legacy", attachments: [], to: "c_1")
         XCTAssertEqual(legacy, SendReceipt(run: "run_0", queued: false, position: nil))
     }
+
+    // MARK: client_message_id reconciliation, steer lifecycle, cancelling & Send now
+
+    func testSSEUserMessageReconcilesByClientMessageIDWithIdenticalDuplicateText() async {
+        let agent = FakeAgent()
+        agent.holdSends = true
+        let store = await storeWithThree(agent)
+        await store.open("a")
+
+        let s1 = store.stage("Same text", in: "a")!
+        let s2 = store.stage("Same text", in: "a")!
+        let cid1 = store.messages["a"]?.first { $0.id == s1 }?.clientMessageID
+        let cid2 = store.messages["a"]?.first { $0.id == s2 }?.clientMessageID
+        XCTAssertNotNil(cid1)
+        XCTAssertNotNil(cid2)
+        XCTAssertNotEqual(cid1, cid2)
+
+        // Echo for the second message arrives first via SSE with its client_message_id.
+        store.apply(.userMessage(conv: "a", run: "run_2", content: "Same text", clientMessageID: cid2, disposition: .queued))
+        let m1 = store.messages["a"]?.first { $0.id == s1 }
+        let m2 = store.messages["a"]?.first { $0.id == s2 }
+        XCTAssertEqual(m1?.status, .sending)
+        XCTAssertNil(m1?.run)
+        XCTAssertEqual(m2?.status, .queued)
+        XCTAssertEqual(m2?.run, "run_2")
+
+        // Echo for the first message arrives via SSE.
+        store.apply(.userMessage(conv: "a", run: "run_1", content: "Same text", clientMessageID: cid1, disposition: .started))
+        let m1After = store.messages["a"]?.first { $0.id == s1 }
+        XCTAssertEqual(m1After?.status, .sent)
+        XCTAssertEqual(m1After?.run, "run_1")
+        XCTAssertEqual(store.messages["a"]?.filter { $0.text == "Same text" }.count, 2)
+    }
+
+    func testHistoryReloadMatchesByClientMessageIDAndPreservesSteerState() async {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        await store.open("a")
+
+        let staged = store.stage("Keep steering", in: "a")!
+        let cid = store.messages["a"]?.first { $0.id == staged }?.clientMessageID
+        XCTAssertNotNil(cid)
+
+        // Simulate active run + steered message with applied timestamp.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        store.apply(.steerAccepted(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_1", clientMessageID: cid, content: "Keep steering"))
+        store.apply(.steerApplied(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_1", clientMessageID: cid, at: "after_tools", stage: nil))
+
+        // History returns the saved message with client_message_id and steer_id while run_1 is still active.
+        agent.stubbedHistory["a"] = ConversationHistory(
+            id: "a",
+            messages: [
+                ChatMessage(id: "a#1", role: .user, text: "Initial", run: "run_1"),
+                ChatMessage(id: "a#2", role: .user, text: "Keep steering", run: "run_1", clientMessageID: cid, disposition: .steered, steerID: "str_1", targetRun: "run_1"),
+            ],
+            activeRun: "run_1"
+        )
+        await store.refresh()
+        let steeredRows = store.messages["a"]?.filter { $0.text == "Keep steering" } ?? []
+        XCTAssertEqual(steeredRows.count, 1)
+        XCTAssertEqual(steeredRows.first?.steerState, .applied(at: "after_tools"))
+    }
+
+    func testSteerEchoNeverCollidesWithOriginalPromptOfTargetRun() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+            SendReceipt(run: "run_1", queued: false, disposition: .steered, targetRun: "run_1", steerID: "str_1"),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+
+        await store.send("Original prompt", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        // Steered echo from another device sharing run == "run_1".
+        store.apply(.userMessage(conv: "a", run: "run_1", content: "Steer from iPad", disposition: .steered, steered: true, steerID: "str_other", targetRun: "run_1"))
+        // Stopped echo sharing run == "run_1".
+        store.apply(.userMessage(conv: "a", run: "run_1", content: "Stop now", disposition: .stopped, targetRun: "run_1"))
+
+        let users = store.messages["a"]?.filter { $0.role == .user } ?? []
+        XCTAssertEqual(users.map(\.text), ["Original prompt", "Steer from iPad", "Stop now"])
+        XCTAssertEqual(users[0].disposition, .started)
+        XCTAssertEqual(users[1].disposition, .steered)
+        XCTAssertEqual(users[2].disposition, .stopped)
+    }
+
+    func testSteerLifecycleAndOutOfOrderAppliedBeforeReceipt() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("Start", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        // Hold the steer HTTP receipt while SSE steer.accepted + steer.applied arrive first.
+        let staged = store.stage("Adjust course", in: "a")!
+        let cid = store.messages["a"]?.first { $0.id == staged }?.clientMessageID
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .steered, targetRun: "run_1", clientMessageID: cid, steerID: "str_1"),
+        ]
+        agent.holdSends = true
+        let sending = Task { _ = await store.send("Adjust course", in: "a", staged: staged) }
+        await waitForHeldSend(agent)
+
+        store.apply(.steerAccepted(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_1", clientMessageID: cid, content: "Adjust course"))
+        XCTAssertEqual(store.messages["a"]?.last?.steerState, .pending)
+        store.apply(.steerApplied(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_1", clientMessageID: cid, at: "before_model", stage: nil))
+        XCTAssertEqual(store.messages["a"]?.last?.steerState, .applied(at: "before_model"))
+
+        // Late HTTP receipt arrives; must NOT downgrade .applied back to .pending.
+        agent.holdSends = false
+        agent.releaseSends()
+        _ = await sending.value
+        XCTAssertEqual(store.messages["a"]?.last?.steerState, .applied(at: "before_model"))
+        XCTAssertEqual(store.messages["a"]?.last?.disposition, .steered)
+    }
+
+    func testSteerRejectedWithPromotedRunAndLateReceipt() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("Start", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        let staged = store.stage("Follow up", in: "a")!
+        let cid = store.messages["a"]?.first { $0.id == staged }?.clientMessageID
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .steered, targetRun: "run_1", clientMessageID: cid, steerID: "str_2"),
+        ]
+        agent.holdSends = true
+        let sending = Task { _ = await store.send("Follow up", in: "a", staged: staged) }
+        await waitForHeldSend(agent)
+
+        store.apply(.steerAccepted(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_2", clientMessageID: cid, content: "Follow up"))
+        store.apply(.steerRejected(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_2", clientMessageID: cid, reason: "run_ended", promotedRun: "run_2"))
+
+        let promoted = store.messages["a"]?.last
+        XCTAssertEqual(promoted?.run, "run_2")
+        XCTAssertNil(promoted?.steerState)
+        XCTAssertEqual(promoted?.status, .queued)
+        XCTAssertEqual(promoted?.disposition, .queued)
+
+        // Late HTTP receipt for old steer_1 must not revert run_2 back to run_1/.steered.
+        agent.holdSends = false
+        agent.releaseSends()
+        _ = await sending.value
+        let afterReceipt = store.messages["a"]?.last
+        XCTAssertEqual(afterReceipt?.run, "run_2")
+        XCTAssertNil(afterReceipt?.steerState)
+
+        // Promoted run starts running -> transitions to .sent/.started without duplication.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "done")))
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "running")))
+        XCTAssertEqual(store.messages["a"]?.filter { $0.text == "Follow up" }.count, 1)
+        XCTAssertEqual(store.messages["a"]?.last?.status, .sent)
+        XCTAssertEqual(store.messages["a"]?.last?.disposition, .started)
+    }
+
+    func testSteerRejectedWithoutPromotedRunAndSteerAheadOfQueued() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+            SendReceipt(run: "run_queued", queued: true, position: 1, disposition: .queued),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        await store.send("Queued item", in: "a")
+
+        // Steer from another device arrives while run_queued is trailing.
+        store.apply(.steerAccepted(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_3", clientMessageID: nil, content: "Mid-run steer"))
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Mid-run steer", "Queued item"], "steered message stays chronologically ahead of trailing queued bubble")
+
+        store.apply(.steerRejected(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_3", clientMessageID: nil, reason: "run_cancelled", promotedRun: nil))
+        let rejected = store.messages["a"]?[1]
+        XCTAssertEqual(rejected?.steerState, .rejected(reason: "run_cancelled"))
+        XCTAssertEqual(rejected?.steerState?.caption, "Not added \u{2014} stopped before it reached Kip")
+    }
+
+    func testOptimisticStopCancellingStateAndErrorRevert() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [SendReceipt(run: "run_1", queued: false, disposition: .started)]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("Go", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        agent.holdCancels = true
+        let stopping = Task { await store.stopRun(in: "a") }
+        for _ in 0..<200 where agent.heldCancelCount == 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(store.isCancelling(in: "a"))
+        XCTAssertTrue(store.isWorking(in: "a"))
+
+        // Error on cancel reverts cancellingRuns.
+        agent.fail = true
+        agent.holdCancels = false
+        agent.releaseCancels()
+        await stopping.value
+        XCTAssertFalse(store.isCancelling(in: "a"))
+        XCTAssertNotNil(store.alert)
+
+        // Server-pushed state: "cancelling" keeps activeRuns and isCancelling until "cancelled".
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "cancelling")))
+        XCTAssertEqual(store.activeRuns["a"], "run_1")
+        XCTAssertTrue(store.isCancelling(in: "a"))
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "cancelled")))
+        XCTAssertNil(store.activeRuns["a"])
+        XCTAssertFalse(store.isCancelling(in: "a"))
+    }
+
+    func testInterruptedAndStoppedDispositionsMarkTargetCancelling() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+            SendReceipt(run: "run_2", queued: false, disposition: .interrupted, targetRun: "run_1"),
+            SendReceipt(run: "run_2", queued: false, disposition: .stopped, targetRun: "run_2"),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        await store.send("Interrupt!", in: "a")
+        XCTAssertTrue(store.cancellingRuns.contains("run_1"))
+        XCTAssertEqual(store.messages["a"]?.last?.disposition, .interrupted)
+
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "cancelled")))
+        XCTAssertFalse(store.cancellingRuns.contains("run_1"))
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "running")))
+        XCTAssertEqual(store.activeRuns["a"], "run_2")
+
+        await store.send("stop", in: "a")
+        XCTAssertTrue(store.cancellingRuns.contains("run_2"))
+        XCTAssertEqual(store.messages["a"]?.last?.disposition, .stopped)
+    }
+
+    func testSendQueuedNowReusesAttachmentsAndAvoidsDuplication() async throws {
+        let agent = FakeAgent()
+        agent.capabilities = ["mid_run_steer"]
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+            SendReceipt(run: "run_2", queued: true, position: 1, disposition: .queued),
+            SendReceipt(run: "run_3", queued: false, disposition: .interrupted, targetRun: "run_1"),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        let file = OutgoingAttachment(name: "doc.txt", type: "text/plain", kind: .file, data: Data("hi".utf8))
+        await store.send("Queued with attachment", attachments: [file], in: "a")
+        let queuedMsg = try XCTUnwrap(store.messages["a"]?.last)
+        XCTAssertEqual(queuedMsg.status, .queued)
+        XCTAssertEqual(queuedMsg.attachments.map(\.id), ["uploaded_doc.txt"])
+        let oldCID = queuedMsg.clientMessageID
+
+        // Tapping "Send now" cancels run_2, sets active run_1 cancelling, reuses uploaded_doc.txt, sends with mode: .interrupt.
+        await store.sendQueuedNow(queuedMsg, in: "a")
+        XCTAssertEqual(agent.calls, ["cancel run_2"])
+        XCTAssertEqual(agent.uploadedNames, ["doc.txt"], "attachment must not be re-uploaded on Send now")
+        let lastSent = try XCTUnwrap(agent.sentMessages.last)
+        XCTAssertEqual(lastSent.mode, .interrupt)
+        XCTAssertEqual(lastSent.attachments, ["uploaded_doc.txt"])
+        XCTAssertNotEqual(lastSent.clientMessageID, oldCID)
+        XCTAssertTrue(store.cancellingRuns.contains("run_1"))
+
+        // Late SSE cancelled event for old run_2 + userMessage echo for run_3 must neither delete nor duplicate the bubble.
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "cancelled")))
+        store.apply(.userMessage(conv: "a", run: "run_3", content: "Queued with attachment", clientMessageID: lastSent.clientMessageID, disposition: .interrupted, targetRun: "run_1"))
+        let matches = store.messages["a"]?.filter { $0.text == "Queued with attachment" } ?? []
+        XCTAssertEqual(matches.count, 1)
+        XCTAssertEqual(matches.first?.run, "run_3")
+        XCTAssertEqual(matches.first?.status, .sent)
+        XCTAssertEqual(matches.first?.disposition, .interrupted)
+    }
+
+    func testSendQueuedNowLegacyFallbackCancelsActiveRunAndNoOpsIfAlreadyActive() async throws {
+        let agent = FakeAgent()
+        agent.capabilities = [] // no mid_run_steer
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+            SendReceipt(run: "run_2", queued: true, position: 1, disposition: .queued),
+            SendReceipt(run: "run_3", queued: false, disposition: .started),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        await store.send("Second", in: "a")
+        let queued = try XCTUnwrap(store.messages["a"]?.last)
+
+        await store.sendQueuedNow(queued, in: "a")
+        XCTAssertEqual(agent.calls, ["cancel run_2", "cancel run_1"])
+
+        // No-op if message's run is already active.
+        agent.calls.removeAll()
+        let activeMsg = ChatMessage(id: "m_active", role: .user, text: "Active", run: "run_3", status: .queued)
+        store.apply(.run(RunInfo(id: "run_3", conv: "a", state: "running")))
+        await store.sendQueuedNow(activeMsg, in: "a")
+        XCTAssertTrue(agent.calls.isEmpty)
+    }
+
+    func testAgentClientHTTPEncodesClientMessageIDModeAndCreateAndSendAndMaps409() async throws {
+        final class InspectProtocol: URLProtocol {
+            nonisolated(unsafe) static var lastBody: [String: Any]?
+            nonisolated(unsafe) static var statusCode = 202
+            nonisolated(unsafe) static var responseBody = "{}"
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                if let stream = request.httpBodyStream {
+                    stream.open()
+                    var data = Data()
+                    let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 4096)
+                    defer { buf.deallocate(); stream.close() }
+                    while stream.hasBytesAvailable {
+                        let n = stream.read(buf, maxLength: 4096)
+                        if n > 0 { data.append(buf, count: n) } else { break }
+                    }
+                    Self.lastBody = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                } else if let data = request.httpBody {
+                    Self.lastBody = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                }
+                let response = HTTPURLResponse(url: request.url!, statusCode: Self.statusCode, httpVersion: nil,
+                                               headerFields: ["Content-Type": "application/json"])!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(Self.responseBody.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            override func stopLoading() {}
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [InspectProtocol.self]
+        let client = AgentClient(address: AgentAddress(url: URL(string: "http://127.0.0.1:9999")!, token: "tok"),
+                                 session: URLSession(configuration: config))
+
+        InspectProtocol.statusCode = 202
+        InspectProtocol.responseBody = #"{"run":"run_7","disposition":"steered","target_run":"run_1","client_message_id":"cid_7","steer_id":"str_7"}"#
+        let receipt = try await client.sendMessage("steer this", attachments: [], clientMessageID: "cid_7", mode: .steer, to: "c_1")
+        XCTAssertEqual(receipt.effectiveDisposition, .steered)
+        XCTAssertEqual(receipt.steerID, "str_7")
+        XCTAssertEqual(InspectProtocol.lastBody?["client_message_id"] as? String, "cid_7")
+        XCTAssertEqual(InspectProtocol.lastBody?["mode"] as? String, "steer")
+
+        InspectProtocol.statusCode = 201
+        InspectProtocol.responseBody = #"{"id":"c_new","alias":"opus","run":"run_1","disposition":"started"}"#
+        let created = try await client.createConversation(
+            title: nil,
+            alias: "opus",
+            message: CreateConversationMessage(content: "Hello", clientMessageID: "cid_new", mode: .auto)
+        )
+        XCTAssertEqual(created.id, "c_new")
+        XCTAssertEqual(created.effectiveReceipt?.run, "run_1")
+        XCTAssertEqual(InspectProtocol.lastBody?["alias"] as? String, "opus")
+        let nested = InspectProtocol.lastBody?["message"] as? [String: Any]
+        XCTAssertEqual(nested?["content"] as? String, "Hello")
+        XCTAssertEqual(nested?["client_message_id"] as? String, "cid_new")
+        XCTAssertEqual(nested?["mode"] as? String, "auto")
+
+        InspectProtocol.statusCode = 409
+        InspectProtocol.responseBody = #"{"code":"client_message_id_conflict","error":"mismatch"}"#
+        do {
+            _ = try await client.sendMessage("different", attachments: [], clientMessageID: "cid_7", mode: .auto, to: "c_1")
+            XCTFail("Expected clientMessageIDConflict")
+        } catch let error as AgentError {
+            XCTAssertEqual(error, .clientMessageIDConflict)
+        }
+    }
+
+    func testSteerRejectedWithPromotedRunOutOfOrderBeforeReceiptAcceptedAndUserEcho() async throws {
+        let agent = FakeAgent()
+        agent.holdSends = true
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        // 1. steer.rejected(promoted_run:) arrives WITHOUT client_message_id BEFORE SendReceipt.
+        let staged1 = try XCTUnwrap(store.stage("Promote me", in: "a"))
+        let send1 = Task { _ = await store.send("Promote me", in: "a", staged: staged1) }
+        for _ in 0..<200 where agent.heldCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+
+        store.apply(.steerRejected(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_early", clientMessageID: nil, reason: "run_ended", promotedRun: "run_2"))
+        agent.sendReceipts = [SendReceipt(run: "run_1", queued: false, disposition: .steered, targetRun: "run_1", steerID: "str_early")]
+        agent.holdSends = false
+        agent.releaseSends()
+        await send1.value
+
+        let promoted = try XCTUnwrap(store.messages["a"]?.first { $0.id == staged1 })
+        XCTAssertEqual(promoted.run, "run_2", "receipt must apply early promotion instead of leaving bubble in .sending")
+        XCTAssertEqual(promoted.status, .queued)
+        XCTAssertEqual(promoted.disposition, .queued)
+        XCTAssertNil(promoted.steerState)
+
+        // 2. Out-of-order steer.accepted and old steered userMessage echo MUST NOT clobber the promoted run.
+        store.apply(.steerAccepted(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_early", clientMessageID: promoted.clientMessageID, content: "Promote me"))
+        store.apply(.userMessage(conv: "a", run: "run_1", content: "Promote me", clientMessageID: promoted.clientMessageID, disposition: .steered, steered: true, steerID: "str_early", targetRun: "run_1"))
+        let afterLateEvents = try XCTUnwrap(store.messages["a"]?.first { $0.id == staged1 })
+        XCTAssertEqual(afterLateEvents.run, "run_2")
+        XCTAssertEqual(afterLateEvents.status, .queued)
+        XCTAssertEqual(afterLateEvents.disposition, .queued)
+        XCTAssertNil(afterLateEvents.steerState)
+
+        // 3. steer.applied(at: nil) arriving before steer.accepted and receipt stays applied and repositions ahead of queued follow-up.
+        agent.holdSends = true
+        let staged2 = try XCTUnwrap(store.stage("Steer nil at", in: "a"))
+        let cid2 = try XCTUnwrap(store.messages["a"]?.first { $0.id == staged2 }?.clientMessageID)
+        let send2 = Task { _ = await store.send("Steer nil at", in: "a", staged: staged2) }
+        for _ in 0..<200 where agent.heldCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+
+        store.apply(.steerApplied(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_nil_at", clientMessageID: cid2, at: nil, stage: nil))
+        let steeredIdx = try XCTUnwrap(store.messages["a"]?.firstIndex { $0.id == staged2 })
+        let queuedIdx = try XCTUnwrap(store.messages["a"]?.firstIndex { $0.id == staged1 })
+        XCTAssertLessThan(steeredIdx, queuedIdx, "out-of-order steer.applied must reposition ahead of queued follow-up")
+        XCTAssertEqual(store.messages["a"]?[steeredIdx].steerState, .applied(at: nil))
+
+        store.apply(.steerAccepted(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_nil_at", clientMessageID: cid2, content: "Steer nil at"))
+        agent.sendReceipts = [SendReceipt(run: "run_1", queued: false, disposition: .steered, targetRun: "run_1", steerID: "str_nil_at")]
+        agent.holdSends = false
+        agent.releaseSends()
+        await send2.value
+        XCTAssertEqual(store.messages["a"]?.first { $0.id == staged2 }?.steerState, .applied(at: nil))
+    }
+
+    func testOutOfOrderRunningEventDoesNotClearCancellingAndServerCancellingSurvivesCancelError() async throws {
+        let agent = FakeAgent()
+        agent.holdCancels = true
+        agent.sendReceipts = [SendReceipt(run: "run_1", queued: false, disposition: .started)]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("Start", in: "a")
+        XCTAssertEqual(store.activeRuns["a"], "run_1")
+
+        // User taps Stop before SSE .run(running) arrives.
+        let stopTask = Task { await store.stopRun(in: "a") }
+        for _ in 0..<200 where agent.heldCancelCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(store.isCancelling(in: "a"))
+
+        // Delayed SSE .run(running) must NOT clear optimistic cancelling state.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        XCTAssertTrue(store.isCancelling(in: "a"))
+
+        // Server-confirmed SSE .run(cancelling) arrives before client cancel HTTP call fails with a timeout/error.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "cancelling")))
+        agent.fail = true
+        agent.holdCancels = false
+        agent.releaseCancels()
+        await stopTask.value
+        XCTAssertTrue(store.isCancelling(in: "a"), "server-confirmed cancelling must survive client cancel error")
+
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "cancelled")))
+        XCTAssertFalse(store.isCancelling(in: "a"))
+    }
+
+    func testSendQueuedNowRevertsCancellingOnDeliverFailureAndHandlesAlreadyStartedOnCancelFailure() async throws {
+        let agent = FakeAgent()
+        agent.capabilities = ["mid_run_steer"]
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+            SendReceipt(run: "run_2", queued: true, position: 1, disposition: .queued),
+            SendReceipt(run: "run_3", queued: true, position: 2, disposition: .queued),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        await store.send("Second", in: "a")
+        await store.send("Third", in: "a")
+        let queued2 = try XCTUnwrap(store.messages["a"]?.first { $0.run == "run_2" })
+
+        // 1. deliver fails after cancelling queued2 -> active run_1 must NOT stay stuck in cancellingRuns.
+        agent.failSends = true
+        await store.sendQueuedNow(queued2, in: "a")
+        XCTAssertFalse(store.cancellingRuns.contains("run_1"), "failed interrupt delivery must revert optimistic cancellingRuns")
+        if case .failed = store.messages["a"]?.first(where: { $0.id == queued2.id })?.status {} else {
+            XCTFail("expected failed status")
+        }
+
+        // 2. cancel(run_3) fails while run_3 actually started -> must restore .sent, not .queued.
+        agent.failSends = false
+        agent.holdCancels = true
+        let queued3 = try XCTUnwrap(store.messages["a"]?.first { $0.run == "run_3" })
+        let sendNowTask = Task { await store.sendQueuedNow(queued3, in: "a") }
+        for _ in 0..<200 where agent.heldCancelCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "done")))
+        store.apply(.run(RunInfo(id: "run_3", conv: "a", state: "running")))
+        agent.fail = true
+        agent.holdCancels = false
+        agent.releaseCancels()
+        await sendNowTask.value
+
+        let restored3 = try XCTUnwrap(store.messages["a"]?.first { $0.id == queued3.id })
+        XCTAssertEqual(restored3.status, .sent)
+        XCTAssertEqual(restored3.run, "run_3")
+    }
+
+    func testHistoryReloadClearsSlowSendingPreservesRejectedSteerAndDoesNotCollideSteerWithPrompt() async throws {
+        let agent = FakeAgent()
+        agent.holdSends = true
+        let store = await storeWithThree(agent)
+        store.slowSendThreshold = .milliseconds(30)
+        await store.open("a")
+
+        // 1. Staged message enters slowSendingIDs; history reload reconciles it and must clear slowSendingIDs.
+        let staged = try XCTUnwrap(store.stage("Slow reload", in: "a"))
+        let cid = try XCTUnwrap(store.messages["a"]?.first { $0.id == staged }?.clientMessageID)
+        try? await Task.sleep(for: .milliseconds(70))
+        XCTAssertTrue(store.isSlowSending(staged))
+
+        agent.stubbedHistory["a"] = ConversationHistory(
+            id: "a",
+            messages: [
+                ChatMessage(id: "a#1", role: .user, text: "Slow reload", run: "run_1", clientMessageID: cid, disposition: .started),
+            ],
+            activeRun: nil
+        )
+        await store.refresh()
+        XCTAssertFalse(store.isSlowSending(staged), "reconciled message must clear slowSendingIDs")
+        XCTAssertFalse(store.optimisticWorkingConversations.contains("a"))
+
+        // 2. Rejected steer with identical text to the original prompt (and nil clientMessageID on history row)
+        // must neither collide with the prompt nor vanish when history reloads after the run ends.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        store.apply(.steerAccepted(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_dup", clientMessageID: nil, content: "Slow reload"))
+        store.apply(.steerRejected(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_dup", clientMessageID: nil, reason: "run_ended", promotedRun: nil))
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "done")))
+
+        agent.stubbedHistory["a"] = ConversationHistory(
+            id: "a",
+            messages: [
+                ChatMessage(id: "a#1", role: .user, text: "Slow reload", run: "run_1"),
+            ],
+            activeRun: nil
+        )
+        await store.refresh()
+        let matching = store.messages["a"]?.filter { $0.text == "Slow reload" } ?? []
+        XCTAssertEqual(matching.count, 2, "rejected steer with same text as prompt must stay distinct and visible")
+        XCTAssertTrue(matching.contains { $0.steerState == .rejected(reason: "run_ended") })
+    }
+
+    func testRepositionInRunNeverMovesSteerDownPastNewerReplies() async throws {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+            SendReceipt(run: "run_queued", queued: true, position: 1, disposition: .queued),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        await store.send("Queued item", in: "a")
+
+        // Steer S1 starts, steer.accepted places it ahead of Queued item.
+        let s1 = try XCTUnwrap(store.stage("Steer one", in: "a"))
+        let cid1 = try XCTUnwrap(store.messages["a"]?.first { $0.id == s1 }?.clientMessageID)
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .steered, targetRun: "run_1", clientMessageID: cid1, steerID: "str_1"),
+        ]
+        agent.holdSends = true
+        let sending1 = Task { _ = await store.send("Steer one", in: "a", staged: s1) }
+        await waitForHeldSend(agent)
+
+        store.apply(.steerAccepted(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_1", clientMessageID: cid1, content: "Steer one"))
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Steer one", "Queued item"])
+
+        // Reply and second steer arrive after S1.
+        store.apply(.message(conv: "a", run: "run_1", delta: nil, content: "Reply 1", segment: 1))
+        store.apply(.steerAccepted(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_2", clientMessageID: nil, content: "Steer two"))
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Steer one", "Reply 1", "Steer two", "Queued item"])
+
+        // Late HTTP receipt and late steer.applied for S1 must NOT move S1 down past Reply 1 / Steer two.
+        agent.holdSends = false
+        agent.releaseSends()
+        await sending1.value
+        store.apply(.steerApplied(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_1", clientMessageID: cid1, at: "after_tools", stage: nil))
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["First", "Steer one", "Reply 1", "Steer two", "Queued item"])
+    }
+
+    func testHistoryReloadDoesNotDowngradeEndedSteerDropsStalePendingAndPlacesRejectedNearRun() async throws {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        await store.open("a")
+
+        // 1. Live .pending steer is NOT downgraded when history returns .applied after run ended.
+        let s1 = try XCTUnwrap(store.stage("Steer ended", in: "a"))
+        let cid1 = try XCTUnwrap(store.messages["a"]?.first { $0.id == s1 }?.clientMessageID)
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        store.apply(.steerAccepted(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_1", clientMessageID: cid1, content: "Steer ended"))
+
+        // 2. Another unpersisted .pending steer on run_1 that was never saved in history.
+        store.apply(.steerAccepted(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_unpersisted", clientMessageID: nil, content: "Ghost pending"))
+
+        // 3. A .rejected steer on run_1, followed by a newer run_2 in history.
+        store.apply(.steerAccepted(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_rej", clientMessageID: nil, content: "Rejected steer"))
+        store.apply(.steerRejected(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_rej", clientMessageID: nil, reason: "run_ended", promotedRun: nil))
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "done")))
+
+        // History decoded with run_1 ended and run_2 newer; str_1 was applied in history.
+        agent.stubbedHistory["a"] = ConversationHistory(
+            id: "a",
+            messages: [
+                ChatMessage(id: "a#1", role: .user, text: "Prompt 1", run: "run_1"),
+                ChatMessage(id: "a#2", role: .user, text: "Steer ended", run: "run_1", clientMessageID: cid1, disposition: .steered, steerID: "str_1", targetRun: "run_1", steerState: .applied(at: nil)),
+                ChatMessage(id: "a#3", role: .assistant, text: "Reply 1", run: "run_1"),
+                ChatMessage(id: "a#4", role: .user, text: "Prompt 2", run: "run_2"),
+                ChatMessage(id: "a#5", role: .assistant, text: "Reply 2", run: "run_2"),
+            ],
+            activeRun: nil
+        )
+        await store.refresh()
+
+        let msgs = store.messages["a"] ?? []
+        let endedSteer = try XCTUnwrap(msgs.first { $0.text == "Steer ended" })
+        XCTAssertEqual(endedSteer.steerState, .applied(at: nil), "ended run steer in history must not be downgraded back to .pending")
+        XCTAssertFalse(msgs.contains { $0.text == "Ghost pending" }, "unpersisted .pending steer of ended run must not stay forever")
+
+        let rejectedIndex = try XCTUnwrap(msgs.firstIndex { $0.text == "Rejected steer" })
+        let prompt2Index = try XCTUnwrap(msgs.firstIndex { $0.text == "Prompt 2" })
+        XCTAssertLessThan(rejectedIndex, prompt2Index, "retained rejected steer for run_1 must stay near run_1 before run_2")
+    }
+
+    func testApplyReceiptMatchesReconciledHistoryRowByClientMessageIDAndSteerID() async throws {
+        let agent = FakeAgent()
+        agent.holdSends = true
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        let staged = try XCTUnwrap(store.stage("Reconcile me", in: "a"))
+        let cid = try XCTUnwrap(store.messages["a"]?.first { $0.id == staged }?.clientMessageID)
+        let sending = Task { _ = await store.send("Reconcile me", in: "a", staged: staged) }
+        await waitForHeldSend(agent)
+
+        // While POST /messages is in flight, history reload replaces the local staged ID with server ID "a#9".
+        agent.stubbedHistory["a"] = ConversationHistory(
+            id: "a",
+            messages: [
+                ChatMessage(id: "a#9", role: .user, text: "Reconcile me", run: "run_1", clientMessageID: cid),
+            ],
+            activeRun: "run_1"
+        )
+        await store.refresh()
+        XCTAssertNil(store.messages["a"]?.first { $0.id == staged })
+        XCTAssertNotNil(store.messages["a"]?.first { $0.id == "a#9" })
+
+        // POST /messages returns a steer receipt -> must update "a#9" via clientMessageID fallback.
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .steered, targetRun: "run_1", clientMessageID: cid, steerID: "str_reconciled"),
+        ]
+        agent.holdSends = false
+        agent.releaseSends()
+        await sending.value
+
+        let row = try XCTUnwrap(store.messages["a"]?.first { $0.id == "a#9" })
+        XCTAssertEqual(row.disposition, .steered)
+        XCTAssertEqual(row.steerID, "str_reconciled")
+        XCTAssertEqual(row.steerState, .pending)
+    }
+
+    func testSendQueuedNowDoesNotDuplicateDuringCancelHistoryReloadOrEcho() async throws {
+        let agent = FakeAgent()
+        agent.capabilities = ["mid_run_steer"]
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+            SendReceipt(run: "run_2", queued: true, position: 1, disposition: .queued),
+            SendReceipt(run: "run_3", queued: false, disposition: .interrupted, targetRun: "run_1"),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        await store.send("Promote via send now", in: "a")
+        let queued = try XCTUnwrap(store.messages["a"]?.last)
+        let oldCID = try XCTUnwrap(queued.clientMessageID)
+
+        agent.holdCancels = true
+        let sendNowTask = Task { await store.sendQueuedNow(queued, in: "a") }
+        for _ in 0..<200 where agent.heldCancelCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+
+        // History reload while cancel(run_2) is in flight still sees run_2 queued with oldCID -> must not duplicate.
+        agent.stubbedHistory["a"] = ConversationHistory(
+            id: "a",
+            messages: [ChatMessage(id: "a#1", role: .user, text: "First", run: "run_1")],
+            queued: [ChatMessage(id: "a#queued-run_2", role: .user, text: "Promote via send now", run: "run_2", status: .queued, clientMessageID: oldCID, disposition: .queued)],
+            activeRun: "run_1"
+        )
+        await store.refresh()
+        XCTAssertEqual(store.messages["a"]?.filter { $0.text == "Promote via send now" }.count, 1)
+
+        // SSE cancelled for old run_2 arrives while cancel HTTP is still returning -> must not delete the row.
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "cancelled")))
+        XCTAssertEqual(store.messages["a"]?.filter { $0.text == "Promote via send now" }.count, 1)
+
+        agent.holdCancels = false
+        agent.releaseCancels()
+        await sendNowTask.value
+
+        let rows = store.messages["a"]?.filter { $0.text == "Promote via send now" } ?? []
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.run, "run_3")
+        XCTAssertEqual(rows.first?.disposition, .interrupted)
+        XCTAssertEqual(rows.first?.status, .sent)
+    }
+
+    func testApplyPromotedSteerMovesBubbleWhenPromotedRunAlreadyStarted() async throws {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        await store.open("a")
+
+        store.apply(.userMessage(conv: "a", run: "run_1", content: "Prompt 1", disposition: .started))
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        // Steer S1 accepted inside run_1 before Reply 1 arrives.
+        let staged = try XCTUnwrap(store.stage("Promoted late", in: "a"))
+        let cid = try XCTUnwrap(store.messages["a"]?.first { $0.id == staged }?.clientMessageID)
+        store.apply(.steerAccepted(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_promo", clientMessageID: cid, content: "Promoted late"))
+        store.apply(.message(conv: "a", run: "run_1", delta: nil, content: "Reply 1", segment: 1))
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "done")))
+
+        // Promoted run_2 already started and began streaming Reply 2 before steer.rejected arrives.
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "running")))
+        store.apply(.message(conv: "a", run: "run_2", delta: "Reply 2", content: nil, segment: 1))
+        store.apply(.steerRejected(conv: "a", run: "run_1", targetRun: "run_1", steerID: "str_promo", clientMessageID: cid, reason: "run_ended", promotedRun: "run_2"))
+
+        XCTAssertEqual(store.messages["a"]?.map(\.text), ["Prompt 1", "Reply 1", "Promoted late", "Reply 2"])
+        let promoted = try XCTUnwrap(store.messages["a"]?.first { $0.text == "Promoted late" })
+        XCTAssertEqual(promoted.run, "run_2")
+        XCTAssertEqual(promoted.status, .sent)
+        XCTAssertEqual(promoted.disposition, .started)
+        XCTAssertNil(promoted.steerState)
+
+        // Also when promoted run started without reply rows yet while a trailing .sending follow-up waits.
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "done")))
+        store.apply(.userMessage(conv: "a", run: "run_3", content: "Prompt 3", disposition: .started))
+        store.apply(.run(RunInfo(id: "run_3", conv: "a", state: "running")))
+        let s2 = try XCTUnwrap(store.stage("Promoted before sending", in: "a"))
+        let cid2 = try XCTUnwrap(store.messages["a"]?.first { $0.id == s2 }?.clientMessageID)
+        store.apply(.steerAccepted(conv: "a", run: "run_3", targetRun: "run_3", steerID: "str_promo2", clientMessageID: cid2, content: "Promoted before sending"))
+        store.apply(.message(conv: "a", run: "run_3", delta: nil, content: "Reply 3", segment: 1))
+        _ = store.stage("Trailing sending", in: "a")
+        store.apply(.run(RunInfo(id: "run_3", conv: "a", state: "done")))
+        store.apply(.run(RunInfo(id: "run_4", conv: "a", state: "running")))
+        store.apply(.steerRejected(conv: "a", run: "run_3", targetRun: "run_3", steerID: "str_promo2", clientMessageID: cid2, reason: "run_ended", promotedRun: "run_4"))
+        let suffix = Array((store.messages["a"] ?? []).suffix(3).map(\.text))
+        XCTAssertEqual(suffix, ["Reply 3", "Promoted before sending", "Trailing sending"])
+    }
+
+    func testQueuedRunEventDoesNotFlipInterruptedSteeredOrStoppedToQueued() async throws {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+            SendReceipt(run: "run_2", queued: false, disposition: .interrupted, targetRun: "run_1"),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        await store.send("Interrupting", in: "a")
+        // run_2 emits queued while run_1 is cancelling: must NOT flip .interrupted message to .queued.
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "queued")))
+        let interrupted = try XCTUnwrap(store.messages["a"]?.last)
+        XCTAssertEqual(interrupted.disposition, .interrupted)
+        XCTAssertEqual(interrupted.status, .sent)
+
+        // Started, steered and stopped messages must also stay .sent if a queued event arrives for their run.
+        store.apply(.userMessage(conv: "a", run: "run_3", content: "Steered", disposition: .steered, steered: true, steerID: "str_x", targetRun: "run_3"))
+        store.apply(.userMessage(conv: "a", run: "run_4", content: "Stopped", disposition: .stopped, targetRun: "run_4"))
+        store.apply(.userMessage(conv: "a", run: "run_5", content: "Started", disposition: .started))
+        store.apply(.run(RunInfo(id: "run_3", conv: "a", state: "queued")))
+        store.apply(.run(RunInfo(id: "run_4", conv: "a", state: "queued")))
+        store.apply(.run(RunInfo(id: "run_5", conv: "a", state: "queued")))
+        XCTAssertEqual(store.messages["a"]?.first { $0.text == "Steered" }?.status, .sent)
+        XCTAssertEqual(store.messages["a"]?.first { $0.text == "Stopped" }?.status, .sent)
+        XCTAssertEqual(store.messages["a"]?.first { $0.text == "Started" }?.status, .sent)
+    }
+
+    func testInterruptInProgressClearsAfterRunFinishesAndHistoryReload() async throws {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+            SendReceipt(run: "run_2", queued: false, disposition: .interrupted, targetRun: "run_1"),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("First", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+
+        await store.send("Stop and replace", in: "a")
+        let interrupted = try XCTUnwrap(store.messages["a"]?.last)
+        XCTAssertTrue(store.isInterruptInProgress(for: interrupted, in: "a"))
+
+        // Target run finishes cancelling; new run_2 hasn't started yet -> still in progress.
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "cancelled")))
+        XCTAssertTrue(store.isInterruptInProgress(for: interrupted, in: "a"))
+
+        // New run_2 runs and finishes -> no longer in progress.
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "running")))
+        XCTAssertTrue(store.isInterruptInProgress(for: interrupted, in: "a"))
+        store.apply(.run(RunInfo(id: "run_2", conv: "a", state: "done")))
+        XCTAssertFalse(store.isInterruptInProgress(for: interrupted, in: "a"))
+
+        // Reloading historical .interrupted message from an idle conversation is NOT in progress.
+        agent.stubbedHistory["b"] = ConversationHistory(
+            id: "b",
+            messages: [
+                ChatMessage(id: "b#1", role: .user, text: "Old", run: "run_old_1"),
+                ChatMessage(id: "b#2", role: .user, text: "Old interrupt", run: "run_old_2", disposition: .interrupted, targetRun: "run_old_1"),
+                ChatMessage(id: "b#3", role: .assistant, text: "Old reply", run: "run_old_2"),
+            ],
+            activeRun: nil
+        )
+        await store.open("b")
+        let historical = try XCTUnwrap(store.messages["b"]?.first { $0.id == "b#2" })
+        XCTAssertFalse(store.isInterruptInProgress(for: historical, in: "b"))
+    }
 }
 
 /// An agent that records what Kip asked of it.
 final class FakeAgent: AgentService, @unchecked Sendable {
+    private let lock = NSLock()
     var calls: [String] = []
     var fail = false
     var failSends = false
+    var sendError: Error?
+    var createError: Error?
     var missing = false
+    var capabilities: [String] = []
     private var rows: [ConversationSummary] = [
         ConversationSummary(id: "a", title: "First"),
         ConversationSummary(id: "b", title: "Second"),
@@ -1202,11 +2029,50 @@ final class FakeAgent: AgentService, @unchecked Sendable {
         if missing { throw AgentError.server(404, "unknown conversation") }
     }
 
-    func health() async throws -> AgentHealth { AgentHealth(name: "planloop", version: "0", apiVersion: 1, capabilities: []) }
+    func health() async throws -> AgentHealth { AgentHealth(name: "planloop", version: "0", apiVersion: 1, capabilities: capabilities) }
     func conversations() async throws -> [ConversationSummary] { rows }
-    func createConversation() async throws -> String { "new" }
+    var createdConversationID = "new"
+    var failCreate = false
+    var holdCreates = false
+    private var heldCreates: [CheckedContinuation<Void, Never>] = []
+    var heldCreateCount: Int { heldCreates.count }
+    func releaseCreates() {
+        let waiting = heldCreates
+        heldCreates = []
+        waiting.forEach { $0.resume() }
+    }
+    var createConversationCalls: [(title: String?, alias: String?, message: CreateConversationMessage?)] = []
+    var createdConversationResponse: CreatedConversation?
+
+    func createConversation() async throws -> String {
+        calls.append("createConversation")
+        if holdCreates { await withCheckedContinuation { heldCreates.append($0) } }
+        if failCreate { throw AgentError.notConnected }
+        return createdConversationID
+    }
+
+    func createConversation(
+        title: String?,
+        alias: String?,
+        message: CreateConversationMessage?
+    ) async throws -> CreatedConversation {
+        createConversationCalls.append((title, alias, message))
+        if holdCreates { await withCheckedContinuation { heldCreates.append($0) } }
+        if let createError { throw createError }
+        if failCreate { throw AgentError.notConnected }
+        if let createdConversationResponse { return createdConversationResponse }
+        return CreatedConversation(
+            id: createdConversationID,
+            alias: alias,
+            run: "run_created",
+            disposition: .started,
+            receipt: SendReceipt(run: "run_created", queued: false, disposition: .started, clientMessageID: message?.clientMessageID)
+        )
+    }
+
     var stubbedHistory: [String: ConversationHistory] = [:]
     var sendReceipts: [SendReceipt] = []
+    var sentMessages: [(text: String, attachments: [String], clientMessageID: String?, mode: SendMode?, conv: String)] = []
     /// When set, `sendMessage` waits here until the test lets the response through, so the test
     /// can deliver events that arrive before `POST /messages` returns.
     var holdSends = false
@@ -1217,15 +2083,78 @@ final class FakeAgent: AgentService, @unchecked Sendable {
         held = []
         waiting.forEach { $0.resume() }
     }
+    var holdCancels = false
+    private var heldCancels: [CheckedContinuation<Void, Never>] = []
+    var heldCancelCount: Int { heldCancels.count }
+    func releaseCancels() {
+        let waiting = heldCancels
+        heldCancels = []
+        waiting.forEach { $0.resume() }
+    }
+    var uploadedNames: [String] = []
+    var activeUploads = 0
+    var maxConcurrentUploads = 0
+    var uploadDelay: Duration?
+    var failUploadNames: Set<String> = []
+    func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
+        let shouldFail: Bool = lock.withLock {
+            uploadedNames.append(attachment.name)
+            activeUploads += 1
+            maxConcurrentUploads = max(maxConcurrentUploads, activeUploads)
+            return failUploadNames.contains(attachment.name)
+        }
+        if let uploadDelay { try? await Task.sleep(for: uploadDelay) }
+        lock.withLock {
+            activeUploads -= 1
+        }
+        if shouldFail { throw AgentError.server(500, "upload failed") }
+        return Attachment(id: "uploaded_\(attachment.name)", name: attachment.name, type: attachment.type, size: attachment.data.count, kind: attachment.kind)
+    }
+    var stubbedAssets: [String: ConversationAssets] = [:]
+    var assetCalls: [String] = []
+    func assets(_ conv: String, kind: AssetQueryKind?, query: String?) async throws -> ConversationAssets {
+        lock.withLock { assetCalls.append(conv) }
+        return stubbedAssets[conv] ?? ConversationAssets(conversationID: conv)
+    }
     func history(_ conv: String) async throws -> ConversationHistory { stubbedHistory[conv] ?? ConversationHistory(id: conv, messages: []) }
     func send(_ text: String, to conv: String) async throws -> String { "r" }
     func sendMessage(_ text: String, attachments: [String], to conv: String) async throws -> SendReceipt {
-        if holdSends { await withCheckedContinuation { held.append($0) } }
-        if failSends { throw AgentError.notConnected }
-        if !sendReceipts.isEmpty { return sendReceipts.removeFirst() }
-        return SendReceipt(run: try await send(text, to: conv), queued: false)
+        try await sendMessage(text, attachments: attachments, clientMessageID: nil, mode: nil, to: conv)
     }
-    func cancel(run: String) async throws { calls.append("cancel \(run)") }
+    func sendMessage(
+        _ text: String,
+        attachments: [String],
+        clientMessageID: String?,
+        mode: SendMode?,
+        to conv: String
+    ) async throws -> SendReceipt {
+        lock.withLock {
+            sentMessages.append((text, attachments, clientMessageID, mode, conv))
+        }
+        if holdSends { await withCheckedContinuation { held.append($0) } }
+        if let sendError { throw sendError }
+        if failSends { throw AgentError.notConnected }
+        if let nextReceipt: SendReceipt = lock.withLock({
+            guard !sendReceipts.isEmpty else { return nil }
+            var next = sendReceipts.removeFirst()
+            if next.clientMessageID == nil { next.clientMessageID = clientMessageID }
+            return next
+        }) {
+            return nextReceipt
+        }
+        return SendReceipt(run: try await send(text, to: conv), queued: false, disposition: .started, clientMessageID: clientMessageID)
+    }
+    func cancel(run: String) async throws {
+        lock.withLock { calls.append("cancel \(run)") }
+        if holdCancels { await withCheckedContinuation { heldCancels.append($0) } }
+        try check()
+    }
+    func setModel(_ alias: String?, for conv: String) async throws {
+        lock.withLock { calls.append("setModel \(alias ?? "nil") \(conv)") }
+    }
+    func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary {
+        UsageSummary(used: 0, limit: tokens, dailyLimit: tokens)
+    }
     func approvals() async throws -> [Approval] { [] }
     func approve(_ id: String) async throws {}
     func deny(_ id: String) async throws {}
