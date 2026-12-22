@@ -29,21 +29,38 @@ public struct SettingsOffer: Identifiable, Hashable, Sendable {
         case changed
         /// Your Mac said why it couldn't, in plain words. Change can be tapped again.
         case failed(String)
+        /// The card can't be used any more (put away elsewhere, more than a day old, or left
+        /// part way): it says why and only goes away.
+        case unavailable(String)
     }
 
     public var conv: String
     public var run: String?
     /// The tool call it came from, which your Mac knows the card by.
     public var id: String
+    /// Every setting Kip offered, as offered. The card keeps them all, even when only some
+    /// changed.
     public var changes: [SettingsChange]
     public var state: State
+    /// The settings that have changed so far (`SettingsChange.setting`), from your Mac's answers.
+    public var landed: Set<String>
 
-    public init(conv: String, run: String?, id: String, changes: [SettingsChange], state: State = .waiting) {
+    public init(conv: String, run: String?, id: String, changes: [SettingsChange], state: State = .waiting,
+                landed: Set<String> = []) {
         self.conv = conv
         self.run = run
         self.id = id
         self.changes = changes
         self.state = state
+        self.landed = landed
+    }
+
+    /// Done: the card can only be put away.
+    public var isSettled: Bool {
+        switch state {
+        case .changed, .unavailable: true
+        default: false
+        }
     }
 }
 

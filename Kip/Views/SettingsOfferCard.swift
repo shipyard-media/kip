@@ -15,7 +15,8 @@ struct SettingsOfferCard: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(offer.changes) { change in
-                    SettingsChangeRow(change: change, changed: offer.state == .changed)
+                    SettingsChangeRow(change: change, changed: offer.state == .changed,
+                                      landed: offer.landed.contains(change.setting))
                 }
             }
 
@@ -23,6 +24,12 @@ struct SettingsOfferCard: View {
                 Text(why)
                     .font(.subheadline)
                     .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if case .unavailable(let why) = offer.state {
+                Text(why)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -35,6 +42,7 @@ struct SettingsOfferCard: View {
                 .strokeBorder(.separator.opacity(0.6))
         }
         .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settingsOfferCard")
     }
 
     private var title: String {
@@ -47,7 +55,7 @@ struct SettingsOfferCard: View {
 
     @ViewBuilder
     private var buttons: some View {
-        if offer.state == .changed {
+        if offer.isSettled {
             Button {
                 Task { await store.dismiss(offer) }
             } label: {
@@ -68,14 +76,17 @@ struct SettingsOfferCard: View {
                 } label: {
                     if offer.state == .changing {
                         ProgressView().frame(maxWidth: .infinity)
+                    } else if offer.state == .waiting {
+                        Text("Change").frame(maxWidth: .infinity)
                     } else {
-                        Text(offer.state == .waiting ? "Change" : "Try Again").frame(maxWidth: .infinity)
+                        Text("Try Again").frame(maxWidth: .infinity)
                     }
                 }
                 .buttonStyle(.borderedProminent)
             }
             .controlSize(.large)
             .disabled(offer.state == .changing)
+            .accessibilityIdentifier("settingsOfferButtons")
         }
     }
 }
@@ -84,12 +95,22 @@ struct SettingsOfferCard: View {
 private struct SettingsChangeRow: View {
     let change: SettingsChange
     let changed: Bool
+    /// Changed already, on a card that stopped part way.
+    var landed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(change.label)
-                .font(.headline)
-            if changed {
+            HStack(spacing: 6) {
+                Text(change.label)
+                    .font(.headline)
+                if landed && !changed {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.subheadline)
+                        .accessibilityLabel(Text("Changed"))
+                }
+            }
+            if changed || landed {
                 Text(change.to)
                     .font(.subheadline)
             } else {
@@ -107,7 +128,7 @@ private struct SettingsChangeRow: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(changed
+        .accessibilityLabel(changed || landed
             ? String(localized: "\(change.label): \(change.to)")
             : String(localized: "\(change.label), from \(change.from) to \(change.to)"))
     }

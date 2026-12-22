@@ -99,4 +99,71 @@ final class SettingsOfferTests: XCTestCase {
         store.apply(.settingsDismissed(conv: "a", id: "tc_1"))
         XCTAssertEqual(store.settingsOffers(in: "a").map(\.id), ["tc_1"])
     }
+    func testTheMacsRefusalDecidesWhatTheCardShows() async {
+        let fake = FakeAgent()
+        let store = await makeStore(fake)
+        for (id, error, want) in [
+            ("tc_1", AgentError.server(409, "These settings were changed already."), SettingsOffer.State.changed),
+            ("tc_2", AgentError.server(410, "This card was put away. Ask Kip again."), .unavailable("This card was put away. Ask Kip again.")),
+            ("tc_3", AgentError.server(404, "unknown settings card"), .unavailable("unknown settings card")),
+            ("tc_4", AgentError.server(409, "This card stopped part way. Ask Kip again."), .unavailable("This card stopped part way. Ask Kip again.")),
+            ("tc_5", AgentError.server(409, "That model isn't set up on this Mac."), .failed("That model isn't set up on this Mac.")),
+        ] {
+            store.apply(.settingsOffer(SettingsOffer(conv: "a", run: "r", id: id, changes: [limit])))
+            fake.settingsError = error
+            await store.accept(store.settingsOffers(in: "a").first { $0.id == id }!)
+            let card = store.settingsOffers(in: "a").first { $0.id == id }
+            if case .unavailable = want {
+                guard case .unavailable? = card?.state else { return XCTFail("\(id): \(String(describing: card?.state))") }
+            } else if case .failed = want {
+                guard case .failed? = card?.state else { return XCTFail("\(id): \(String(describing: card?.state))") }
+            } else {
+                XCTAssertEqual(card?.state, want, id)
+            }
+        }
+        // A finished card isn't tapped again, and goes away without asking the Mac.
+        let calls = fake.calls.filter { $0.hasPrefix("applySettings") }.count
+        await store.accept(store.settingsOffers(in: "a").first { $0.id == "tc_2" }!)
+        XCTAssertEqual(fake.calls.filter { $0.hasPrefix("applySettings") }.count, calls)
+        await store.dismiss(store.settingsOffers(in: "a").first { $0.id == "tc_2" }!)
+        XCTAssertFalse(fake.calls.contains("dismissSettings a tc_2"))
+    }
+
+    func testALateErrorNeverUndoesAChange() async {
+        let fake = FakeAgent()
+        let store = await makeStore(fake)
+        store.apply(.settingsOffer(SettingsOffer(conv: "a", run: "r", id: "tc_1", changes: [limit])))
+        // Another device's Change lands first; this device's call then fails.
+        store.apply(.settingsApplied(conv: "a", id: "tc_1", result: SettingsOfferResult(ok: true, changes: [limit])))
+        fake.settingsError = AgentError.server(500, "No.")
+        await store.accept(store.settingsOffers(in: "a")[0])
+        XCTAssertEqual(store.settingsOffers(in: "a").first?.state, .changed)
+        store.apply(.settingsApplied(conv: "a", id: "tc_1", result: SettingsOfferResult(ok: false, changes: [], error: "No.")))
+        XCTAssertEqual(store.settingsOffers(in: "a").first?.state, .changed)
+    }
+
+    func testAPartChangeIsMarkedAndTryAgainFinishesIt() async {
+        let fake = FakeAgent()
+        let store = await makeStore(fake)
+        store.apply(.settingsOffer(SettingsOffer(conv: "a", run: "r", id: "tc_1", changes: [limit, agent])))
+        fake.settingsResult = SettingsOfferResult(ok: false, changes: [limit], error: "Coding agents can't be read right now.")
+        await store.accept(store.settingsOffers(in: "a")[0])
+        XCTAssertEqual(store.settingsOffers(in: "a").first?.landed, ["daily_limit"])
+        XCTAssertEqual(store.settingsOffers(in: "a").first?.changes.count, 2)
+
+        let revision = store.codingAgentsRevision
+        fake.settingsResult = SettingsOfferResult(ok: true, changes: [agent])
+        await store.accept(store.settingsOffers(in: "a")[0])
+        XCTAssertEqual(store.settingsOffers(in: "a").first?.state, .changed)
+        XCTAssertEqual(store.settingsOffers(in: "a").first?.landed, ["daily_limit", "default_coding_agent"])
+        XCTAssertEqual(store.settingsOffers(in: "a").first?.changes, [limit, agent], "the card keeps every setting")
+        XCTAssertEqual(store.codingAgentsRevision, revision + 1)
+    }
+
+    func testNotNowElsewhereLeavesACardThatIsChangingHere() async {
+        let store = await makeStore(FakeAgent())
+        store.apply(.settingsOffer(SettingsOffer(conv: "a", run: "r", id: "tc_1", changes: [limit], state: .changing)))
+        store.apply(.settingsDismissed(conv: "a", id: "tc_1"))
+        XCTAssertEqual(store.settingsOffers(in: "a").map(\.id), ["tc_1"])
+    }
 }

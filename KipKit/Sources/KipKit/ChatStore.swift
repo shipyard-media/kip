@@ -814,26 +814,50 @@ public final class ChatStore {
     /// Change on Kip's settings card: your Mac applies what it offered and says what changed.
     /// The settings themselves update as they do from Settings, on every paired device.
     public func accept(_ offer: SettingsOffer) async {
-        guard let service else { return }
+        guard let service,
+              let current = settingsOffers[offer.conv]?.first(where: { $0.id == offer.id }),
+              current.state != .changing, !current.isSettled else { return }
         setState(of: offer, to: .changing)
         do {
             let result = try await service.applySettingsOffer(offer.id, in: offer.conv)
             settled(offer.conv, offer.id, result)
         } catch {
-            setState(of: offer, to: .failed(message(for: error)))
+            refused(offer, error)
         }
     }
 
-    /// Not Now on Kip's settings card, or Done on one that changed. Every device puts it away.
+    /// Not Now on Kip's settings card, or Done on one that's finished. Every device puts it away.
     public func dismiss(_ offer: SettingsOffer) async {
+        let current = settingsOffers[offer.conv]?.first(where: { $0.id == offer.id }) ?? offer
         settingsOffers[offer.conv]?.removeAll { $0.id == offer.id }
-        guard offer.state != .changed, let service else { return }
+        guard !current.isSettled, let service else { return }
         try? await service.dismissSettingsOffer(offer.id, in: offer.conv)
     }
 
+    /// A card that finished never goes back: a late error or a second answer leaves it be.
     private func setState(of offer: SettingsOffer, to state: SettingsOffer.State) {
-        guard let i = settingsOffers[offer.conv]?.firstIndex(where: { $0.id == offer.id }) else { return }
+        guard let i = settingsOffers[offer.conv]?.firstIndex(where: { $0.id == offer.id }),
+              settingsOffers[offer.conv]?[i].isSettled == false else { return }
         settingsOffers[offer.conv]?[i].state = state
+    }
+
+    /// What your Mac's refusal means for the card. Another device changed it first: it's
+    /// changed. Put away, too old, gone or left part way: it can't be used. Anything else
+    /// (a setting that no longer fits, your Mac out of reach) can be tried again.
+    private func refused(_ offer: SettingsOffer, _ error: Error) {
+        let why = message(for: error)
+        guard case AgentError.server(let status, let text) = error else {
+            setState(of: offer, to: .failed(why))
+            return
+        }
+        switch status {
+        case 409 where text.contains("changed already"):
+            setState(of: offer, to: .changed)
+        case 409 where text.contains("stopped part way"), 404, 410:
+            setState(of: offer, to: .unavailable(why))
+        default:
+            setState(of: offer, to: .failed(why))
+        }
     }
 
     /// What Change did, from this device's tap or another's.
@@ -842,12 +866,12 @@ public final class ChatStore {
             codingAgentsRevision += 1
         }
         guard let i = settingsOffers[conv]?.firstIndex(where: { $0.id == id }) else { return }
+        settingsOffers[conv]?[i].landed.formUnion(result.changes.map(\.setting))
+        guard settingsOffers[conv]?[i].isSettled == false else { return }
         if result.ok {
-            // What actually changed, from your Mac. A card that stopped part way keeps every
-            // setting, since Try Again applies the rest.
-            if !result.changes.isEmpty { settingsOffers[conv]?[i].changes = result.changes }
             settingsOffers[conv]?[i].state = .changed
         } else {
+            // Try Again applies only what hasn't changed yet; the card keeps every setting.
             let why = result.error ?? String(localized: "These settings couldn't be changed.")
             settingsOffers[conv]?[i].state = .failed(why)
         }
@@ -2834,7 +2858,8 @@ public final class ChatStore {
         case .settingsApplied(let conv, let id, let result):
             settled(conv, id, result)
         case .settingsDismissed(let conv, let id):
-            settingsOffers[conv]?.removeAll { $0.id == id && $0.state != .changed }
+            // A card that finished, or is being changed here, stays to show how it ended.
+            settingsOffers[conv]?.removeAll { $0.id == id && !$0.isSettled && $0.state != .changing }
         case .conversationModel(let conv, let alias):
             if let i = conversations.firstIndex(where: { $0.id == conv }) { conversations[i].alias = alias }
             modelOffers[conv]?.removeAll { $0.alias == alias }
