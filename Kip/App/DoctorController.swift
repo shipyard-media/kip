@@ -31,6 +31,9 @@ final class DoctorController {
     /// When Kip last restarted the services by itself, to space automatic repairs out.
     @ObservationIgnored private var autoRepairs: [Date] = []
     @ObservationIgnored private var autoRepairing = false
+    /// The settings update this Mac could take, kept until the file or the sandbox changes
+    /// (working it out runs the sandbox's own policy check a few times).
+    @ObservationIgnored private var settingsPlan: (key: String, plan: PolicyUpgrade.Plan?)?
     @ObservationIgnored private var lastEngine: DoctorMacProbe.EngineReport?
     @ObservationIgnored private var lastAddressInUse = false
     private let log = Logger(subsystem: "com.toddw.Kip", category: "Doctor")
@@ -127,6 +130,9 @@ final class DoctorController {
             }
         }
         // Only this Mac's own agents: Kip on the Mac may be paired with another Mac.
+        if !services.isDemo {
+            inputs.settingsUpdate = await currentSettingsPlan()?.providers ?? []
+        }
         if let store, store.isSetUp, let url = store.address?.url, PrivateNetworkAddress.isLocalAgent(url),
            let list = try? await store.codingAgents() {
             inputs.agents = DoctorInputs.Agent.from(list.agents)
@@ -137,6 +143,27 @@ final class DoctorController {
         report = KipDoctor.evaluate(inputs)
         repairIfNeeded(status)
         await publish()
+    }
+
+    /// Kip's own sandbox settings and the providers this Mac's sandbox would accept that they
+    /// lack, worked out again only when the file or the sandbox program changed.
+    private func currentSettingsPlan() async -> PolicyUpgrade.Plan? {
+        guard let configuration = services?.configuration,
+              let executable = services?.locate(.exeat) else { return nil }
+        let file = ExeatPlanloopPolicy.managedPolicyURL(stateDir: configuration.exeatStateDir)
+        let fm = FileManager.default
+        func stamp(_ url: URL) -> String {
+            let date = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? nil
+            return "\(url.path)@\(date?.timeIntervalSince1970 ?? 0)"
+        }
+        let key = stamp(file) + "|" + stamp(executable)
+        if let cached = settingsPlan, cached.key == key { return cached.plan }
+        let stateDir = configuration.exeatStateDir
+        let plan = await Task.detached(priority: .utility) {
+            PolicyUpgrade.plan(stateDir: stateDir, executable: executable)
+        }.value
+        settingsPlan = (key, plan)
+        return plan
     }
 
     private func networkState() -> DoctorInputs.Network {
@@ -269,6 +296,21 @@ final class DoctorController {
         case .signInNetwork:
             network?.join()
             return nil
+        case .updateSettings:
+            guard let plan = await currentSettingsPlan(),
+                  let executable = services?.locate(.exeat) else {
+                return "Kip\u{2019}s settings are already up to date."
+            }
+            let applied = await Task.detached(priority: .utility) {
+                PolicyUpgrade.apply(plan, executable: executable)
+            }.value
+            settingsPlan = nil
+            guard applied else {
+                return "Kip couldn\u{2019}t update its settings. Nothing was changed."
+            }
+            await services?.restart()
+            let what = KipDoctor.features(for: plan.providers)
+            return "Kip updated its settings. Its assistant can now use \(what.joined(separator: ", "))."
         case .unknown:
             return nil
         }
@@ -306,6 +348,9 @@ final class DoctorController {
                 body += line + "\n"
             }
             body += "address in use by another app: \(lastAddressInUse)\n"
+            if let plan = settingsPlan?.plan {
+                body += "settings update available: \(plan.providers.joined(separator: ", ")) in \(plan.file.lastPathComponent)\n"
+            }
             if let engine = lastEngine {
                 body += "container engine: \(engine.kind.rawValue), running: \(engine.running) (\(engine.detail))\n"
             }

@@ -72,6 +72,9 @@ final class LocalServicesController {
         return Set(DaemonKind.allCases.filter { locator.locate($0) == nil })
     }
 
+    /// Where a helper is, or nil.
+    func locate(_ kind: DaemonKind) -> URL? { locator?.locate(kind) }
+
     /// Where each helper was found, for the Doctor's diagnostics.
     var helperLocations: [DaemonKind: String] {
         guard let locator else { return [:] }

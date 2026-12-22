@@ -33,6 +33,9 @@ public struct DoctorFix: Codable, Equatable, Hashable, Sendable {
         case reconnectNetwork = "reconnect_network"
         /// Sign in to Kip's private network.
         case signInNetwork = "sign_in_network"
+        /// Bring Kip's own settings on an older Mac up to date (more of what the assistant
+        /// may reach, like GitHub, web search and connectors).
+        case updateSettings = "update_settings"
         case unknown
 
         public init(from decoder: Decoder) throws {
@@ -353,6 +356,9 @@ public struct DoctorInputs: Equatable, Sendable {
     public var agents: [Agent]
     /// Services Kip is restarting by itself right now.
     public var autoRepairing: Bool
+    /// What Kip's own settings on this Mac could turn on, as the sandbox names it
+    /// (`github`, `tavily`, `mcp`…). Empty when they're up to date.
+    public var settingsUpdate: [String]
 
     public init(
         services: LocalServicesStatus,
@@ -362,7 +368,8 @@ public struct DoctorInputs: Equatable, Sendable {
         workspaceImage: WorkspaceImage = .unknown,
         network: Network = .notUsed,
         agents: [Agent] = [],
-        autoRepairing: Bool = false
+        autoRepairing: Bool = false,
+        settingsUpdate: [String] = []
     ) {
         self.services = services
         self.missingParts = missingParts
@@ -372,6 +379,7 @@ public struct DoctorInputs: Equatable, Sendable {
         self.network = network
         self.agents = agents
         self.autoRepairing = autoRepairing
+        self.settingsUpdate = settingsUpdate
     }
 }
 
@@ -430,6 +438,9 @@ public enum KipDoctor {
             }
         }
 
+        if let settings = settingsCheck(inputs.settingsUpdate) {
+            checks.append(settings)
+        }
         checks.append(contentsOf: agentChecks(inputs.agents))
         checks.append(networkCheck(inputs.network))
         return DoctorReport(checks: checks, checkedAt: date)
@@ -540,6 +551,45 @@ public enum KipDoctor {
             ))
         }
         return checks
+    }
+
+    /// What turning on these providers gets people, in their words.
+    public static func features(for providers: [String]) -> [String] {
+        var out: [String] = []
+        func add(_ word: String) { if !out.contains(word) { out.append(word) } }
+        for provider in providers {
+            switch provider {
+            case "github": add("GitHub")
+            case "tavily", "exa", "brave": add("web search")
+            case "mcp": add("connectors")
+            case "google": add("Google")
+            default: add("more models")
+            }
+        }
+        return out
+    }
+
+    private static func settingsCheck(_ providers: [String]) -> DoctorCheck? {
+        guard !providers.isEmpty else { return nil }
+        let what = joined(features(for: providers))
+        return DoctorCheck(
+            id: "settings", title: "Kip\u{2019}s settings", status: .notice, summary: "Update available",
+            explanation: "This Mac was set up before Kip\u{2019}s assistant could use \(what). Updating turns them on and keeps any changes you made.",
+            fix: DoctorFix(
+                action: .updateSettings, label: "Update", needsApproval: true,
+                approvalMessage: "Kip will update its own settings on your Mac so its assistant can use \(what), then restart its background services. Your models and limits stay as they are.",
+                remote: true
+            )
+        )
+    }
+
+    private static func joined(_ words: [String]) -> String {
+        switch words.count {
+        case 0: return "new features"
+        case 1: return words[0]
+        case 2: return "\(words[0]) and \(words[1])"
+        default: return words.dropLast().joined(separator: ", ") + " and \(words.last!)"
+        }
     }
 
     private static func agentChecks(_ agents: [DoctorInputs.Agent]) -> [DoctorCheck] {
