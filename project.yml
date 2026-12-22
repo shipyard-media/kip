@@ -45,15 +45,13 @@ targets:
       - package: WhisperKit
         product: WhisperKit
         platformFilters: [macOS]
-      # The helper for Apple Contacts, Notes and Reminders (KipKit/Sources/KipConnections), in
-      # Kip.app/Contents/Helpers next to the agent's own helpers. The agent starts it.
+      # The helper for Apple Contacts, Notes and Reminders (KipKit/Sources/KipConnections),
+      # built first on the Mac only. The "Bundle local helpers" script copies it into
+      # Kip.app/Contents/Helpers; an embed here would also copy it into the iPhone app, whose
+      # signing then fails ("unsealed contents present in the bundle root").
       - target: KipConnections
         platformFilters: [macOS]
-        embed: true
-        codeSign: true
-        copy:
-          destination: wrapper
-          subpath: Contents/Helpers
+        embed: false
     settings:
       base:
         PRODUCT_NAME: Kip
@@ -108,8 +106,9 @@ targets:
         inputFiles:
           - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)
         basedOnDependencyAnalysis: false
-      # Copies prebuilt local helper binaries (exeat, musterbook, planloopd) into
-      # Kip.app/Contents/Helpers when present on macOS builds; no-op otherwise.
+      # Copies kip-connections (built by the KipConnections target) and any prebuilt local
+      # helper binaries (exeat, musterbook, planloopd) into Kip.app/Contents/Helpers on macOS
+      # builds; does nothing for iPhone and iPad.
       - name: Bundle local helpers
         script: '"${SRCROOT}/scripts/bundle-daemons.sh"'
         basedOnDependencyAnalysis: false
