@@ -2,11 +2,14 @@
 import KipKit
 import SwiftUI
 
-/// Settings on the Mac: one plain status for Kip's local background services (exeat, musterbook,
-/// and planloopd), a Start at Login toggle, and a one-click restart control.
+/// Settings on the Mac: one plain status for Kip's local background services, a Start at Login
+/// toggle, a one-click restart control, and the Doctor. Never shows the helpers' names or raw
+/// errors (#122); those are in the Doctor's diagnostics.
 struct LocalServicesSection: View {
     @Environment(LocalServicesController.self) private var services
+    @Environment(DoctorController.self) private var doctor
     @State private var showingDetails = false
+    @State private var showingDoctor = false
 
     private var status: LocalServicesStatus { services.status }
 
@@ -36,9 +39,10 @@ struct LocalServicesSection: View {
                     .disabled(status.isBusy)
                 }
                 if status.isBusy {
-                    Spacer()
                     ProgressView().controlSize(.small)
                 }
+                Spacer()
+                Button("Open Doctor\u{2026}") { showingDoctor = true }
             }
             DisclosureGroup("Details", isExpanded: $showingDetails) {
                 ForEach(DaemonKind.allCases) { kind in
@@ -52,12 +56,20 @@ struct LocalServicesSection: View {
         } header: {
             Text("Background Services")
         } footer: {
-            if let loginError = services.loginItemError {
-                Text(loginError).foregroundStyle(.red)
+            if services.loginItemError != nil {
+                Text("Kip couldn\u{2019}t change Start at Login. Try again, or change it in System Settings \u{203A} General \u{203A} Login Items.")
+                    .foregroundStyle(.red)
+            } else if doctor.report.hasProblem, !status.hasProblem {
+                // The services run, but something they need doesn't (Docker, the workspace).
+                Text("\(doctor.report.headline). Open Doctor to see what\u{2019}s wrong.")
+                    .foregroundStyle(.red)
             } else {
                 Text(status.detail)
                     .foregroundStyle(status.hasProblem ? .red : .secondary)
             }
+        }
+        .sheet(isPresented: $showingDoctor) {
+            MacDoctorSheet()
         }
     }
 

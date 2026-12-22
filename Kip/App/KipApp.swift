@@ -16,6 +16,8 @@ struct KipApp: App {
     @State private var pageChecker = PageChecker()
     /// Starts and supervises Kip's local helpers (exeat, musterbook, planloopd) on this Mac.
     @State private var localServices = LocalServicesController()
+    /// Checks Kip's own services, repairs what it can, and offers fixes in plain words.
+    @State private var doctor = DoctorController()
     #endif
     @Environment(\.scenePhase) private var scenePhase
 
@@ -29,6 +31,7 @@ struct KipApp: App {
                 .environment(notifications)
                 #if os(macOS)
                 .environment(localServices)
+                .environment(doctor)
                 #endif
                 .task {
                     // Before any clip plays, so Kip never pauses music playing in other apps.
@@ -43,6 +46,7 @@ struct KipApp: App {
                     store.start()
                     #if os(macOS)
                     pageChecker.start(with: store)
+                    doctor.attach(services: localServices, network: network, store: store)
                     Task {
                         await localServices.start()
                         await localServices.pairWithLocalAgentIfNeeded(store: store)
@@ -59,6 +63,11 @@ struct KipApp: App {
                 .onChange(of: localServices.localAgentRunning) { _, _ in
                     Task { await localServices.pairWithLocalAgentIfNeeded(store: store) }
                 }
+                // Each change of a background service, the private network or the agent's
+                // abilities gets a fresh check, so the Doctor and other devices stay current.
+                .onChange(of: localServices.status) { doctor.checkSoon() }
+                .onChange(of: network.phase) { doctor.checkSoon() }
+                .onChange(of: store.canDoctor) { doctor.checkSoon() }
                 #endif
                 // Each upcoming reminder on this device's own clock, kept in step with your Mac.
                 .onChange(of: store.scheduled) { _, _ in
@@ -75,6 +84,7 @@ struct KipApp: App {
                             await localServices.refresh()
                             // The local agent may have come up after launch.
                             await localServices.pairWithLocalAgentIfNeeded(store: store)
+                            doctor.checkSoon()
                             #endif
                             await notifications.refresh()
                             await store.refreshSchedule()
@@ -133,6 +143,7 @@ struct KipApp: App {
                 .environment(dictation)
                 .environment(notifications)
                 .environment(localServices)
+                .environment(doctor)
         }
         #endif
     }

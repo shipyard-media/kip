@@ -95,6 +95,10 @@ public enum AgentEvent: Sendable, Equatable {
     case reminder(conv: String, run: String?, id: String, text: String, late: Bool)
     /// New media, files or links in a conversation, for the inspector (`assets.updated`).
     case assetsUpdated(conv: String, files: [ConversationAsset], links: [ConversationLink])
+    /// Kip on the Mac checked its health again (`doctor`).
+    case doctor(DoctorReport)
+    /// Another device asked Kip on the Mac to run a fix from its Doctor (`doctor.fix`).
+    case doctorFix(id: String, fix: String)
 
     struct Raw: Decodable {
         var type: String
@@ -150,6 +154,8 @@ public enum AgentEvent: Sendable, Equatable {
         var conversation_id: Lenient<String>?
         var added_media_and_files: Lenient<[Lenient<ConversationAsset>]>?
         var added_links: Lenient<[Lenient<ConversationLink>]>?
+        var doctor: Lenient<DoctorReport>?
+        var fix: Lenient<String>?
     }
 
     /// `run` is a run id string on most events and the whole run record on `run` events.
@@ -336,6 +342,12 @@ public enum AgentEvent: Sendable, Equatable {
             return .assetsUpdated(conv: conv,
                                   files: raw.added_media_and_files?.value?.compactMap(\.value) ?? [],
                                   links: raw.added_links?.value?.compactMap(\.value) ?? [])
+        case "doctor":
+            guard let report = raw.doctor?.value else { return nil }
+            return .doctor(report)
+        case "doctor.fix":
+            guard let id = raw.id?.value, let fix = raw.fix?.value, !id.isEmpty, !fix.isEmpty else { return nil }
+            return .doctorFix(id: id, fix: fix)
         default:
             return nil
         }

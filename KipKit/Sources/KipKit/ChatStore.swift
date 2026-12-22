@@ -57,6 +57,11 @@ public final class ChatStore {
     private var profileRevision = 0
     /// Today's model use and the daily limit, once Settings or a limit card has read it.
     public private(set) var usage: UsageSummary?
+    /// Kip on the Mac's latest Doctor report, as other devices see it.
+    public private(set) var doctorReport: DoctorReport?
+    /// On the Mac: another device asked for a Doctor fix (request id, fix id). Set by Kip on
+    /// the Mac, which runs it and says so in its next report.
+    @ObservationIgnored public var onDoctorFixRequested: (@MainActor (String, String) -> Void)?
     /// Pending approvals and questions, oldest first.
     public private(set) var approvals: [Approval] = []
     /// Runs currently stopping (`Stop` tapped or `cancelling` event received).
@@ -673,6 +678,38 @@ public final class ChatStore {
     public func refreshHealth() async {
         guard let service, let health = try? await service.health() else { return }
         agent = health
+    }
+
+    // MARK: Doctor
+
+    /// Your Mac's agent passes Kip on the Mac's Doctor report to this device.
+    public var canDoctor: Bool {
+        agent?.capabilities.contains("doctor") == true
+    }
+
+    /// Reads the Mac's Doctor report again. Quiet when it can't: the Doctor shows what it last
+    /// knew.
+    public func refreshDoctor() async {
+        guard let service, canDoctor else { return }
+        let generation = pairing
+        guard let snapshot = try? await service.doctor(), generation == pairing else { return }
+        doctorReport = snapshot.report
+    }
+
+    /// Asks Kip on the Mac to run one of its Doctor's fixes.
+    public func requestDoctorFix(_ fix: DoctorFix) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.requestDoctorFix(fix.id)
+    }
+
+    /// Kip on the Mac hands its report to its own agent, for other devices. Returns the fixes
+    /// other devices asked for that the Mac hasn't run yet, or nil when it couldn't.
+    @discardableResult
+    public func publishDoctor(_ report: DoctorReport, handled: [String] = []) async -> [DoctorSnapshot.Request]? {
+        guard let service, canDoctor else { return nil }
+        guard let snapshot = try? await service.publishDoctor(report, handled: handled) else { return nil }
+        doctorReport = snapshot.report ?? report
+        return snapshot.pending
     }
 
     public var canManageUsage: Bool {
@@ -2171,6 +2208,7 @@ public final class ChatStore {
         promotingQueuedRuns = []
         cancellingQueuedRuns = []
         pendingInterruptRuns = []
+        doctorReport = nil
     }
 
     private func scheduleSlowSending(for id: String, in conv: String) {
@@ -2905,6 +2943,10 @@ public final class ChatStore {
                 known.merge(files: files, links: links)
                 assets[conv] = known
             }
+        case .doctor(let report):
+            doctorReport = report
+        case .doctorFix(let id, let fix):
+            onDoctorFixRequested?(id, fix)
         case .reminder(let conv, let run, let id, let text, let late):
             guard opened.contains(conv) else { return }
             messages[conv, default: []].append(

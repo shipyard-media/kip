@@ -31,6 +31,26 @@ fi
 
 mkdir -p "$dest_dir"
 
+# What Kip's Doctor needs to set up the workspace image (exeat-tools:local) itself, when the
+# image is missing: exeat's Dockerfile.tools and the two files it copies in. Taken from
+# $src_dir/WorkspaceImage when it is there, else from an exeat checkout in KIP_EXEAT_SOURCE_DIR.
+image_dest="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH:-${CONTENTS_FOLDER_PATH}/Resources}/WorkspaceImage"
+image_src=""
+if [ -f "$src_dir/WorkspaceImage/images/Dockerfile.tools" ]; then
+  image_src="$src_dir/WorkspaceImage"
+elif [ -n "${KIP_EXEAT_SOURCE_DIR:-}" ] && [ -f "$KIP_EXEAT_SOURCE_DIR/images/Dockerfile.tools" ]; then
+  image_src="$KIP_EXEAT_SOURCE_DIR"
+fi
+if [ -n "$image_src" ]; then
+  for file in images/Dockerfile.tools images/chromium-policy.json demo/entrypoint.sh; do
+    if [ -f "$image_src/$file" ]; then
+      mkdir -p "$image_dest/$(dirname "$file")"
+      cp -f "$image_src/$file" "$image_dest/$file"
+    fi
+  done
+  echo "Bundled workspace image recipe -> $image_dest"
+fi
+
 for bin in exeat musterbook planloopd; do
   if [ -f "$src_dir/$bin" ]; then
     cp -f "$src_dir/$bin" "$dest_dir/$bin"
