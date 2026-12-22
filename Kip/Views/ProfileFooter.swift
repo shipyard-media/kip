@@ -279,7 +279,11 @@ private struct MouseDownReporter: NSViewRepresentable {
             // while the sidebar is hidden.
             guard let window, event.window === window, window.attachedSheet == nil,
                   NSApp.modalWindow == nil, !isHiddenOrHasHiddenAncestor,
-                  visibleRect.contains(convert(event.locationInWindow, from: nil))
+                  // bounds, not visibleRect: SwiftUI's background view can report a visibleRect
+                  // far taller than itself (the whole sidebar column), which made a click
+                  // anywhere in the sidebar count as a press on the profile bar (#107).
+                  // Intersecting with visibleRect still ignores the part a superview clips.
+                  bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil))
             else { return }
             onMouseDown?(event)
         }
