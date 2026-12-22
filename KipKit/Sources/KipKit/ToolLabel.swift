@@ -13,6 +13,11 @@ public enum ToolLabel {
         let verb = name.components(separatedBy: CharacterSet(charactersIn: ".")).last?
             .components(separatedBy: "__").last ?? name
 
+        // Apple Contacts, Notes and Reminders on the Mac. Checked before the general verbs:
+        // reminders.list is not "Searching files", and Kip's own reminders are schedule.*.
+        if let apple = AppleConnectionAsk.activity(tool) {
+            return apple
+        }
         // Skill tools live on the memory server too (musterbook.skills.write), so they are
         // checked first: saving a skill is not saving to memory.
         if let skill = skillAction(name) {

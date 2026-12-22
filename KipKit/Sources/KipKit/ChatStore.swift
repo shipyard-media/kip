@@ -108,7 +108,8 @@ public final class ChatStore {
     #if os(macOS)
     /// On the Mac, remembers that the person chose Disconnect, so Kip doesn't pair itself with
     /// the local agent again on the next launch. Only the app's own store remembers it.
-    @ObservationIgnored private var localDisconnectMemory = LocalMacDisconnectMemory(defaults: nil)
+    /// Internal, not private, so tests can give a store its own defaults.
+    @ObservationIgnored var localDisconnectMemory = LocalMacDisconnectMemory(defaults: nil)
     /// Counted up on the Mac each time the person disconnects, so an auto-pair attempt that
     /// was already under way doesn't undo that Disconnect.
     @ObservationIgnored public private(set) var localDisconnectCount = 0
@@ -399,6 +400,16 @@ public final class ChatStore {
 
     public func disconnectGoogle() async throws -> GoogleConnection {
         try await connected().disconnectGoogle()
+    }
+
+    /// Apple Contacts, Notes and Reminders on your Mac. Throws when your Mac doesn't know them
+    /// yet, which is how Settings knows to leave them out.
+    public func appleConnections() async throws -> AppleConnections {
+        try await connected().appleConnections()
+    }
+
+    public func setAppleConnection(_ kind: AppleConnections.Kind, enabled: Bool) async throws -> AppleConnections {
+        try await connected().setAppleConnection(kind, enabled: enabled)
     }
 
     public func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus {

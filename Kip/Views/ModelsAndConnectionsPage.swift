@@ -8,11 +8,13 @@ struct ModelsAndConnectionsPage: View {
     @State private var github: GitHubConnection?
     /// The Connect GitHub code sheet, shown over the whole page.
     @State private var gitHubSignIn: GitHubConnection.SignIn?
+    @State private var apple: AppleConnections?
 
     var body: some View {
         Form {
             DefaultModelSection()
             ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+            AppleConnectionsSection(status: $apple)
         }
         .gitHubCodeSheet(signIn: $gitHubSignIn, github: $github)
         .navigationTitle("Models & Connections")
@@ -25,8 +27,10 @@ struct ModelsAndConnectionsPage: View {
             if store.isConnected {
                 // A failed reload keeps the last status; being disconnected clears it.
                 if let fresh = await ConnectionsSection.load(from: store) { github = fresh }
+                if let fresh = await AppleConnectionsSection.load(from: store) { apple = fresh }
             } else {
                 github = nil
+                apple = nil
                 gitHubSignIn = nil
             }
         }

@@ -221,6 +221,10 @@ public protocol AgentService: Sendable {
     /// Forgets the sign-in on your Mac and asks Google to end it. Only the Mac itself may ask.
     func disconnectGoogle() async throws -> GoogleConnection
     func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus
+    /// Apple Contacts, Notes and Reminders on your Mac. A Mac too old to know them answers 404.
+    func appleConnections() async throws -> AppleConnections
+    /// Turns one on or off for the agent's next run. Any paired device may.
+    func setAppleConnection(_ kind: AppleConnections.Kind, enabled: Bool) async throws -> AppleConnections
     /// Merges it on GitHub. Kip calls this only when you tap Merge.
     func merge(_ ref: PullRequestRef, sha: String) async throws
     /// The coding agents your Mac can run, and which are on it.
@@ -347,6 +351,8 @@ public extension AgentService {
     func cancelGoogleSignIn() async throws -> GoogleConnection { throw AgentError.notAllowed }
     func disconnectGoogle() async throws -> GoogleConnection { throw AgentError.notAllowed }
     func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus { throw AgentError.notAllowed }
+    func appleConnections() async throws -> AppleConnections { throw AgentError.needsUpdate }
+    func setAppleConnection(_ kind: AppleConnections.Kind, enabled: Bool) async throws -> AppleConnections { throw AgentError.needsUpdate }
     func merge(_ ref: PullRequestRef, sha: String) async throws { throw AgentError.notAllowed }
     func codingAgents() async throws -> CodingAgentList { throw AgentError.notAllowed }
     func addCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
@@ -916,6 +922,14 @@ public struct AgentClient: AgentService {
 
     public func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus {
         try await get("v1/connections/github/pulls/\(ref.owner)/\(ref.repo)/\(ref.number)")
+    }
+
+    public func appleConnections() async throws -> AppleConnections {
+        try await get("v1/connections/apple")
+    }
+
+    public func setAppleConnection(_ kind: AppleConnections.Kind, enabled: Bool) async throws -> AppleConnections {
+        try await send("PUT", "v1/connections/apple/\(kind.rawValue)", body: ["enabled": enabled])
     }
 
     public func merge(_ ref: PullRequestRef, sha: String) async throws {
