@@ -394,6 +394,26 @@ public final class ChatStore {
         try await connected().refreshGitHubRepositories()
     }
 
+    public func google() async throws -> GoogleConnection {
+        try await connected().google()
+    }
+
+    public func startGoogleSignIn() async throws -> GoogleConnection {
+        try await connected().startGoogleSignIn()
+    }
+
+    public func finishGoogleSignIn(callback: URL) async throws -> GoogleConnection {
+        try await connected().finishGoogleSignIn(callback: callback)
+    }
+
+    public func cancelGoogleSignIn() async throws -> GoogleConnection {
+        try await connected().cancelGoogleSignIn()
+    }
+
+    public func disconnectGoogle() async throws -> GoogleConnection {
+        try await connected().disconnectGoogle()
+    }
+
     /// Apple Contacts, Notes and Reminders on your Mac. Throws when your Mac doesn't know them
     /// yet, which is how Settings knows to leave them out.
     public func appleConnections() async throws -> AppleConnections {

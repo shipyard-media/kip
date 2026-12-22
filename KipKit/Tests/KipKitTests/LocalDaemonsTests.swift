@@ -1335,6 +1335,13 @@ final class LocalDaemonsTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: managed, encoding: .utf8), custom)
     }
 
+    func testNewPlanloopdRuleListsConnectionsAndSearch() throws {
+        let text = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady(Self.stockExeatClaudePolicy))
+        for provider in ["github", "google", "tavily", "exa", "brave", "anthropic"] {
+            XCTAssertTrue(text.contains(provider), "\(provider) missing:\n\(text)")
+        }
+    }
+
     func testExistingClientsSectionGetsPlanloopdWithoutDroppingOtherClients() throws {
         let base = Self.stockExeatClaudePolicy + "\nclients:\n  other:\n    providers: [openai]\n"
         let text = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady(base))

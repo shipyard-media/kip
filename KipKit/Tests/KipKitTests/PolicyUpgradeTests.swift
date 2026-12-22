@@ -25,7 +25,7 @@ final class PolicyUpgradeTests: XCTestCase {
 
     func testFindsWhatAnOlderMacIsMissing() {
         XCTAssertEqual(PolicyUpgrade.planloopdProviders(in: older), ["anthropic", "openai", "xai", "groq", "openrouter", "gemini"])
-        XCTAssertEqual(PolicyUpgrade.missingProviders(in: older), ["github", "tavily", "exa", "brave", "mcp"])
+        XCTAssertEqual(PolicyUpgrade.missingProviders(in: older), ["github", "google", "tavily", "exa", "brave", "mcp"])
         XCTAssertTrue(PolicyUpgrade.isKipsOwn(older))
         XCTAssertFalse(PolicyUpgrade.isKipsOwn("version: 1\n"), "the person's own claude.yaml is never changed")
         XCTAssertEqual(PolicyUpgrade.missingProviders(in: "version: 1\n"), [], "no rule, nothing to add")
@@ -45,7 +45,7 @@ final class PolicyUpgradeTests: XCTestCase {
         XCTAssertTrue(updated.contains("# my note about clients"))
         XCTAssertTrue(updated.contains("daily_token_cap: 1000"))
         XCTAssertTrue(updated.contains("  other:\n    providers: [openai]"), "another client's list stays")
-        XCTAssertEqual(PolicyUpgrade.missingProviders(in: updated), ["exa", "brave", "mcp"])
+        XCTAssertEqual(PolicyUpgrade.missingProviders(in: updated), ["google", "exa", "brave", "mcp"])
     }
 
     func testLeavesShapesItCantEditSafely() {
@@ -64,7 +64,7 @@ final class PolicyUpgradeTests: XCTestCase {
     func testNewMacsGetGitHubAndWebSearch() {
         let ready = ExeatPlanloopPolicy.makePlanloopReady("version: 1\ndefault: deny\n") ?? ""
         let providers = PolicyUpgrade.planloopdProviders(in: ready) ?? []
-        for p in ["github", "tavily", "exa", "brave"] {
+        for p in ["github", "google", "tavily", "exa", "brave"] {
             XCTAssertTrue(providers.contains(p), "\(p) in \(providers)")
         }
     }
