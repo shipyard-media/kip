@@ -276,8 +276,9 @@ public struct Connector: Decodable, Hashable, Sendable, Identifiable {
 
     /// Names the agent keeps for its own tools; a connector can't use them.
     public static let reservedNames: Set<String> = [
-        "exeat", "user", "transcript", "plan", "kip", "preview", "web", "schedule", "github", "google",
-        "files", "shell", "memory", "coding_agent", "musterbook", "hashmark",
+        "exeat", "user", "transcript", "plan", "kip", "preview", "web", "schedule", "github",
+        "google", "contacts", "notes", "reminders", "files", "shell", "memory", "coding_agent",
+        "musterbook", "hashmark",
     ]
 
     /// A name your Mac takes, from what someone typed: lower-case letters, digits and `_`,
