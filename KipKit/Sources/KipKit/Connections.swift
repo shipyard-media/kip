@@ -96,6 +96,114 @@ public struct GitHubConnection: Decodable, Hashable, Sendable {
     public var isConnected: Bool { state == .connected }
 }
 
+/// Gmail and Google Calendar as your Mac sees them (`GET /v1/connections/google`). The sign-in
+/// itself stays on the Mac: Kip opens Google's page, hands the address Google sends it back to
+/// to the Mac, and the Mac keeps the tokens.
+public struct GoogleConnection: Decodable, Hashable, Sendable {
+    public enum State: String, Hashable, Sendable {
+        /// This copy of Kip can't connect to Google yet.
+        case notSetUp = "not_set_up"
+        case notConnected = "not_connected"
+        case signingIn = "signing_in"
+        case connected
+        /// Google signed Kip out; sign in again.
+        case needsSignIn = "needs_sign_in"
+        case unknown
+    }
+
+    /// Google's sign-in page, and the scheme it returns to.
+    public struct SignIn: Hashable, Sendable {
+        public var url: URL
+        public var callbackScheme: String
+
+        public init(url: URL, callbackScheme: String) {
+            self.url = url
+            self.callbackScheme = callbackScheme
+        }
+    }
+
+    public var configured: Bool
+    public var state: State
+    /// The Google account's email.
+    public var account: String?
+    /// Whether you shared Gmail and Calendar on Google's page.
+    public var mail: Bool
+    public var calendar: Bool
+    public var signIn: SignIn?
+    /// Why the last sign-in didn't finish, in plain words.
+    public var problem: String?
+
+    public init(configured: Bool = true, state: State, account: String? = nil, mail: Bool = false, calendar: Bool = false, signIn: SignIn? = nil, problem: String? = nil) {
+        self.configured = configured
+        self.state = state
+        self.account = account
+        self.mail = mail
+        self.calendar = calendar
+        self.signIn = signIn
+        self.problem = problem
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case configured, state, account, mail, calendar, error
+        case signIn = "sign_in"
+    }
+
+    struct WireSignIn: Decodable {
+        var authURL: String
+        var callbackScheme: String
+        enum CodingKeys: String, CodingKey {
+            case authURL = "auth_url"
+            case callbackScheme = "callback_scheme"
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        configured = try c.decodeIfPresent(Bool.self, forKey: .configured) ?? false
+        state = State(rawValue: try c.decodeIfPresent(String.self, forKey: .state) ?? "") ?? .unknown
+        account = try c.decodeIfPresent(String.self, forKey: .account)
+        mail = try c.decodeIfPresent(Bool.self, forKey: .mail) ?? false
+        calendar = try c.decodeIfPresent(Bool.self, forKey: .calendar) ?? false
+        problem = try c.decodeIfPresent(String.self, forKey: .error)
+        if let wire = try c.decodeIfPresent(WireSignIn.self, forKey: .signIn),
+           let url = Self.signInURL(wire.authURL),
+           Self.isCallbackScheme(wire.callbackScheme) {
+            signIn = SignIn(url: url, callbackScheme: wire.callbackScheme)
+        } else {
+            signIn = nil
+        }
+    }
+
+    /// Kip opens only Google's own sign-in page from here, whatever the Mac sends.
+    static func signInURL(_ text: String) -> URL? {
+        guard let url = URL(string: text), url.scheme == "https", url.host == "accounts.google.com",
+              url.path.hasPrefix("/o/oauth2/") else { return nil }
+        return url
+    }
+
+    /// Google's return scheme for an iOS client: `com.googleusercontent.apps.<id>`.
+    static func isCallbackScheme(_ scheme: String) -> Bool {
+        let prefix = "com.googleusercontent.apps."
+        guard scheme.hasPrefix(prefix), scheme.count <= 140 else { return false }
+        let id = scheme.dropFirst(prefix.count)
+        return !id.isEmpty && id.unicodeScalars.allSatisfy {
+            ($0.isASCII && CharacterSet.lowercaseLetters.contains($0)) || ($0.isASCII && CharacterSet.decimalDigits.contains($0)) || $0 == "-"
+        }
+    }
+
+    public var isConnected: Bool { state == .connected }
+
+    /// "Mail and Calendar", "Mail", or "Calendar": what Kip can use.
+    public var sharedServices: String {
+        switch (mail, calendar) {
+        case (true, true): return String(localized: "Mail and Calendar")
+        case (true, false): return String(localized: "Mail only")
+        case (false, true): return String(localized: "Calendar only")
+        case (false, false): return String(localized: "Nothing shared")
+        }
+    }
+}
+
 /// A pull request on GitHub, by repository and number.
 public struct PullRequestRef: Hashable, Sendable, Identifiable {
     public var owner: String

@@ -218,6 +218,15 @@ public protocol AgentService: Sendable {
     func disconnectGitHub() async throws -> GitHubConnection
     /// Reads again which repositories you chose for Kip on GitHub.
     func refreshGitHubRepositories() async throws -> GitHubConnection
+    /// Gmail and Google Calendar as your Mac sees them. A Mac too old to know answers 404.
+    func google() async throws -> GoogleConnection
+    /// A Google sign-in page to open; the Mac keeps what it needs to finish.
+    func startGoogleSignIn() async throws -> GoogleConnection
+    /// Hands the Mac the address Google sent Kip back to. The Mac checks it and signs in.
+    func finishGoogleSignIn(callback: URL) async throws -> GoogleConnection
+    func cancelGoogleSignIn() async throws -> GoogleConnection
+    /// Forgets the sign-in on your Mac and asks Google to end it. Only the Mac itself may ask.
+    func disconnectGoogle() async throws -> GoogleConnection
     func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus
     /// Apple Contacts, Notes and Reminders on your Mac. A Mac too old to know them answers 404.
     func appleConnections() async throws -> AppleConnections
@@ -361,6 +370,11 @@ public extension AgentService {
     func cancelGitHubSignIn() async throws -> GitHubConnection { throw AgentError.notAllowed }
     func disconnectGitHub() async throws -> GitHubConnection { throw AgentError.notAllowed }
     func refreshGitHubRepositories() async throws -> GitHubConnection { throw AgentError.notAllowed }
+    func google() async throws -> GoogleConnection { throw AgentError.notAllowed }
+    func startGoogleSignIn() async throws -> GoogleConnection { throw AgentError.notAllowed }
+    func finishGoogleSignIn(callback: URL) async throws -> GoogleConnection { throw AgentError.notAllowed }
+    func cancelGoogleSignIn() async throws -> GoogleConnection { throw AgentError.notAllowed }
+    func disconnectGoogle() async throws -> GoogleConnection { throw AgentError.notAllowed }
     func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus { throw AgentError.notAllowed }
     func appleConnections() async throws -> AppleConnections { throw AgentError.needsUpdate }
     func setAppleConnection(_ kind: AppleConnections.Kind, enabled: Bool) async throws -> AppleConnections { throw AgentError.needsUpdate }
@@ -996,6 +1010,26 @@ public struct AgentClient: AgentService {
 
     public func refreshGitHubRepositories() async throws -> GitHubConnection {
         try await send("POST", "v1/connections/github/repos/refresh", body: [String: String]())
+    }
+
+    public func google() async throws -> GoogleConnection {
+        try await get("v1/connections/google")
+    }
+
+    public func startGoogleSignIn() async throws -> GoogleConnection {
+        try await send("POST", "v1/connections/google/sign-in", body: [String: String]())
+    }
+
+    public func finishGoogleSignIn(callback: URL) async throws -> GoogleConnection {
+        try await send("POST", "v1/connections/google/sign-in/finish", body: ["callback_url": callback.absoluteString])
+    }
+
+    public func cancelGoogleSignIn() async throws -> GoogleConnection {
+        try await send("DELETE", "v1/connections/google/sign-in", body: [String: String]())
+    }
+
+    public func disconnectGoogle() async throws -> GoogleConnection {
+        try await send("DELETE", "v1/connections/google", body: [String: String]())
     }
 
     public func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus {

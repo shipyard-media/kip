@@ -1,9 +1,11 @@
+import AuthenticationServices
 import KipKit
 import SwiftUI
 
-/// Accounts Kip can use for you, the way Internet Accounts lists them. For now, GitHub: sign
-/// in once on your Mac (or from a paired device), choose repositories on GitHub, and the agent
-/// can push branches and open pull requests there, asking you first.
+/// Accounts Kip can use for you, the way Internet Accounts lists them. GitHub: sign in once on
+/// your Mac (or from a paired device), choose repositories on GitHub, and the agent can push
+/// branches and open pull requests there, asking you first. Google: Gmail and Calendar, read
+/// freely, with an Allow card before anything is sent or changed.
 ///
 /// Leaves itself out when your Mac doesn't know about connections yet.
 struct ConnectionsSection: View {
@@ -23,6 +25,11 @@ struct ConnectionsSection: View {
     /// Whether this section is on screen. Connect can finish after you go back from
     /// Settings › Connections; then its code sheet shouldn't open later.
     @State private var presence = Presence()
+    /// Gmail and Google Calendar; nil until loaded, and when your Mac can't say.
+    @State private var google: GoogleConnection?
+    @State private var googleProblem: String?
+    @State private var confirmingGoogleDisconnect = false
+    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
 
     var body: some View {
         if let github {
@@ -43,6 +50,21 @@ struct ConnectionsSection: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Kip forgets your GitHub sign-in on your Mac. Your agent can't push or open pull requests until you connect again.")
+            }
+            .task { google = try? await store.google() }
+
+            if let google {
+                Section {
+                    googleRow(for: google)
+                } footer: {
+                    googleFooter(for: google)
+                }
+                .confirmationDialog("Disconnect Google?", isPresented: $confirmingGoogleDisconnect, titleVisibility: .visible) {
+                    Button("Disconnect", role: .destructive, action: disconnectGoogle)
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Kip forgets your Google sign-in on your Mac and asks Google to end it. Your agent can't read your mail or calendar until you connect again.")
+                }
             }
         }
     }
@@ -153,6 +175,115 @@ struct ConnectionsSection: View {
             Text("Your agent can work only in the repositories you choose. It asks you before it pushes or opens a pull request, and only you can merge.")
         } else {
             Text("Let your agent push branches and open pull requests in the repositories you choose. It asks you first each time.")
+        }
+    }
+
+    // MARK: Google
+
+    @ViewBuilder
+    private func googleRow(for google: GoogleConnection) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "envelope.fill")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(Color.blue, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Google")
+                Text(googleSubtitle(for: google))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            switch google.state {
+            case .notConnected, .needsSignIn, .signingIn:
+                Button(google.state == .needsSignIn ? LocalizedStringKey("Sign In…") : LocalizedStringKey("Connect…"), action: connectGoogle)
+                    .disabled(working)
+            case .connected:
+                #if os(macOS)
+                Button("Disconnect…", role: .destructive) { confirmingGoogleDisconnect = true }
+                    .buttonStyle(.borderless)
+                    .disabled(working)
+                #else
+                EmptyView()
+                #endif
+            case .notSetUp, .unknown:
+                EmptyView()
+            }
+        }
+    }
+
+    private func googleSubtitle(for google: GoogleConnection) -> String {
+        switch google.state {
+        case .connected:
+            let services = google.sharedServices
+            if let account = google.account { return "\(account) · \(services)" }
+            return services
+        case .signingIn: return String(localized: "Waiting for you on Google")
+        case .needsSignIn: return String(localized: "Sign in again to keep using Gmail and Calendar")
+        case .notConnected: return String(localized: "Gmail and Calendar")
+        case .notSetUp, .unknown: return String(localized: "Not available yet")
+        }
+    }
+
+    @ViewBuilder
+    private func googleFooter(for google: GoogleConnection) -> some View {
+        if let googleProblem {
+            Text(googleProblem).foregroundStyle(.red)
+        } else if google.state == .notSetUp {
+            Text("Gmail and Calendar will be available in a coming update.")
+        } else if let error = google.problem, !google.isConnected {
+            Text(error).foregroundStyle(.secondary)
+        } else if google.isConnected {
+            Text("Your agent can read your mail and calendar and write drafts. It asks you each time before it sends an email, moves one to the trash, or adds, changes or deletes an event.")
+        } else {
+            Text("Let your agent read your mail and calendar. It asks you first before it sends anything or changes your calendar.")
+        }
+    }
+
+    /// Opens Google's page in the system sign-in sheet, then hands the address Google sends
+    /// back to your Mac, which finishes the sign-in. Kip never sees a Google token.
+    private func connectGoogle() {
+        working = true
+        googleProblem = nil
+        Task { @MainActor in
+            defer { working = false }
+            do {
+                let started = try await store.startGoogleSignIn()
+                google = started
+                guard let page = started.signIn else {
+                    googleProblem = started.problem ?? String(localized: "Google didn't start the sign-in. Try again.")
+                    return
+                }
+                let callback: URL
+                do {
+                    callback = try await webAuthenticationSession.authenticate(using: page.url, callbackURLScheme: page.callbackScheme, preferredBrowserSession: .shared)
+                } catch {
+                    google = (try? await store.cancelGoogleSignIn()) ?? google
+                    if (error as? ASWebAuthenticationSessionError)?.code != .canceledLogin {
+                        googleProblem = String(localized: "The Google sign-in didn't finish. Try again.")
+                    }
+                    return
+                }
+                google = try await store.finishGoogleSignIn(callback: callback)
+            } catch {
+                googleProblem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func disconnectGoogle() {
+        working = true
+        googleProblem = nil
+        Task { @MainActor in
+            defer { working = false }
+            do {
+                google = try await store.disconnectGoogle()
+            } catch {
+                googleProblem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
         }
     }
 

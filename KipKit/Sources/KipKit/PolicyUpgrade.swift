@@ -4,7 +4,7 @@ import Yams
 // MARK: - Bringing an older Mac's sandbox policy up to date
 
 /// A Mac that Kip set up earlier keeps the sandbox policy Kip wrote then, and Kip never
-/// rewrites it on its own, so things added since (GitHub, web search, connectors) stay off
+/// rewrites it on its own, so things added since (GitHub, Google, web search, connectors) stay off
 /// for the local agent (kip#114, kip#118). The Doctor notices and offers Update, which adds
 /// only the missing providers to the agent's rule in Kip's own `planloop.yaml`. Nothing else in
 /// the file changes: models, caps, comments and the person's own edits stay as they are.
@@ -13,7 +13,7 @@ public enum PolicyUpgrade {
     /// ever added (`exeat policy check` decides), so a newer Kip with an older sandbox is safe.
     public static let wantedProviders = [
         "anthropic", "openai", "xai", "groq", "openrouter", "gemini",
-        "github", "tavily", "exa", "brave", "mcp",
+        "github", "google", "tavily", "exa", "brave", "mcp",
     ]
 
     /// The local agent's providers in a policy, or nil when it has no such rule.
