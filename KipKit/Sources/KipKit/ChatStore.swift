@@ -273,6 +273,11 @@ public final class ChatStore {
         return try await service.newPairingCode(forPerson: id)
     }
 
+    public func newOwnLoginCode() async throws -> PairingOffer {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.newOwnLoginCode()
+    }
+
     public func stop() {
         streamTask?.cancel()
         streamTask = nil

@@ -8,6 +8,7 @@ import SwiftUI
 struct FamilySection: View {
     @Environment(ChatStore.self) private var store
     @Environment(PrivateNetworkController.self) private var network
+    @Environment(LocalServicesController.self) private var services
 
     @State private var people: [KipPerson] = []
     @State private var adding = false
@@ -32,6 +33,18 @@ struct FamilySection: View {
                         .buttonStyle(.borderless)
                         .disabled(working)
                         .accessibilityLabel("Remove \(person.name ?? "")")
+                }
+            }
+            // When Kip runs in a Mac login of its own, you use it from your own login too: that
+            // Kip joins as you, and can change everything this one can.
+            if !services.joinedAnotherLogin {
+                HStack {
+                    Label("Your Own Mac Login", systemImage: "person.crop.square")
+                    Spacer()
+                    Button("Show Code", action: showOwnLoginCode)
+                        .buttonStyle(.borderless)
+                        .disabled(working)
+                        .accessibilityLabel("Show a code for Kip in your own Mac login")
                 }
             }
             if adding {
@@ -113,6 +126,20 @@ struct FamilySection: View {
         }
     }
 
+    private func showOwnLoginCode() {
+        working = true
+        problem = nil
+        Task {
+            do {
+                let offer = try await store.newOwnLoginCode()
+                invite = FamilyInvite(name: "", offer: offer, ownLogin: true)
+            } catch {
+                problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+            working = false
+        }
+    }
+
     private func remove(_ person: KipPerson) {
         working = true
         problem = nil
@@ -131,6 +158,8 @@ struct FamilySection: View {
 struct FamilyInvite: Identifiable {
     var name: String
     var offer: PairingOffer
+    /// A code for Kip in your own Mac login, not for someone else: typed, never scanned.
+    var ownLogin = false
     var id: String { offer.code }
 }
 
@@ -143,10 +172,12 @@ private struct FamilyCodeSheet: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Text("Add \(invite.name) to Kip")
+            Text(invite.ownLogin ? "Use Kip from Your Own Login" : "Add \(invite.name) to Kip")
                 .font(.title2.weight(.semibold))
             VStack(spacing: 6) {
-                Text("On this Mac, in \(invite.name)'s own login, open Kip and choose Join Kip on This Mac. Then enter this code:")
+                Text(invite.ownLogin
+                    ? "Log in to your own account on this Mac, open Kip and choose Join Kip on This Mac. Then enter this code:"
+                    : "On this Mac, in \(invite.name)'s own login, open Kip and choose Join Kip on This Mac. Then enter this code:")
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(invite.offer.code)
@@ -178,8 +209,10 @@ private struct FamilyCodeSheet: View {
         .frame(minWidth: 340)
     }
 
-    /// The same rule as pairing your own phone: never a link only this Mac can open.
+    /// The same rule as pairing your own phone: never a link only this Mac can open. Your own
+    /// login's code is never a QR code: it makes a device that can change everything.
     private var link: String? {
+        guard !invite.ownLogin else { return nil }
         if let url = network.addressForOtherDevices {
             return PairingInvite(url: url, code: invite.offer.code).link
         }

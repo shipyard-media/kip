@@ -99,7 +99,7 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
             return "This device is offline. Check Wi-Fi or cellular data, then try again."
         default:
             if onThisMac && fromAnotherLogin {
-                return "Kip runs in the Mac login of the person who set it up, so it only works while they're logged in. Switching users is fine, but logging out stops Kip for everyone on this Mac."
+                return "Kip runs in another login on this Mac, so it only works while that login stays logged in. Switching users is fine, but logging out of it stops Kip for everyone on this Mac."
             }
             return onThisMac
                 ? "Kip's agent on this Mac isn't answering. Quit Kip and open it again."
@@ -174,6 +174,9 @@ public protocol AgentService: Sendable {
     func removePerson(_ id: String) async throws
     /// A code for another of that person's devices, such as their iPhone.
     func newPairingCode(forPerson id: String) async throws -> PairingOffer
+    /// A code for Kip in your own Mac login, when Kip runs in a Mac login of its own: that Kip
+    /// joins as you and can change everything this Mac's Kip can. Only the Mac itself may ask.
+    func newOwnLoginCode() async throws -> PairingOffer
     /// Allow a website for good ("Always Allow"), not only for this run. Only a `.site` ask
     /// takes `always`; for anything else it is the same as `approve(_:)`.
     func approve(_ id: String, always: Bool) async throws
@@ -348,6 +351,7 @@ public extension AgentService {
     func addPerson(named name: String) async throws -> NewKipPerson { throw AgentError.needsUpdate }
     func removePerson(_ id: String) async throws { throw AgentError.needsUpdate }
     func newPairingCode(forPerson id: String) async throws -> PairingOffer { throw AgentError.needsUpdate }
+    func newOwnLoginCode() async throws -> PairingOffer { throw AgentError.needsUpdate }
     func projectFile(_ path: String, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
     func previewPicture(_ id: String) async throws -> Data { throw AgentError.needsUpdate }
     func share(_ path: String) async throws -> SharedLink { throw AgentError.notAllowed }
@@ -902,6 +906,10 @@ public struct AgentClient: AgentService {
     public func newPairingCode(forPerson id: String) async throws -> PairingOffer {
         let safe = try Self.segment(id)
         return try await send("POST", "v1/people/\(safe)/pairing", body: [String: String]())
+    }
+
+    public func newOwnLoginCode() async throws -> PairingOffer {
+        try await send("POST", "v1/devices/pairing", body: ["admin": true])
     }
 
     public func removeDevice(_ id: String) async throws {
