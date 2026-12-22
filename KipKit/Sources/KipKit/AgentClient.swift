@@ -227,6 +227,10 @@ public protocol AgentService: Sendable {
     /// Which added agent does coding work when you don't name one. Any paired device may
     /// choose; nil goes back to your Mac's own setting.
     func setDefaultAgent(_ id: String?) async throws
+    /// Change on Kip's settings card in `conv`: your Mac applies the changes it offered there.
+    func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult
+    /// Not Now on Kip's settings card in `conv`.
+    func dismissSettingsOffer(_ id: String, in conv: String) async throws
     /// How an agent is signed in, and the ways it can be. Kip on the Mac only.
     func signInStatus(_ id: String) async throws -> SignInStatus
     /// Saves a key or token on your Mac. Kip on the Mac only; it goes to this Mac itself and
@@ -340,6 +344,8 @@ public extension AgentService {
     func updateCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
     func removeCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
     func setDefaultAgent(_ id: String?) async throws { throw AgentError.needsUpdate }
+    func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult { throw AgentError.needsUpdate }
+    func dismissSettingsOffer(_ id: String, in conv: String) async throws { throw AgentError.needsUpdate }
     func signInStatus(_ id: String) async throws -> SignInStatus { throw AgentError.notAllowed }
     func signIn(_ id: String, method: String, value: String) async throws -> SignInChange { throw AgentError.notAllowed }
     func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus { throw AgentError.notAllowed }
@@ -820,6 +826,18 @@ public struct AgentClient: AgentService {
     public func setModel(_ alias: String?, for conv: String) async throws {
         let safe = try Self.segment(conv)
         let _: Ignored = try await send("PUT", "v1/conversations/\(safe)/model", body: AliasBody(alias: alias))
+    }
+
+    // MARK: Settings cards
+
+    public func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult {
+        let (c, tc) = (try Self.segment(conv), try Self.segment(id))
+        return try await send("POST", "v1/conversations/\(c)/settings-offers/\(tc)/apply", body: [String: String]())
+    }
+
+    public func dismissSettingsOffer(_ id: String, in conv: String) async throws {
+        let (c, tc) = (try Self.segment(conv), try Self.segment(id))
+        let _: Ignored = try await send("POST", "v1/conversations/\(c)/settings-offers/\(tc)/dismiss", body: [String: String]())
     }
 
     /// `{"alias": "…"}`, or `{"alias": null}` to follow the default again.
