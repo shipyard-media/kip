@@ -887,35 +887,44 @@ public enum ExeatPlanloopPolicy {
     /// exeat's connections, and web search. Without them exeat refuses those calls.
     static let connectionProviders = ["github", "google", "tavily", "exa", "brave"]
 
+    /// planloopd's providers in a policy (or its legacy alias's), or nil when there's no such
+    /// list.
+    static func planloopdProviders(_ yaml: String) -> [String]? {
+        guard let clients = parseRoot(yaml)?["clients"] else { return nil }
+        let entry = clients["planloopd"] ?? clients[legacyClientAlias]
+        return entry?["providers"]?.sequence?.compactMap { stringValue($0) }
+    }
+
     /// A planloop.yaml Kip wrote before connections, its planloopd providers still exactly the
     /// six models Kip put there, with the connection providers added. Only that one list
-    /// changes, in place, so the person's other edits and comments stay. nil when the file
+    /// changes, in place, found by where the parser saw its last item, so the person's other
+    /// edits and comments stay. Works for both `[a, b]` and `- a` lists. nil when the file
     /// isn't Kip's, the list was changed, or there's nothing to add.
     public static func addingConnectionProviders(_ text: String) -> String? {
         guard text.hasPrefix(managedHeader),
-              let root = parseRoot(text),
-              let clients = root["clients"]?.mapping else { return nil }
-        let entry = clients["planloopd"] ?? clients[Node(legacyClientAlias)]
-        guard let providers = entry?["providers"]?.sequence else { return nil }
-        let listed = providers.compactMap { stringValue($0) }
-        guard listed == olderModelProviders else { return nil }
-        let added = connectionProviders.joined(separator: ", ")
-        let flow = "providers: [" + olderModelProviders.joined(separator: ", ") + "]"
-        if text.components(separatedBy: flow).count == 2 {
-            let replaced = text.replacingOccurrences(of: flow, with: "providers: [" + olderModelProviders.joined(separator: ", ") + ", " + added + "]")
-            return parseRoot(replaced) != nil ? replaced : nil
+              let clients = parseRoot(text)?["clients"] else { return nil }
+        let entry = clients["planloopd"] ?? clients[legacyClientAlias]
+        guard let providers = entry?["providers"]?.sequence,
+              providers.compactMap({ stringValue($0) }) == olderModelProviders,
+              let mark = providers.last?.mark else { return nil }
+        var lines = text.components(separatedBy: "\n")
+        let row = mark.line - 1
+        guard lines.indices.contains(row) else { return nil }
+        let line = lines[row]
+        let crlf = line.hasSuffix("\r") ? "\r" : ""
+        if providers.style == .flow {
+            // Add the names just before the "]" that follows the last item.
+            let start = line.index(line.startIndex, offsetBy: min(max(mark.column - 1, 0), line.count))
+            guard let close = line[start...].firstIndex(of: "]") else { return nil }
+            lines[row] = String(line[..<close]) + ", " + connectionProviders.joined(separator: ", ") + String(line[close...])
+        } else {
+            // A "- gemini" line: the new items go right after it, at the same indent.
+            let indent = String(line.prefix { $0 == " " })
+            guard line.dropFirst(indent.count).hasPrefix("-") else { return nil }
+            lines.insert(contentsOf: connectionProviders.map { indent + "- " + $0 + crlf }, at: row + 1)
         }
-        // Block style: "- gemini" is the last item; add the rest after it, same indent.
-        let lines = text.components(separatedBy: "\n")
-        guard let last = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "- gemini" }),
-              lines.filter({ $0.trimmingCharacters(in: .whitespaces) == "- gemini" }).count == 1 else { return nil }
-        let indent = String(lines[last].prefix { $0 == " " })
-        var out = lines
-        out.insert(contentsOf: connectionProviders.map { indent + "- " + $0 }, at: last + 1)
-        let replaced = out.joined(separator: "\n")
-        guard let check = parseRoot(replaced)?["clients"]?.mapping,
-              let seq = (check["planloopd"] ?? check[Node(legacyClientAlias)])?["providers"]?.sequence,
-              seq.compactMap({ stringValue($0) }) == olderModelProviders + connectionProviders else { return nil }
+        let replaced = lines.joined(separator: "\n")
+        guard planloopdProviders(replaced) == olderModelProviders + connectionProviders else { return nil }
         return replaced
     }
 

@@ -1307,15 +1307,30 @@ final class LocalDaemonsTests: XCTestCase {
         let state = try makeTempDir().appendingPathComponent("exeat", isDirectory: true)
         try writePolicy(Self.stockExeatClaudePolicy, stateDir: state)
         let ready = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady(Self.stockExeatClaudePolicy))
-        let older = ExeatPlanloopPolicy.managedHeader + "\n" + ready.replacingOccurrences(of: ", github, google, tavily, exa, brave", with: "")
-        XCTAssertFalse(older.contains("gemini, github"), older)
+        // What an older Kip wrote: the same file with only the six models in planloopd's list,
+        // in whichever list style the YAML writer used.
+        var lines = ready.components(separatedBy: "\n")
+        lines.removeAll { line in
+            ExeatPlanloopPolicy.connectionProviders.contains { line.trimmingCharacters(in: .whitespaces) == "- " + $0 }
+        }
+        let older = ExeatPlanloopPolicy.managedHeader + "\n" + lines.joined(separator: "\n")
+            .replacingOccurrences(of: ", github, google, tavily, exa, brave", with: "")
+        XCTAssertEqual(ExeatPlanloopPolicy.planloopdProviders(older), ExeatPlanloopPolicy.olderModelProviders, older)
         let managed = try writePolicy(older, stateDir: state, name: "planloop.yaml")
         let chosen = try XCTUnwrap(ExeatPlanloopPolicy.preparePolicy(stateDir: state))
         XCTAssertEqual(chosen.standardizedFileURL, managed.standardizedFileURL)
         let now = try String(contentsOf: managed, encoding: .utf8)
-        XCTAssertTrue(now.contains("gemini, github, google, tavily, exa, brave]"), now)
+        XCTAssertEqual(ExeatPlanloopPolicy.planloopdProviders(now), ExeatPlanloopPolicy.olderModelProviders + ExeatPlanloopPolicy.connectionProviders, now)
+        XCTAssertTrue(now.hasPrefix(older.components(separatedBy: "providers:").first ?? ""), "everything before the list stays as it was")
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: managed.deletingLastPathComponent().path)
         XCTAssertFalse(leftovers.contains { $0.hasPrefix(".planloop.yaml.") }, "\(leftovers)")
+    }
+
+    func testOlderPolicyUpgradeFindsTheListEvenWhenGeminiAppearsElsewhere() throws {
+        let older = ExeatPlanloopPolicy.managedHeader + "\nversion: 1\nagents:\n  agy:\n    auth:\n    - gemini\nclients:\n  planloopd:\n    providers:\n    - anthropic\n    - openai\n    - xai\n    - groq\n    - openrouter\n    - gemini\n"
+        let upgraded = try XCTUnwrap(ExeatPlanloopPolicy.addingConnectionProviders(older))
+        XCTAssertEqual(ExeatPlanloopPolicy.planloopdProviders(upgraded), ExeatPlanloopPolicy.olderModelProviders + ExeatPlanloopPolicy.connectionProviders)
+        XCTAssertTrue(upgraded.contains("  agy:\n    auth:\n    - gemini\nclients:"), upgraded)
     }
 
     func testExistingClientsSectionGetsPlanloopdWithoutDroppingOtherClients() throws {
