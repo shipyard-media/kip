@@ -76,6 +76,8 @@ public enum DemoScreen: String {
     case inspector, inspectorLinks
     /// Subscription sign-in sheet (macOS Settings) and inline re-auth prompt in conversation.
     case subscriptionSignIn, reauthPrompt
+    /// Settings › Connections with its connectors, and the Add Connector sheet (Mac).
+    case connectors, addConnector
 
     public init?(environment: [String: String]) {
         guard environment["KIP_DEMO"] == "1", let screen = environment["KIP_DEMO_SCREEN"] else { return nil }

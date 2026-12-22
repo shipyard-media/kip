@@ -240,35 +240,45 @@ public struct PullRequestProposal: Decodable, Hashable, Sendable {
 
 /// An online service the agent can use for you: a remote MCP server your Mac keeps, with its
 /// web address and, if it needs one, an access token (`GET /v1/connections/mcp`). The token
-/// stays on your Mac and is never sent back, so Kip only knows whether there is one.
+/// stays on your Mac and is never sent back, so Kip only knows whether there is one. A paired
+/// device gets the host alone, since an address can carry a secret.
 public struct Connector: Decodable, Hashable, Sendable, Identifiable {
     /// The short name the agent knows it by, like `shop`.
     public var name: String
-    public var url: String
+    /// The host, for showing: `mcp.shop.example`.
+    public var host: String
     public var hasToken: Bool
 
     public var id: String { name }
 
-    public init(name: String, url: String, hasToken: Bool) {
+    public init(name: String, host: String, hasToken: Bool) {
         self.name = name
-        self.url = url
+        self.host = host
         self.hasToken = hasToken
     }
 
     enum CodingKeys: String, CodingKey {
-        case name, url
+        case name, url, host
         case hasToken = "has_token"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
-        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        let url = try c.decodeIfPresent(String.self, forKey: .url)
+        host = try c.decodeIfPresent(String.self, forKey: .host)
+            ?? url.flatMap { URL(string: $0)?.host } ?? ""
         hasToken = try c.decodeIfPresent(Bool.self, forKey: .hasToken) ?? false
     }
 
-    /// The host, for showing: `mcp.shop.example`.
-    public var host: String { URL(string: url)?.host ?? url }
+    /// The name people see: "shop_pay" is "Shop Pay".
+    public var title: String { name.replacingOccurrences(of: "_", with: " ").capitalized }
+
+    /// Names the agent keeps for its own tools; a connector can't use them.
+    public static let reservedNames: Set<String> = [
+        "exeat", "user", "transcript", "plan", "kip", "preview", "web", "schedule", "github",
+        "files", "shell", "memory", "coding_agent", "musterbook", "hashmark",
+    ]
 
     /// A name your Mac takes, from what someone typed: lower-case letters, digits and `_`,
     /// starting with a letter, at most 32. "Shop Pay" becomes `shop_pay`. nil when nothing
@@ -286,28 +296,26 @@ public struct Connector: Decodable, Hashable, Sendable, Identifiable {
                 lastWasGap = true
             }
         }
+        out = String(out.prefix(32))
         while out.hasSuffix("_") { out.removeLast() }
-        guard !out.isEmpty else { return nil }
-        return String(out.prefix(32))
+        return out.isEmpty ? nil : out
     }
-
-    /// Names the agent keeps for its own tools; a connector can't use them.
-    public static let reservedNames: Set<String> = [
-        "exeat", "user", "transcript", "plan", "kip", "preview", "web", "schedule", "github",
-        "files", "shell", "memory", "coding_agent", "musterbook", "hashmark",
-    ]
 
     /// A name fit to put in a path.
     static func isPlainName(_ name: String) -> Bool {
         Self.name(from: name) == name
     }
 
-    /// Whether `typed` looks like a web address your Mac will take: `https://` and a host name.
+    /// Whether `typed` looks like a web address your Mac will take: `https://` and a host name
+    /// on the internet (no IP address, `localhost` or `.local`).
     public static func looksLikeAddress(_ typed: String) -> Bool {
         let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), url.scheme?.lowercased() == "https",
-              let host = url.host, host.contains("."), url.user == nil, url.password == nil
+              let host = url.host?.lowercased(), host.contains("."), url.user == nil, url.password == nil
         else { return false }
-        return true
+        if host.hasSuffix(".local") || host.hasSuffix(".localhost") || host.contains(":") { return false }
+        let isIPv4 = host.split(separator: ".").count == 4
+            && host.split(separator: ".").allSatisfy { UInt8($0) != nil }
+        return !isIPv4
     }
 }

@@ -38,7 +38,7 @@ struct ConnectorsSection: View {
                     footer
                 }
                 .confirmationDialog(
-                    "Remove \(removing?.name.capitalized ?? "Connector")?",
+                    "Remove \(removing?.title ?? "Connector")?",
                     isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                     titleVisibility: .visible
                 ) {
@@ -50,13 +50,19 @@ struct ConnectorsSection: View {
                     Text("Kip forgets this service and its access token on your Mac.")
                 }
                 .sheet(isPresented: $adding) {
-                    AddConnectorSheet { name, url, token in
+                    AddConnectorSheet(taken: Set(connectors.map(\.name))) { name, url, token in
                         try await save(name: name, url: url, token: token)
                     }
                 }
             }
         }
-        .task(id: store.isConnected) { await load() }
+        .task(id: store.isConnected) {
+            await load()
+            if canChange, connectors != nil,
+               DemoScreen(environment: ProcessInfo.processInfo.environment) == .addConnector {
+                adding = true
+            }
+        }
     }
 
     /// Adding and removing happen on the Mac that runs the agent.
@@ -88,7 +94,7 @@ struct ConnectorsSection: View {
                 .background(Color.teal, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(connector.name.replacingOccurrences(of: "_", with: " ").capitalized)
+                Text(connector.title)
                 Text(connector.host)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -110,8 +116,19 @@ struct ConnectorsSection: View {
             connectors = nil
             return
         }
-        // A Mac too old for connectors throws; the section stays hidden.
-        if let fresh = try? await store.connectors() { connectors = fresh }
+        do {
+            connectors = try await store.connectors()
+            problem = nil
+        } catch AgentError.needsUpdate {
+            // A Mac too old for connectors: the section stays hidden.
+            connectors = nil
+        } catch AgentError.server(404, _) {
+            connectors = nil
+        } catch {
+            // Anything else, like a dropped connection, keeps what was shown and says so.
+            connectors = connectors ?? []
+            problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
     }
 
     @MainActor
@@ -140,6 +157,8 @@ struct ConnectorsSection: View {
 /// the service gave you one.
 private struct AddConnectorSheet: View {
     @Environment(\.dismiss) private var dismiss
+    /// Names already in use. Adding one again would replace it, so the form refuses.
+    let taken: Set<String>
     let save: (String, String, String?) async throws -> Void
 
     @State private var name = ""
@@ -149,10 +168,20 @@ private struct AddConnectorSheet: View {
     @State private var problem: String?
 
     private var cleanName: String? {
-        Connector.name(from: name).flatMap { Connector.reservedNames.contains($0) ? nil : $0 }
+        Connector.name(from: name).flatMap { nameProblem(for: $0) == nil ? $0 : nil }
     }
-    private var nameTaken: Bool {
-        Connector.name(from: name).map { Connector.reservedNames.contains($0) } ?? false
+    /// Why the typed name can't be used, if it can't.
+    private var nameProblem: String? {
+        Connector.name(from: name).flatMap(nameProblem(for:))
+    }
+    private func nameProblem(for clean: String) -> String? {
+        if Connector.reservedNames.contains(clean) {
+            return String(localized: "Kip already uses that name. Choose another.")
+        }
+        if taken.contains(clean) {
+            return String(localized: "You already have a connector with that name. Remove it first to replace it.")
+        }
+        return nil
     }
     private var ready: Bool { cleanName != nil && Connector.looksLikeAddress(address) && !saving }
 
@@ -172,8 +201,8 @@ private struct AddConnectorSheet: View {
                 } footer: {
                     if let problem {
                         Text(problem).foregroundStyle(.red)
-                    } else if nameTaken {
-                        Text("Kip already uses that name. Choose another.").foregroundStyle(.red)
+                    } else if let nameProblem {
+                        Text(nameProblem).foregroundStyle(.red)
                     } else {
                         Text("Use the connector address the service gives you. If it gave you an access token, paste it here. It stays on your Mac.")
                     }

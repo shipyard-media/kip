@@ -877,6 +877,8 @@ public struct AgentClient: AgentService {
         try await (get("v1/connections/mcp") as ConnectorList).servers
     }
 
+    /// Adding or removing a connector goes from this Mac straight to exeat's own socket, never
+    /// over the network and never through the agent, so the token stays on the Mac.
     public func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] {
         guard Connector.isPlainName(name) else { throw AgentError.badResponse }
         struct Body: Encodable {
@@ -890,13 +892,36 @@ public struct AgentClient: AgentService {
             }
             enum CodingKeys: String, CodingKey { case url, token }
         }
-        let body = Body(url: url.trimmingCharacters(in: .whitespacesAndNewlines), token: token)
-        return try await (send("PUT", "v1/connections/mcp/\(name)", body: body) as ConnectorList).servers
+        let body = try JSONEncoder().encode(Body(url: url.trimmingCharacters(in: .whitespacesAndNewlines), token: token))
+        return try await exeatConnectors("PUT", name: name, body: body)
     }
 
     public func removeConnector(_ name: String) async throws -> [Connector] {
         guard Connector.isPlainName(name) else { throw AgentError.badResponse }
-        return try await (send("DELETE", "v1/connections/mcp/\(name)", body: [String: String]()) as ConnectorList).servers
+        return try await exeatConnectors("DELETE", name: name, body: nil)
+    }
+
+    private func exeatConnectors(_ method: String, name: String, body: Data?) async throws -> [Connector] {
+        #if os(macOS)
+        guard PrivateNetworkAddress.isLocalAgent(address.url) else { throw AgentError.notAllowed }
+        let socket = DaemonConfiguration.standard().exeatSocketURL.path
+        let (status, data) = try await Task.detached(priority: .userInitiated) {
+            try ExeatSocket.request(method: method, path: "/v1/connections/mcp/\(name)", body: body, socketPath: socket)
+        }.value
+        guard (200..<300).contains(status) else {
+            struct Problem: Decodable { var error: String? }
+            let message = (try? JSONDecoder().decode(Problem.self, from: data))?.error
+                ?? HTTPURLResponse.localizedString(forStatusCode: status)
+            if status == 404, message == HTTPURLResponse.localizedString(forStatusCode: 404) {
+                throw AgentError.needsUpdate
+            }
+            throw AgentError.server(status, message)
+        }
+        guard let list = try? JSONDecoder().decode(ConnectorList.self, from: data) else { throw AgentError.badResponse }
+        return list.servers
+        #else
+        throw AgentError.notAllowed
+        #endif
     }
 
     // MARK: Connections
