@@ -1689,13 +1689,18 @@ final class ChatStoreTests: XCTestCase {
         let agent = FakeAgent()
         agent.holdSends = true
         let store = await storeWithThree(agent)
-        store.slowSendThreshold = .milliseconds(30)
+        store.slowSendThreshold = .milliseconds(250)
         await store.open("a")
 
         // 1. Staged message enters slowSendingIDs; history reload reconciles it and must clear slowSendingIDs.
         let staged = try XCTUnwrap(store.stage("Slow reload", in: "a"))
         let cid = try XCTUnwrap(store.messages["a"]?.first { $0.id == staged }?.clientMessageID)
-        try? await Task.sleep(for: .milliseconds(70))
+        XCTAssertFalse(store.isSlowSending(staged), "must not show Sending... immediately")
+        // Poll instead of a fixed sleep: on loaded CI runners the indicator's timer can fire late.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !store.isSlowSending(staged), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertTrue(store.isSlowSending(staged))
 
         agent.stubbedHistory["a"] = ConversationHistory(
