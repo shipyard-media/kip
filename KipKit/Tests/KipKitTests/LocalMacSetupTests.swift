@@ -520,6 +520,403 @@ final class LocalMacSetupTests: XCTestCase {
         await manager.stopAll()
     }
 
+    // MARK: - kip#108: pairing as soon as the agent runs, Connect to This Mac, and why it can't
+
+    /// A stand-in for planloopd that behaves like the real one for pairing: `devices add/list/
+    /// remove` keep devices in devices.json next to PLANLOOP_SOCKET; run with no arguments it
+    /// answers /v1/health on its Unix socket without a token, and on PLANLOOP_LISTEN only with a
+    /// token from devices.json. Admin devices can list devices and make pairing codes (what
+    /// Settings > Devices > Pair iPhone or iPad… does).
+    private static let fakeAgentScript = #"""
+    #!/usr/bin/env python3
+    import http.server, json, os, secrets, signal, socket, sys, threading
+    sock_path = os.environ["PLANLOOP_SOCKET"]
+    devices_path = os.path.join(os.path.dirname(sock_path), "devices.json")
+    def load():
+        try:
+            with open(devices_path) as f: return json.load(f)
+        except Exception: return []
+    def save(devs):
+        with open(devices_path, "w") as f: json.dump(devs, f)
+    def public(d): return {k: v for k, v in d.items() if k != "token"}
+    args = sys.argv[1:]
+    if args[:1] == ["devices"]:
+        devs = load()
+        if args[1:2] == ["add"]:
+            name = args[args.index("--name") + 1]
+            dev = {"id": "dev_%d" % (len(devs) + 1), "name": name, "admin": "--admin" in args}
+            token = "tok_" + secrets.token_hex(8)
+            devs.append(dict(dev, token=token)); save(devs)
+            print(json.dumps({"device": dev, "token": token}))
+        elif args[1:2] == ["remove"]:
+            save([d for d in devs if d["id"] != args[2]])
+        else:
+            print(json.dumps({"devices": [public(d) for d in devs]}))
+        sys.exit(0)
+    if os.path.exists(sock_path): os.unlink(sock_path)
+    unix_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    unix_sock.bind(sock_path)
+    unix_sock.listen(5)
+    def serve_unix():
+        while True:
+            try:
+                conn, _ = unix_sock.accept()
+                _ = conn.recv(1024)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}")
+                conn.close()
+            except Exception:
+                break
+    threading.Thread(target=serve_unix, daemon=True).start()
+    host, port_s = os.environ["PLANLOOP_LISTEN"].rsplit(":", 1)
+    class H(http.server.BaseHTTPRequestHandler):
+        def caller(self):
+            auth = self.headers.get("Authorization", "")
+            token = auth[7:] if auth.startswith("Bearer ") else None
+            return next((d for d in load() if token and d.get("token") == token), None)
+        def reply(self, code, obj):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            if code == 401: self.send_header("WWW-Authenticate", 'Bearer realm="planloop"')
+            self.end_headers()
+            self.wfile.write(body)
+        def do_GET(self):
+            me = self.caller()
+            if me is None: return self.reply(401, {"error": "unpaired", "code": "unpaired"})
+            if self.path == "/v1/health":
+                return self.reply(200, {"name": "planloop", "version": "0.0.0-test", "capabilities": []})
+            if self.path == "/v1/devices" and me["admin"]:
+                return self.reply(200, {"devices": [dict(public(d), current=(d["id"] == me["id"])) for d in load()]})
+            return self.reply(404, {"error": "not found"})
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length: self.rfile.read(length)
+            me = self.caller()
+            if me is None: return self.reply(401, {"error": "unpaired", "code": "unpaired"})
+            if self.path == "/v1/devices/pairing" and me["admin"]:
+                return self.reply(200, {"code": "123456"})
+            return self.reply(404, {"error": "not found"})
+        def log_message(self, *args): pass
+    srv = http.server.ThreadingHTTPServer((host, int(port_s)), H)
+    srv.daemon_threads = True
+    def stop(_sig, _frame):
+        try: os.unlink(sock_path)
+        except Exception: pass
+        os._exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    srv.serve_forever()
+    """#
+
+    private static let fakeExeatScript = #"""
+    #!/usr/bin/env python3
+    import os, signal, socket, sys
+    if len(sys.argv) > 1 and sys.argv[1] in ("init", "policy"):
+        sys.exit(0)
+    sock_path = os.path.join(os.environ["EXEAT_STATE_DIR"], "exeat.sock")
+    if os.path.exists(sock_path): os.unlink(sock_path)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(sock_path)
+    s.listen(5)
+    def stop(_sig, _frame):
+        try: os.unlink(sock_path)
+        except Exception: pass
+        os._exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    while True:
+        conn, _ = s.accept()
+        _ = conn.recv(1024)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}")
+        conn.close()
+    """#
+
+    private func writeExecutable(_ contents: String, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try contents.write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    }
+
+    /// A fresh Mac: Kip.app with the stand-in helpers, its own short socket folder and port.
+    private func makeFakeMac() throws -> (config: DaemonConfiguration, manager: LocalDaemonManager, planloopd: URL, environment: [String: String], socketDir: URL) {
+        let root = try makeTempDir()
+        let helpers = root.appendingPathComponent("Kip.app/Contents/Helpers", isDirectory: true)
+        try writeExecutable(Self.fakeAgentScript, to: helpers.appendingPathComponent("planloopd"))
+        try writeExecutable(Self.fakeExeatScript, to: helpers.appendingPathComponent("exeat"))
+        try writeExecutable("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = init ] && exit 0; done\ntrap 'exit 0' TERM INT\nwhile true; do sleep 1; done\n", to: helpers.appendingPathComponent("musterbook"))
+        let socketDir = URL(fileURLWithPath: "/tmp/kip108-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: socketDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: socketDir) }
+        let socket = socketDir.appendingPathComponent("planloop.sock")
+        let port = try freePort()
+        let base = makeConfig(root: root, port: port, socket: socket, healthTimeout: .seconds(10))
+        let config = DaemonConfiguration(
+            exeatStateDir: socketDir.appendingPathComponent("exeat", isDirectory: true),
+            exeatHealthURL: nil,
+            musterbookHome: base.musterbookHome,
+            planloopHome: base.planloopHome,
+            planloopListen: base.planloopListen,
+            planloopHealthURL: base.planloopHealthURL,
+            planloopSocket: socket,
+            runtimeDir: base.runtimeDir,
+            healthTimeout: .seconds(10),
+            healthPollInterval: .milliseconds(50),
+            processSettleDelay: .milliseconds(15),
+            preflightTimeout: .seconds(5),
+            gracefulShutdownTimeout: .seconds(2)
+        )
+        try FileManager.default.createDirectory(at: config.exeatStateDir, withIntermediateDirectories: true)
+        let environment = [
+            "PATH": "/usr/bin:/bin",
+            "HOME": root.path,
+            "PLANLOOP_HOME": config.planloopHome.path,
+            "PLANLOOP_SOCKET": socket.path,
+            "PLANLOOP_LISTEN": config.planloopListen,
+        ]
+        let manager = LocalDaemonManager(
+            configuration: config,
+            locator: DaemonBinaryLocator(bundleURL: root.appendingPathComponent("Kip.app", isDirectory: true), homeDirectory: root, environment: environment),
+            launcher: LiveDaemonProcessLauncher()
+        )
+        addTeardownBlock { await manager.stopAll() }
+        return (config, manager, helpers.appendingPathComponent("planloopd"), environment, socketDir)
+    }
+
+    func testFreshUnpairedMacPairsWithItsRunningAgentAndCanPairPhonesStraightAway() async throws {
+        let mac = try makeFakeMac()
+        await mac.manager.startAll()
+        XCTAssertTrue(mac.manager.status.state(for: .planloopd).isRunning, "\(mac.manager.status.state(for: .planloopd))")
+
+        let pairer = LocalMacAutoPairer(configuration: mac.config, planloopd: mac.planloopd, environment: mac.environment)
+        let store = unpairedStore()
+        let outcome = await pairer.pairIfNeeded(store: store, localAgentRunning: true)
+        XCTAssertEqual(outcome, .paired)
+        XCTAssertNil(pairer.lastProblem)
+        XCTAssertTrue(store.isSetUp, "Settings shows its tabs, Devices among them, only once this is true")
+
+        // Settings > Devices lists this Mac as an admin device, and Pair iPhone or iPad… gets a code.
+        let devices = try await store.pairedDevices()
+        XCTAssertEqual(devices.count, 1)
+        XCTAssertEqual(devices.first?.admin, true)
+        XCTAssertEqual(devices.first?.current, true)
+        let offer = try await store.newPairingCode()
+        XCTAssertEqual(offer.code, "123456")
+        store.stop()
+    }
+
+    func testAgentThatStartsAfterLaunchIsPairedWhenItRuns() async throws {
+        let mac = try makeFakeMac()
+        let pairer = LocalMacAutoPairer(configuration: mac.config, planloopd: mac.planloopd, environment: mac.environment)
+        let store = unpairedStore()
+
+        // At launch the agent isn't running yet: nothing to pair with.
+        let atLaunch = await pairer.pairIfNeeded(store: store, localAgentRunning: mac.manager.status.state(for: .planloopd).isRunning)
+        XCTAssertEqual(atLaunch, .skipped)
+        XCTAssertFalse(store.isSetUp)
+
+        // It finishes starting later; the app pairs on that change, not only at launch.
+        await mac.manager.startAll()
+        let running = mac.manager.status.state(for: .planloopd).isRunning
+        XCTAssertTrue(running)
+        pairer.noteLocalAgentRunning(running)
+        let later = await pairer.pairIfNeeded(store: store, localAgentRunning: running)
+        XCTAssertEqual(later, .paired)
+        XCTAssertTrue(store.isSetUp)
+        store.stop()
+    }
+
+    func testConnectToThisMacPairsEvenAfterTheyChoseDisconnect() async throws {
+        let mac = try makeFakeMac()
+        await mac.manager.startAll()
+        let suite = "kip108-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let store = unpairedStore()
+        store.localDisconnectMemory = LocalMacDisconnectMemory(defaults: defaults)
+        store.localDisconnectMemory.setDisconnectedByUser(true)
+
+        let pairer = LocalMacAutoPairer(configuration: mac.config, planloopd: mac.planloopd, environment: mac.environment)
+        // By itself, Kip respects Disconnect...
+        let auto = await pairer.pairIfNeeded(store: store, localAgentRunning: true)
+        XCTAssertEqual(auto, .skipped)
+        XCTAssertFalse(store.isSetUp)
+        // ...and Connect to This Mac pairs with one click, no pairing link.
+        let manual = await pairer.connectNow(store: store, localAgentRunning: true)
+        XCTAssertEqual(manual, .paired)
+        XCTAssertTrue(store.isSetUp)
+        let devices = try await store.pairedDevices()
+        XCTAssertEqual(devices.count, 1)
+        store.stop()
+    }
+
+    func testConnectToThisMacTriesAgainAfterAFailedAttemptAndSaysWhy() async throws {
+        let root = try makeTempDir()
+        let fake = try makeFakePlanloopd(in: root)
+        let pairer = LocalMacAutoPairer(
+            configuration: makeConfig(root: root, port: 1),
+            planloopd: fake.binary,
+            environment: ["PATH": "/usr/bin:/bin"],
+            httpAnswers: { _ in true }
+        )
+        let store = unpairedStore()
+        let first = await pairer.pairIfNeeded(store: store, localAgentRunning: true)
+        XCTAssertEqual(first, .failedAndCleanedUp)
+        XCTAssertNotNil(pairer.lastProblem)
+        let waiting = await pairer.pairIfNeeded(store: store, localAgentRunning: true)
+        XCTAssertEqual(waiting, .waitingForAgentRestart)
+        XCTAssertNotNil(pairer.lastProblem, "waiting keeps the reason from the attempt it waits on")
+
+        // The person asks: one more attempt, still one device at most, still cleaned up.
+        let manual = await pairer.connectNow(store: store, localAgentRunning: true)
+        XCTAssertEqual(manual, .failedAndCleanedUp)
+        XCTAssertEqual(addCount(fake.log), 2)
+        XCTAssertEqual(try deviceCount(fake.devices), 0)
+        guard case .couldNotFinish(let detail) = pairer.lastProblem else {
+            return XCTFail("expected couldNotFinish, got \(String(describing: pairer.lastProblem))")
+        }
+        XCTAssertNotNil(detail, "the connection error is passed on")
+    }
+
+    func testConnectToThisMacSaysTheAgentIsntRunning() async throws {
+        let root = try makeTempDir()
+        let fake = try makeFakePlanloopd(in: root)
+        let pairer = LocalMacAutoPairer(configuration: makeConfig(root: root, port: 1), planloopd: fake.binary, environment: [:], httpAnswers: { _ in false })
+        let store = unpairedStore()
+        let auto = await pairer.pairIfNeeded(store: store, localAgentRunning: false)
+        XCTAssertEqual(auto, .skipped)
+        let manual = await pairer.connectNow(store: store, localAgentRunning: false)
+        XCTAssertEqual(manual, .localAgentNotRunning)
+        XCTAssertEqual(pairer.lastProblem, .agentNotRunning)
+        XCTAssertEqual(addCount(fake.log), 0)
+    }
+
+    func testConnectToThisMacNamesTheAddressWhenSomethingElseHoldsItAndTheAgentCantRun() async throws {
+        // This Mac's agent couldn't start (its address is taken), yet something answers there.
+        let root = try makeTempDir()
+        let fake = try makeFakePlanloopd(in: root)
+        let pairer = LocalMacAutoPairer(configuration: makeConfig(root: root, port: 7979), planloopd: fake.binary, environment: [:], httpAnswers: { _ in true })
+        let store = unpairedStore()
+        let manual = await pairer.connectNow(store: store, localAgentRunning: false)
+        XCTAssertEqual(manual, .addressInUse)
+        XCTAssertEqual(pairer.lastProblem, .addressTakenByAnotherAgent(URL(string: "http://127.0.0.1:7979")!))
+        XCTAssertTrue(pairer.lastProblem?.message().contains("127.0.0.1:7979") == true)
+        XCTAssertEqual(addCount(fake.log), 0, "nothing is minted while the agent isn't running")
+        // By itself, Kip doesn't look: it waits for the agent to run.
+        let auto = await pairer.pairIfNeeded(store: store, localAgentRunning: false)
+        XCTAssertEqual(auto, .skipped)
+    }
+
+    func testConnectToThisMacWaitsForAnAttemptAlreadyUnderWay() async throws {
+        let mac = try makeFakeMac()
+        await mac.manager.startAll()
+        let gate = Gate()
+        let pairer = LocalMacAutoPairer(
+            configuration: mac.config, planloopd: mac.planloopd, environment: mac.environment,
+            httpAnswers: { url in
+                await gate.wait()
+                return await LocalMacPairing.localHTTPAnswers(url)
+            }
+        )
+        let store = unpairedStore()
+        let auto = Task { await pairer.pairIfNeeded(store: store, localAgentRunning: true) }
+        try await Task.sleep(for: .milliseconds(200))
+        let manual = Task { await pairer.connectNow(store: store, localAgentRunning: true) }
+        try await Task.sleep(for: .milliseconds(200))
+        await gate.open()
+        let autoOutcome = await auto.value
+        let manualOutcome = await manual.value
+        XCTAssertEqual(autoOutcome, .paired)
+        XCTAssertEqual(manualOutcome, .paired, "the click reports the pairing that was under way, not nothing")
+        XCTAssertNil(pairer.lastProblem)
+        let devices = try await store.pairedDevices()
+        XCTAssertEqual(devices.count, 1, "no second device")
+        store.stop()
+    }
+
+    /// Holds callers until opened.
+    private actor Gate {
+        private var isOpen = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        func open() {
+            isOpen = true
+            waiters.forEach { $0.resume() }
+            waiters = []
+        }
+    }
+
+    func testAnotherAgentOnTheSamePortIsNeitherRunningNorPairedWith() async throws {
+        let root = try makeTempDir()
+        let port = try freePort()
+        // Something else (a test agent, say) holds the port and rejects every token.
+        let other = Process()
+        other.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        other.arguments = ["python3", "-c", """
+        import http.server
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Bearer realm="planloop"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            def log_message(self, *a): pass
+        http.server.HTTPServer(("127.0.0.1", \(port)), H).serve_forever()
+        """]
+        other.standardOutput = FileHandle.nullDevice
+        other.standardError = FileHandle.nullDevice
+        try other.run()
+        addTeardownBlock { other.terminate(); other.waitUntilExit() }
+        let url = URL(string: "http://127.0.0.1:\(port)")!
+        var up = false
+        for _ in 0..<50 where !up {
+            up = await LocalMacPairing.localHTTPAnswers(url, timeout: 1)
+            if !up { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        XCTAssertTrue(up, "the other agent should answer")
+
+        // This Mac's own socket isn't there, so this Mac's agent doesn't count as running,
+        // even though something on its port answers like an agent.
+        let socket = URL(fileURLWithPath: "/tmp/kip108-missing-\(UUID().uuidString.prefix(8)).sock")
+        let config = makeConfig(root: root, port: port, socket: socket)
+        let probe = LiveDaemonHealthProbe(configuration: config)
+        let healthy = await probe.isHealthy(.planloopd)
+        XCTAssertFalse(healthy)
+
+        // Asked to connect anyway, Kip mints a device, the other agent rejects it, the device is
+        // removed again, and the reason names the address in use.
+        let fake = try makeFakePlanloopd(in: root)
+        let pairer = LocalMacAutoPairer(configuration: config, planloopd: fake.binary, environment: ["PATH": "/usr/bin:/bin"])
+        let store = unpairedStore()
+        let outcome = await pairer.connectNow(store: store, localAgentRunning: true)
+        XCTAssertEqual(outcome, .failedAndCleanedUp)
+        XCTAssertFalse(store.isSetUp)
+        XCTAssertEqual(try deviceCount(fake.devices), 0)
+        XCTAssertEqual(pairer.lastProblem, .addressTakenByAnotherAgent(url))
+        XCTAssertTrue(pairer.lastProblem?.message().contains("127.0.0.1:\(port)") == true)
+    }
+
+    func testPairingProblemsNeverNameTheBuildingBlocks() {
+        let problems: [LocalMacPairingProblem] = [
+            .agentNotRunning, .agentNotAnswering, .addressTakenByAnotherAgent(URL(string: "http://127.0.0.1:7878")!),
+            .notLoopback, .helpersMissing, .couldNotFinish(nil), .couldNotFinish("Kip can't reach your Mac."),
+        ]
+        for problem in problems {
+            for elsewhere in [false, true] {
+                let text = problem.message(agentStartedElsewhere: elsewhere)
+                XCTAssertFalse(text.isEmpty)
+                for word in ["planloop", "exeat", "musterbook", "daemon", "socket", "token"] {
+                    XCTAssertFalse(text.lowercased().contains(word), "\(problem): \(text)")
+                }
+            }
+        }
+        XCTAssertNotEqual(
+            LocalMacPairingProblem.agentNotAnswering.message(agentStartedElsewhere: true),
+            LocalMacPairingProblem.agentNotAnswering.message(agentStartedElsewhere: false)
+        )
+    }
+
     // MARK: - Fakes
 
     private final class AlwaysUnhealthyProbe: DaemonHealthProbing, @unchecked Sendable {

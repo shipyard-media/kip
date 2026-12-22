@@ -54,6 +54,11 @@ struct KipApp: App {
                 }
                 #if os(macOS)
                 .onChange(of: store.address?.url) { network.updateDoor() }
+                // Pair as soon as the local agent runs, not only at launch: it may finish starting
+                // later, or be restarted after a crash or from Settings (kip#108).
+                .onChange(of: localServices.localAgentRunning) { _, _ in
+                    Task { await localServices.pairWithLocalAgentIfNeeded(store: store) }
+                }
                 #endif
                 // Each upcoming reminder on this device's own clock, kept in step with your Mac.
                 .onChange(of: store.scheduled) { _, _ in

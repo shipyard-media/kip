@@ -157,6 +157,9 @@ struct RootView: View {
 /// What Kip shows before it's paired with your Mac: in the detail column, and on iPhone, where
 /// the list comes first, in place of the empty list.
 struct PairPrompt: View {
+    #if os(macOS)
+    @Environment(LocalServicesController.self) private var services
+    #endif
     #if os(iOS)
     @Environment(Navigator.self) private var navigator
     @State private var scanning = false
@@ -168,7 +171,11 @@ struct PairPrompt: View {
             Label("Pair with Your Mac", systemImage: "laptopcomputer.and.iphone")
         } description: {
             #if os(macOS)
-            Text("Open the pairing link for this Mac, or paste it in Settings.")
+            if let problem = services.pairingProblem {
+                Text(problem)
+            } else {
+                Text("Kip connects to this Mac by itself once its background services are running. If it hasn\u{2019}t, choose Connect to This Mac.")
+            }
             #else
             Text("On your Mac, open Kip's Settings and choose Pair iPhone or iPad. Then tap Scan Code and point this device at the code.")
             #endif
@@ -182,8 +189,9 @@ struct PairPrompt: View {
             .buttonStyle(.borderedProminent)
             Button("Open Settings", action: openSettings)
             #else
-            Button("Open Settings", action: openSettings)
+            ConnectThisMacButton()
                 .buttonStyle(.borderedProminent)
+            Button("Open Settings", action: openSettings)
             #endif
         }
         #if os(iOS)

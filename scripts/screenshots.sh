@@ -312,7 +312,7 @@ if [ -d "$mac_app" ]; then
   # The shell can't record other apps' windows on a hosted runner (screencapture shows only the
   # desktop), so the app draws its own window and prints it as base64 (Kip/App/WindowSnapshot.swift).
   for appearance in light dark; do
-    for screen in list profile settings subscriptionSignIn connectors addConnector unpaired conversation steer inspector inspectorLinks modelPicker modelPickerSearch reauthPrompt; do
+    for screen in list profile settings subscriptionSignIn connectors addConnector unpaired unpairedProblem pairing pairingProblem conversation steer inspector inspectorLinks modelPicker modelPickerSearch reauthPrompt; do
       log=$(mktemp)
       KIP_DEMO=1 KIP_DEMO_SCREEN="$screen" KIP_DEMO_APPEARANCE="$appearance" KIP_SNAPSHOT=1 \
         "$mac_app/Contents/MacOS/Kip" >"$log" 2>&1 &
