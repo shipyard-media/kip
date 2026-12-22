@@ -57,6 +57,11 @@ public final class ChatStore {
     private var profileRevision = 0
     /// Today's model use and the daily limit, once Settings or a limit card has read it.
     public private(set) var usage: UsageSummary?
+    /// Kip on the Mac's latest Doctor report, as other devices see it.
+    public private(set) var doctorReport: DoctorReport?
+    /// On the Mac: another device asked for a Doctor fix (request id, fix id). Set by Kip on
+    /// the Mac, which runs it and says so in its next report.
+    @ObservationIgnored public var onDoctorFixRequested: (@MainActor (String, String) -> Void)?
     /// Pending approvals and questions, oldest first.
     public private(set) var approvals: [Approval] = []
     /// Runs currently stopping (`Stop` tapped or `cancelling` event received).
@@ -123,6 +128,12 @@ public final class ChatStore {
     public private(set) var codingAgentsCache: CodingAgentList?
     /// Switch cards the agent offered, by conversation, until you tap Switch or Not Now.
     public private(set) var modelOffers: [String: [ModelOffer]] = [:]
+    /// Settings cards Kip offered, by conversation, until you tap Not Now or put a changed
+    /// card away.
+    public private(set) var settingsOffers: [String: [SettingsOffer]] = [:]
+    /// Goes up when the default coding agent changed from a settings card, so Settings reads
+    /// the agents again.
+    public private(set) var codingAgentsRevision = 0
     /// The model picked for a new message before it's sent. nil: the default.
     public var newMessageModel: String?
     /// Reminders and scheduled tasks: those waiting, soonest first, then those that ended this
@@ -300,6 +311,7 @@ public final class ChatStore {
         work = [:]
         plans = [:]
         modelOffers = [:]
+        settingsOffers = [:]
         resetTransientState()
         // The previous Mac's reminders: its list, and whether it was read.
         pairing += 1
@@ -539,6 +551,7 @@ public final class ChatStore {
         work = [:]
         plans = [:]
         modelOffers = [:]
+        settingsOffers = [:]
         resetTransientState()
         pairing += 1
         scheduled = []
@@ -683,6 +696,38 @@ public final class ChatStore {
         agent = health
     }
 
+    // MARK: Doctor
+
+    /// Your Mac's agent passes Kip on the Mac's Doctor report to this device.
+    public var canDoctor: Bool {
+        agent?.capabilities.contains("doctor") == true
+    }
+
+    /// Reads the Mac's Doctor report again. Quiet when it can't: the Doctor shows what it last
+    /// knew.
+    public func refreshDoctor() async {
+        guard let service, canDoctor else { return }
+        let generation = pairing
+        guard let snapshot = try? await service.doctor(), generation == pairing else { return }
+        doctorReport = snapshot.report
+    }
+
+    /// Asks Kip on the Mac to run one of its Doctor's fixes.
+    public func requestDoctorFix(_ fix: DoctorFix) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.requestDoctorFix(fix.id)
+    }
+
+    /// Kip on the Mac hands its report to its own agent, for other devices. Returns the fixes
+    /// other devices asked for that the Mac hasn't run yet, or nil when it couldn't.
+    @discardableResult
+    public func publishDoctor(_ report: DoctorReport, handled: [String] = []) async -> [DoctorSnapshot.Request]? {
+        guard let service, canDoctor else { return nil }
+        guard let snapshot = try? await service.publishDoctor(report, handled: handled) else { return nil }
+        doctorReport = snapshot.report ?? report
+        return snapshot.pending
+    }
+
     public var canManageUsage: Bool {
         agent?.capabilities.contains("usage_limit") == true
     }
@@ -821,6 +866,78 @@ public final class ChatStore {
 
     public func modelOffers(in conv: String) -> [ModelOffer] {
         modelOffers[conv] ?? []
+    }
+
+    // MARK: Settings cards
+
+    public func settingsOffers(in conv: String) -> [SettingsOffer] {
+        settingsOffers[conv] ?? []
+    }
+
+    /// Change on Kip's settings card: your Mac applies what it offered and says what changed.
+    /// The settings themselves update as they do from Settings, on every paired device.
+    public func accept(_ offer: SettingsOffer) async {
+        guard let service,
+              let current = settingsOffers[offer.conv]?.first(where: { $0.id == offer.id }),
+              current.state != .changing, !current.isSettled else { return }
+        setState(of: offer, to: .changing)
+        do {
+            let result = try await service.applySettingsOffer(offer.id, in: offer.conv)
+            settled(offer.conv, offer.id, result)
+        } catch {
+            refused(offer, error)
+        }
+    }
+
+    /// Not Now on Kip's settings card, or Done on one that's finished. Every device puts it away.
+    public func dismiss(_ offer: SettingsOffer) async {
+        let current = settingsOffers[offer.conv]?.first(where: { $0.id == offer.id }) ?? offer
+        settingsOffers[offer.conv]?.removeAll { $0.id == offer.id }
+        guard !current.isSettled, let service else { return }
+        try? await service.dismissSettingsOffer(offer.id, in: offer.conv)
+    }
+
+    /// A card that finished never goes back: a late error or a second answer leaves it be.
+    private func setState(of offer: SettingsOffer, to state: SettingsOffer.State) {
+        guard let i = settingsOffers[offer.conv]?.firstIndex(where: { $0.id == offer.id }),
+              settingsOffers[offer.conv]?[i].isSettled == false else { return }
+        settingsOffers[offer.conv]?[i].state = state
+    }
+
+    /// What your Mac's refusal means for the card. Another device changed it first: it's
+    /// changed. Put away, too old, gone or left part way: it can't be used. Anything else
+    /// (a setting that no longer fits, your Mac out of reach) can be tried again.
+    private func refused(_ offer: SettingsOffer, _ error: Error) {
+        let why = message(for: error)
+        guard case AgentError.server(let status, let text) = error else {
+            setState(of: offer, to: .failed(why))
+            return
+        }
+        switch status {
+        case 409 where text.contains("changed already"):
+            setState(of: offer, to: .changed)
+        case 409 where text.contains("stopped part way"), 404, 410:
+            setState(of: offer, to: .unavailable(why))
+        default:
+            setState(of: offer, to: .failed(why))
+        }
+    }
+
+    /// What Change did, from this device's tap or another's.
+    private func settled(_ conv: String, _ id: String, _ result: SettingsOfferResult) {
+        if result.changes.contains(where: { $0.setting == "default_coding_agent" }) {
+            codingAgentsRevision += 1
+        }
+        guard let i = settingsOffers[conv]?.firstIndex(where: { $0.id == id }) else { return }
+        settingsOffers[conv]?[i].landed.formUnion(result.changes.map(\.setting))
+        guard settingsOffers[conv]?[i].isSettled == false else { return }
+        if result.ok {
+            settingsOffers[conv]?[i].state = .changed
+        } else {
+            // Try Again applies only what hasn't changed yet; the card keeps every setting.
+            let why = result.error ?? String(localized: "These settings couldn't be changed.")
+            settingsOffers[conv]?[i].state = .failed(why)
+        }
     }
 
     private func loadModels() async {
@@ -2081,6 +2198,7 @@ public final class ChatStore {
         plans[conv] = nil
         previews[conv] = nil
         modelOffers[conv] = nil
+        settingsOffers[conv] = nil
         work[conv] = nil
         assets[conv] = nil
         derivedAssets.remove(conv)
@@ -2106,6 +2224,7 @@ public final class ChatStore {
         promotingQueuedRuns = []
         cancellingQueuedRuns = []
         pendingInterruptRuns = []
+        doctorReport = nil
     }
 
     private func scheduleSlowSending(for id: String, in conv: String) {
@@ -2795,6 +2914,16 @@ public final class ChatStore {
             list.removeAll { $0.id == offer.id || $0.alias == offer.alias }
             list.append(offer)
             modelOffers[offer.conv] = list
+        case .settingsOffer(let offer):
+            var list = settingsOffers[offer.conv] ?? []
+            guard !list.contains(where: { $0.id == offer.id }) else { return }
+            list.append(offer)
+            settingsOffers[offer.conv] = list
+        case .settingsApplied(let conv, let id, let result):
+            settled(conv, id, result)
+        case .settingsDismissed(let conv, let id):
+            // A card that finished, or is being changed here, stays to show how it ended.
+            settingsOffers[conv]?.removeAll { $0.id == id && !$0.isSettled && $0.state != .changing }
         case .conversationModel(let conv, let alias):
             if let i = conversations.firstIndex(where: { $0.id == conv }) { conversations[i].alias = alias }
             modelOffers[conv]?.removeAll { $0.alias == alias }
@@ -2830,6 +2959,10 @@ public final class ChatStore {
                 known.merge(files: files, links: links)
                 assets[conv] = known
             }
+        case .doctor(let report):
+            doctorReport = report
+        case .doctorFix(let id, let fix):
+            onDoctorFixRequested?(id, fix)
         case .reminder(let conv, let run, let id, let text, let late):
             guard opened.contains(conv) else { return }
             messages[conv, default: []].append(

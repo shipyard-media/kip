@@ -47,6 +47,24 @@ public struct DemoAgent: AgentService {
         return DemoScreen(environment: environment) == .reauthPrompt
     }
 
+    /// KIP_DEMO_SCREEN=settingsCard: the weather conversation with the card Kip shows after you
+    /// ask it to change settings (UI tests and screenshots).
+    static var showsSettingsCard: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return DemoScreen(environment: environment) == .settingsCard
+    }
+
+    static let demoSettingsChanges = [
+        SettingsChange(setting: "daily_limit", label: "Daily limit", from: "2M tokens", to: "3M tokens"),
+        SettingsChange(setting: "default_model", label: "Default model", from: "Claude Haiku 5.5", to: "Claude Opus 5.5"),
+    ]
+
+    public func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult {
+        SettingsOfferResult(ok: true, changes: Self.demoSettingsChanges)
+    }
+
+    public func dismissSettingsOffer(_ id: String, in conv: String) async throws {}
+
     /// KIP_DEMO_SCREEN=subscriptionSignIn: Settings › Coding Agents with SignInSheet open in needs_code state.
     static var showsSubscriptionSignIn: Bool {
         let environment = ProcessInfo.processInfo.environment
@@ -75,9 +93,30 @@ public struct DemoAgent: AgentService {
             name: "planloop",
             version: "0.1.0",
             apiVersion: 1,
-            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "fast_submit", "mid_run_steer", "create_and_send"]
+            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "fast_submit", "mid_run_steer", "create_and_send", "doctor"]
         )
     }
+
+    /// Everything working, with one agent waiting for a sign-in, for screenshots.
+    public func doctor() async throws -> DoctorSnapshot {
+        DoctorSnapshot(report: KipDoctor.evaluate(DoctorInputs(
+            services: .allRunning,
+            engine: .running(.docker),
+            workspaceImage: .present,
+            network: .connected(devicesCanReach: true),
+            agents: [
+                .init(id: "grok", name: "Grok Build", state: .ready, isDefault: true),
+                .init(id: "claude", name: "Claude", state: .ready),
+                .init(id: "codex", name: "Codex", state: .needsSignIn),
+            ]
+        )))
+    }
+
+    public func publishDoctor(_ report: DoctorReport, handled: [String]) async throws -> DoctorSnapshot {
+        DoctorSnapshot(report: report)
+    }
+
+    public func requestDoctorFix(_ fix: String) async throws {}
 
     public func usage() async throws -> UsageSummary {
         var utc = Calendar(identifier: .gregorian)
@@ -670,6 +709,11 @@ public struct DemoAgent: AgentService {
             continuation.yield(.connected)
             // The Studio update is waiting for your OK partway through its steps.
             continuation.yield(.event(.plan(conv: Self.brew, run: "run_demo_0", plan: Self.brewSteps)))
+            if Self.showsSettingsCard {
+                continuation.yield(.event(.settingsOffer(SettingsOffer(
+                    conv: Self.weather, run: "run_demo_settings", id: "tc_demo_settings",
+                    changes: Self.demoSettingsChanges))))
+            }
             if Self.showsReauthPrompt {
                 continuation.yield(.event(.run(RunInfo(
                     id: "run_demo_reauth",

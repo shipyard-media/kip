@@ -73,6 +73,13 @@ public enum AgentEvent: Sendable, Equatable {
     case conversationsReordered([String])
     /// The agent offers to move a conversation to another model; Kip shows Switch.
     case modelOffer(ModelOffer)
+    /// Kip offers to change some of its settings; Kip shows a card with Change.
+    case settingsOffer(SettingsOffer)
+    /// Change was tapped on a settings card, here or on another device: what changed, and why
+    /// it stopped if it did.
+    case settingsApplied(conv: String, id: String, result: SettingsOfferResult)
+    /// Not Now was tapped on a settings card, here or on another device.
+    case settingsDismissed(conv: String, id: String)
     /// A conversation's model changed, on this device or another. nil: it follows the default.
     case conversationModel(conv: String, alias: String?)
     /// The app-wide default model changed, on this device or another.
@@ -88,6 +95,10 @@ public enum AgentEvent: Sendable, Equatable {
     case reminder(conv: String, run: String?, id: String, text: String, late: Bool)
     /// New media, files or links in a conversation, for the inspector (`assets.updated`).
     case assetsUpdated(conv: String, files: [ConversationAsset], links: [ConversationLink])
+    /// Kip on the Mac checked its health again (`doctor`).
+    case doctor(DoctorReport)
+    /// Another device asked Kip on the Mac to run a fix from its Doctor (`doctor.fix`).
+    case doctorFix(id: String, fix: String)
 
     struct Raw: Decodable {
         var type: String
@@ -118,6 +129,9 @@ public enum AgentEvent: Sendable, Equatable {
         var `default`: String?
         var profile: Lenient<UserProfile>?
         var usage: Lenient<UsageSummary>?
+        // `settings.offer` and `settings.applied`.
+        var changes: Lenient<[Lenient<SettingsChange>]>?
+        var error: Lenient<String>?
         // Lenient, so another event's fields of the same name never stop it decoding.
         var item: Lenient<ScheduledItem>?
         var id: Lenient<String>?
@@ -140,6 +154,8 @@ public enum AgentEvent: Sendable, Equatable {
         var conversation_id: Lenient<String>?
         var added_media_and_files: Lenient<[Lenient<ConversationAsset>]>?
         var added_links: Lenient<[Lenient<ConversationLink>]>?
+        var doctor: Lenient<DoctorReport>?
+        var fix: Lenient<String>?
     }
 
     /// `run` is a run id string on most events and the whole run record on `run` events.
@@ -287,6 +303,19 @@ public enum AgentEvent: Sendable, Equatable {
             guard let conv = raw.conv, let alias = raw.alias else { return nil }
             return .modelOffer(ModelOffer(conv: conv, run: raw.run?.id, id: raw.tc ?? "\(conv)-\(alias)",
                                           alias: alias, name: raw.name ?? alias))
+        case "settings.offer":
+            guard let conv = raw.conv, let tc = raw.tc else { return nil }
+            let changes = raw.changes?.value?.compactMap(\.value) ?? []
+            guard !changes.isEmpty else { return nil }
+            return .settingsOffer(SettingsOffer(conv: conv, run: raw.run?.id, id: tc, changes: changes))
+        case "settings.applied":
+            guard let conv = raw.conv, let tc = raw.tc else { return nil }
+            let changes = raw.changes?.value?.compactMap(\.value) ?? []
+            return .settingsApplied(conv: conv, id: tc, result: SettingsOfferResult(
+                ok: raw.ok ?? false, changes: changes, error: raw.error?.value))
+        case "settings.dismissed":
+            guard let conv = raw.conv, let tc = raw.tc else { return nil }
+            return .settingsDismissed(conv: conv, id: tc)
         case "conversation.model":
             guard let conv = raw.conv else { return nil }
             return .conversationModel(conv: conv, alias: raw.alias)
@@ -313,6 +342,12 @@ public enum AgentEvent: Sendable, Equatable {
             return .assetsUpdated(conv: conv,
                                   files: raw.added_media_and_files?.value?.compactMap(\.value) ?? [],
                                   links: raw.added_links?.value?.compactMap(\.value) ?? [])
+        case "doctor":
+            guard let report = raw.doctor?.value else { return nil }
+            return .doctor(report)
+        case "doctor.fix":
+            guard let id = raw.id?.value, let fix = raw.fix?.value, !id.isEmpty, !fix.isEmpty else { return nil }
+            return .doctorFix(id: id, fix: fix)
         default:
             return nil
         }

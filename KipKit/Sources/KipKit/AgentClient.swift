@@ -238,6 +238,10 @@ public protocol AgentService: Sendable {
     /// Which added agent does coding work when you don't name one. Any paired device may
     /// choose; nil goes back to your Mac's own setting.
     func setDefaultAgent(_ id: String?) async throws
+    /// Change on Kip's settings card in `conv`: your Mac applies the changes it offered there.
+    func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult
+    /// Not Now on Kip's settings card in `conv`.
+    func dismissSettingsOffer(_ id: String, in conv: String) async throws
     /// How an agent is signed in, and the ways it can be. Kip on the Mac only.
     func signInStatus(_ id: String) async throws -> SignInStatus
     /// Saves a key or token on your Mac. Kip on the Mac only; it goes to this Mac itself and
@@ -251,6 +255,12 @@ public protocol AgentService: Sendable {
     func signOut(_ id: String, method: String) async throws -> SignInChange
     /// Forgets a saved key/token or cancels an in-flight sign-in without wiping an existing session.
     func signOut(_ id: String, method: String, cancelOnly: Bool) async throws -> SignInChange
+    /// Kip on the Mac's latest Doctor report, and the fixes waiting for it.
+    func doctor() async throws -> DoctorSnapshot
+    /// Kip on the Mac hands over its Doctor report; `handled` lists requests it ran.
+    func publishDoctor(_ report: DoctorReport, handled: [String]) async throws -> DoctorSnapshot
+    /// Asks Kip on the Mac to run a fix its Doctor offers this device.
+    func requestDoctorFix(_ fix: String) async throws
 }
 
 public extension AgentService {
@@ -316,6 +326,10 @@ public extension AgentService {
     // A test double or a Mac too old to keep a limit Kip can change.
     func profile() async throws -> UserProfile? { nil }
     func setProfile(displayName: String?) async throws -> UserProfile { throw AgentError.needsUpdate }
+    // A test double or a Mac too old to have a Doctor.
+    func doctor() async throws -> DoctorSnapshot { throw AgentError.needsUpdate }
+    func publishDoctor(_ report: DoctorReport, handled: [String]) async throws -> DoctorSnapshot { throw AgentError.needsUpdate }
+    func requestDoctorFix(_ fix: String) async throws { throw AgentError.needsUpdate }
     func usage() async throws -> UsageSummary { throw AgentError.needsUpdate }
     func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary { throw AgentError.needsUpdate }
     func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary { throw AgentError.needsUpdate }
@@ -357,6 +371,8 @@ public extension AgentService {
     func updateCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
     func removeCodingAgent(_ id: String) async throws { throw AgentError.notAllowed }
     func setDefaultAgent(_ id: String?) async throws { throw AgentError.needsUpdate }
+    func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult { throw AgentError.needsUpdate }
+    func dismissSettingsOffer(_ id: String, in conv: String) async throws { throw AgentError.needsUpdate }
     func signInStatus(_ id: String) async throws -> SignInStatus { throw AgentError.notAllowed }
     func signIn(_ id: String, method: String, value: String) async throws -> SignInChange { throw AgentError.notAllowed }
     func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus { throw AgentError.notAllowed }
@@ -807,6 +823,24 @@ public struct AgentClient: AgentService {
         try await get("v1/usage")
     }
 
+    // MARK: Doctor
+
+    public func doctor() async throws -> DoctorSnapshot {
+        try await get("v1/doctor")
+    }
+
+    public func publishDoctor(_ report: DoctorReport, handled: [String]) async throws -> DoctorSnapshot {
+        struct Body: Encodable {
+            var report: DoctorReport
+            var handled: [String]
+        }
+        return try await send("PUT", "v1/doctor", body: Body(report: report, handled: handled))
+    }
+
+    public func requestDoctorFix(_ fix: String) async throws {
+        let _: Ignored = try await send("POST", "v1/doctor/fixes", body: ["fix": fix])
+    }
+
     public func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary {
         struct Body: Encodable {
             var tokens: Int?
@@ -837,6 +871,18 @@ public struct AgentClient: AgentService {
     public func setModel(_ alias: String?, for conv: String) async throws {
         let safe = try Self.segment(conv)
         let _: Ignored = try await send("PUT", "v1/conversations/\(safe)/model", body: AliasBody(alias: alias))
+    }
+
+    // MARK: Settings cards
+
+    public func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult {
+        let (c, tc) = (try Self.segment(conv), try Self.segment(id))
+        return try await send("POST", "v1/conversations/\(c)/settings-offers/\(tc)/apply", body: [String: String]())
+    }
+
+    public func dismissSettingsOffer(_ id: String, in conv: String) async throws {
+        let (c, tc) = (try Self.segment(conv), try Self.segment(id))
+        let _: Ignored = try await send("POST", "v1/conversations/\(c)/settings-offers/\(tc)/dismiss", body: [String: String]())
     }
 
     /// `{"alias": "…"}`, or `{"alias": null}` to follow the default again.
