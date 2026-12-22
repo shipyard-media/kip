@@ -467,6 +467,10 @@ struct ConversationView: View {
             ModelOfferCard(offer: offer)
                 .padding(.vertical, 6)
         }
+        ForEach(store.settingsOffers(in: conv)) { offer in
+            SettingsOfferCard(offer: offer)
+                .padding(.vertical, 6)
+        }
         ForEach(store.timedOut(in: conv)) { approval in
             TimedOutCard(approval: approval)
                 // Its own identity, so SwiftUI doesn't reuse the waiting card it replaces.
@@ -505,6 +509,7 @@ struct ConversationView: View {
             store.work[conv]?.count ?? 0,
             store.approvals(in: conv).count,
             store.modelOffers(in: conv).count,
+            store.settingsOffers(in: conv).count,
             store.timedOut(in: conv).count,
             store.reauthNeeded[conv] != nil ? 1 : 0,
         ]
