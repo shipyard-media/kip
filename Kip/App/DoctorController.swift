@@ -129,10 +129,10 @@ final class DoctorController {
                 }
             }
         }
-        // Only this Mac's own agents: Kip on the Mac may be paired with another Mac.
         if !services.isDemo {
             inputs.settingsUpdate = await currentSettingsPlan()?.providers ?? []
         }
+        // Only this Mac's own agents: Kip on the Mac may be paired with another Mac.
         if let store, store.isSetUp, let url = store.address?.url, PrivateNetworkAddress.isLocalAgent(url),
            let list = try? await store.codingAgents() {
             inputs.agents = DoctorInputs.Agent.from(list.agents)
@@ -153,7 +153,7 @@ final class DoctorController {
         let file = ExeatPlanloopPolicy.managedPolicyURL(stateDir: configuration.exeatStateDir)
         let fm = FileManager.default
         func stamp(_ url: URL) -> String {
-            let date = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? nil
+            let date = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
             return "\(url.path)@\(date?.timeIntervalSince1970 ?? 0)"
         }
         let key = stamp(file) + "|" + stamp(executable)
