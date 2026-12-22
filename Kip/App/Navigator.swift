@@ -99,7 +99,7 @@ final class Navigator {
             nav.inspectorTab = DemoScreen(environment: environment) == .inspectorLinks ? .links : .media
         case .approvals:
             nav.show(.approvals)
-        case .settings, .pairing:
+        case .settings, .pairing, .pairingProblem:
             nav.showingSettings = true
         case .subscriptionSignIn:
             nav.showingSettings = true

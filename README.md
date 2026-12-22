@@ -96,6 +96,21 @@ The project signs ad hoc by default, so the Mac app and the Simulator run with n
 
 Every build stamps which build it is into the app (`scripts/stamp-build-info.sh`, run by Xcode before signing): the build number is the checkout's commit count, plus the build date and the short commit, marked when there were changes that weren't committed. iPhone and iPad show them at the bottom of Settings, under About Kip; the Mac shows them in Kip > About Kip. The version itself is `MARKETING_VERSION` in `project.yml`.
 
+### Run the latest on your Mac
+
+One command builds and starts the newest merged `main` of Kip and the agent pieces it runs (planloop, exeat, musterbook):
+
+```sh
+scripts/run-latest.sh    # the first time, from any checkout of kip
+kip-latest               # every time after (it's put in ~/.local/bin)
+```
+
+It keeps its own checkouts and build caches in `~/.kip-latest`, so later runs only rebuild what changed. Each run fetches `main` of each repository, builds the three helpers in release mode and the sandbox's tools image (when Docker Desktop is installed), builds Kip for Mac with the helpers inside it, quits Kip, installs the new one over `/Applications/Kip.app` and opens it, then installs the same build on each paired iPhone and iPad reachable over Wi-Fi, over the top. It ends by printing the commit of each part that's running; `kip-latest --status` prints that alone.
+
+Kip is signed with the same team as the copy already in `/Applications` (or `KIP_TEAM`), so it can keep reading the Keychain items the old copy saved. With no team, it's signed ad hoc, which changes with every build, so macOS may ask again before Kip reads its Keychain items, and it can't go on an iPhone or iPad. If the run stops partway, it puts the previous Kip back and reopens it. If a helper was started outside Kip and Kip would use it instead of the new one, the script lists it and asks before stopping it. `--mac-only`, `--no-open` and `--no-tools-image` skip those steps.
+
+It needs Xcode, XcodeGen, Rust and Go, and says which is missing. It doesn't sign in to anything or touch Kip's sign-ins and keys.
+
 KipKit, the model and networking, builds and tests on its own:
 
 ```sh
