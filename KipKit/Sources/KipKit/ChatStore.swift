@@ -382,6 +382,16 @@ public final class ChatStore {
         try await connected().refreshGitHubRepositories()
     }
 
+    /// Apple Contacts, Notes and Reminders on your Mac. Throws when your Mac doesn't know them
+    /// yet, which is how Settings knows to leave them out.
+    public func appleConnections() async throws -> AppleConnections {
+        try await connected().appleConnections()
+    }
+
+    public func setAppleConnection(_ kind: AppleConnections.Kind, enabled: Bool) async throws -> AppleConnections {
+        try await connected().setAppleConnection(kind, enabled: enabled)
+    }
+
     public func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus {
         try await connected().pullRequest(ref)
     }

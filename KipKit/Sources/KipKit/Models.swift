@@ -821,7 +821,12 @@ struct PlanloopApproval: Decodable {
         let isQuestion = kind == "question"
         var detail = args.map(\.summary)
         if detail == "" || detail == "null" { detail = nil }
-        let plain = ToolLabel.approval(tool: tool, label: label)
+        var plain = ToolLabel.approval(tool: tool, label: label)
+        if !isQuestion, let ask = AppleConnectionAsk.make(tool: tool, args: args) {
+            // A change to Contacts, Notes or Reminders: what it will do, from the exact request.
+            plain = (ask.title, ask.target)
+            detail = ask.details.isEmpty ? nil : ask.details.joined(separator: "\n")
+        }
         let title = isQuestion ? (question ?? label ?? plain.title) : plain.title
         return Approval(
             id: id,
