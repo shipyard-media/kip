@@ -425,6 +425,27 @@ public struct DemoAgent: AgentService {
     public func startGitHubSignIn() async throws -> GitHubConnection { await Self.gitHubState.start() }
     public func cancelGitHubSignIn() async throws -> GitHubConnection { await Self.gitHubState.cancel() }
 
+    /// Contacts, Notes and Reminders in demo mode: Reminders is on, the others are off.
+    private actor AppleState {
+        var on: Set<AppleConnections.Kind> = [.reminders]
+        func status() -> AppleConnections {
+            AppleConnections(available: true, connections: AppleConnections.Kind.allCases.map {
+                .init(kind: $0, enabled: on.contains($0), access: on.contains($0) ? .granted : .notDetermined)
+            })
+        }
+        func set(_ kind: AppleConnections.Kind, _ enabled: Bool) -> AppleConnections {
+            if enabled { on.insert(kind) } else { on.remove(kind) }
+            return status()
+        }
+    }
+
+    private static let appleState = AppleState()
+
+    public func appleConnections() async throws -> AppleConnections { await Self.appleState.status() }
+    public func setAppleConnection(_ kind: AppleConnections.Kind, enabled: Bool) async throws -> AppleConnections {
+        await Self.appleState.set(kind, enabled)
+    }
+
     #if os(macOS)
     /// On the Mac, the demo is the Mac that runs the agent, so Settings shows its devices.
     public func devices() async throws -> [PairedDevice] {

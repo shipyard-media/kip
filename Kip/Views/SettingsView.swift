@@ -34,6 +34,8 @@ struct SettingsView: View {
     @State private var github: GitHubConnection?
     /// The Connect GitHub code sheet, shown over the page that holds Connections.
     @State private var gitHubSignIn: GitHubConnection.SignIn?
+    /// Contacts, Notes and Reminders on your Mac, when your Mac knows about them.
+    @State private var apple: AppleConnections?
     /// The coding agents your Mac can use. Any device may look and choose the default; only
     /// the Mac adds them and signs in.
     @State private var agents: CodingAgentList?
@@ -62,9 +64,11 @@ struct SettingsView: View {
                 if store.isConnected {
                     // A failed reload keeps the last status; being disconnected clears it.
                     if let fresh = await ConnectionsSection.load(from: store) { github = fresh }
+                    if let fresh = await AppleConnectionsSection.load(from: store) { apple = fresh }
                 } else {
                     github = nil
                     gitHubSignIn = nil
+                    apple = nil
                 }
                 if store.isConnected {
                     agents = try? await store.codingAgents()
@@ -122,6 +126,7 @@ struct SettingsView: View {
                 Form {
                     DefaultModelSection()
                     ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                    AppleConnectionsSection(status: $apple)
                     AllowedSitesSection(sites: $sites)
                     AllowedSoftwareSection(software: $software)
                 }
@@ -196,6 +201,7 @@ struct SettingsView: View {
                     SettingsLink(title: "Connections", symbol: "link", color: .green) {
                         Form {
                             ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                            AppleConnectionsSection(status: $apple)
                             AllowedSitesSection(sites: $sites)
                             AllowedSoftwareSection(software: $software)
                         }
