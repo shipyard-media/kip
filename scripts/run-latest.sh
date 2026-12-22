@@ -57,9 +57,14 @@ main() {
   BUNDLE_ID="com.toddw.Kip"
   APP_SUPPORT="$HOME/Library/Application Support"
   RUN_DIR="$APP_SUPPORT/Kip/run"
-  PLANLOOP_SOCK="${PLANLOOP_SOCKET:-$APP_SUPPORT/Planloop/planloop.sock}"
-  EXEAT_STATE="${EXEAT_STATE_DIR:-$HOME/.exeat}"
-  LISTEN="${PLANLOOP_LISTEN:-127.0.0.1:7878}"
+  OLD_APP="/Applications/.Kip.app.old"
+  # Kip opened from Finder or `open` gets launchd's environment, not this shell's, so it uses
+  # its defaults: check those, whatever PLANLOOP_SOCKET or the like say here.
+  PLANLOOP_SOCK="$APP_SUPPORT/Planloop/planloop.sock"
+  EXEAT_STATE="$HOME/.exeat"
+  LISTEN="127.0.0.1:7878"
+  QUIT_KIP=0
+  trap on_exit EXIT
 
   if [ "$status_only" = 1 ]; then
     print_status
@@ -78,7 +83,10 @@ main() {
   local managed="$ROOT/kip/scripts/run-latest.sh"
   if [ "${KIP_LATEST_HANDOFF:-}" != 1 ]; then
     if [ "$(resolve "$0")" != "$(resolve "$managed")" ] || [ "$before" != "$(commit_of kip)" ]; then
-      KIP_LATEST_HANDOFF=1 exec "$managed" "$@"
+      if [ -x "$managed" ]; then
+        KIP_LATEST_HANDOFF=1 exec "$managed" "$@"
+      fi
+      note "main doesn't have this script yet, so this copy runs as it is."
     fi
   fi
   update_checkout planloop
@@ -128,10 +136,13 @@ main() {
     step "Restarting Kip"
     quit_kip
     stop_leftover_helpers
+  elif kip_running; then
+    die "Kip is open, so it wasn't replaced. Quit Kip and run this again, or leave out --no-open."
   fi
   install_app "$built"
   if [ "$no_open" = 0 ]; then
     open "$APP_DEST"
+    QUIT_KIP=0
     wait_for_agent
   fi
 
@@ -158,6 +169,18 @@ run_quiet() {
   if ! "$@" > "$log" 2>&1; then
     tail -n 40 "$log" >&2
     die "That step failed. The whole log is $log"
+  fi
+}
+
+# If the run stops partway, puts back the Kip that was installed and reopens it when this run
+# had quit it, so a failure never leaves Kip missing or closed.
+on_exit() {
+  local status=$?
+  if [ ! -d "$APP_DEST" ] && [ -d "$OLD_APP" ]; then
+    mv "$OLD_APP" "$APP_DEST" && warn "Put the Kip that was installed before back in /Applications."
+  fi
+  if [ "$status" != 0 ] && [ "$QUIT_KIP" = 1 ] && [ -d "$APP_DEST" ] && ! kip_running; then
+    open "$APP_DEST" && warn "Reopened Kip."
   fi
 }
 
@@ -248,7 +271,7 @@ build_tools_image() {
   fi
   (cd "$ROOT/exeat" && run_quiet "$ROOT/logs/docker-tools.log" \
     docker build -f images/Dockerfile.tools -t exeat-tools:local \
-      --label "dev.shipyard.exeat.commit=$(commit_of exeat)" .)
+      --label "dev.exeat.commit=$(commit_of exeat)" .)
   note "exeat-tools:local from exeat $(commit_of exeat)"
 }
 
@@ -257,7 +280,7 @@ build_tools_image() {
 write_signing_config() {
   local config="$ROOT/kip/Config/Signing.local.xcconfig" team="${KIP_TEAM:-}"
   if [ -z "$team" ] && [ -d "$APP_DEST" ]; then
-    team=$(codesign -dv "$APP_DEST" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+    team=$( { codesign -dv "$APP_DEST" 2>&1 || true; } | sed -n 's/^TeamIdentifier=//p')
     [ "$team" = "not set" ] && team=""
   fi
   if [ -z "$team" ] && [ -f "$config" ]; then
@@ -283,34 +306,55 @@ EOF
 install_app() {
   local built="$1"
   step "Installing Kip in /Applications"
-  local staged="/Applications/.Kip.app.new" old="/Applications/.Kip.app.old"
-  rm -rf "$staged" "$old"
+  local staged="/Applications/.Kip.app.new"
+  # A run that stopped between the two moves left the old Kip aside: put it back first.
+  if [ ! -d "$APP_DEST" ] && [ -d "$OLD_APP" ]; then
+    mv "$OLD_APP" "$APP_DEST"
+  fi
+  rm -rf "$staged" "$OLD_APP"
   ditto "$built" "$staged"
   if [ -d "$APP_DEST" ]; then
-    mv "$APP_DEST" "$old"
+    mv "$APP_DEST" "$OLD_APP"
   fi
   mv "$staged" "$APP_DEST"
-  rm -rf "$old"
+  rm -rf "$OLD_APP"
   note "$APP_DEST is build $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_DEST/Contents/Info.plist"), kip $(commit_of kip)"
 }
 
 # MARK: - Restarting
 
-kip_running() { pgrep -x Kip >/dev/null 2>&1; }
+# Only the Kip in /Applications: a copy run from Xcode or the Simulator is left alone.
+kip_pids() { pgrep -f '^/Applications/Kip\.app/Contents/MacOS/Kip( |$)' 2>/dev/null || true; }
+kip_running() { [ -n "$(kip_pids)" ]; }
 
 quit_kip() {
-  kip_running || return 0
+  local pids
+  pids=$(kip_pids)
+  [ -n "$pids" ] || return 0
   note "Quitting Kip"
-  # Quitting normally lets Kip stop the helpers it started.
-  osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || pkill -TERM -x Kip || true
-
+  QUIT_KIP=1
+  # Quitting normally lets Kip stop the helpers it started. The quit request goes by bundle
+  # id, so it's only sent when no other copy of Kip is open; otherwise this copy gets SIGTERM,
+  # and stop_leftover_helpers stops what it leaves behind.
+  local all
+  all=$(pgrep -x Kip 2>/dev/null || true)
+  if [ "$all" = "$pids" ]; then
+    osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || stop_kip_pids TERM
+  else
+    stop_kip_pids TERM
+  fi
   for _ in $(seq 1 30); do
     kip_running || return 0
     sleep 1
   done
   warn "Kip didn't quit in 30 seconds, so it was stopped."
-  pkill -KILL -x Kip || true
+  stop_kip_pids KILL
   sleep 1
+}
+
+stop_kip_pids() {
+  local pid
+  for pid in $(kip_pids); do kill "-$1" "$pid" 2>/dev/null || true; done
 }
 
 # The helpers this Mac is running as servers (not one-off commands such as `exeat mcp`), one
@@ -349,9 +393,14 @@ adopted_by_kip() {
   return 1
 }
 
+command_of() { ps -o command= -p "$1" 2>/dev/null || true; }
+
 stop_pids() {
-  local pid
-  for pid in "$@"; do kill -TERM "$pid" 2>/dev/null || true; done
+  local pid cmds=()
+  for pid in "$@"; do
+    cmds+=("$(command_of "$pid")")
+    kill -TERM "$pid" 2>/dev/null || true
+  done
   local alive
   for _ in $(seq 1 10); do
     alive=0
@@ -359,7 +408,14 @@ stop_pids() {
     [ "$alive" = 0 ] && return 0
     sleep 1
   done
-  for pid in "$@"; do kill -KILL "$pid" 2>/dev/null || true; done
+  # Only the same processes: a PID that ended and was reused by something else is left alone.
+  local i=0
+  for pid in "$@"; do
+    if [ -n "${cmds[$i]}" ] && [ "$(command_of "$pid")" = "${cmds[$i]}" ]; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+    i=$((i + 1))
+  done
 }
 
 stop_leftover_helpers() {
@@ -383,7 +439,7 @@ stop_leftover_helpers() {
   for line in "${others[@]}"; do printf '  %s  %s\n' "${line%%$'\t'*}" "${line#*$'\t'}"; done
   local answer=""
   if [ -t 0 ]; then
-    read -r -p "Stop them so Kip runs the new helpers? [y/N] " answer
+    read -r -p "Stop them so Kip runs the new helpers? [y/N] " answer || answer=""
   fi
   case "$answer" in
     y|Y|yes|YES)
@@ -399,7 +455,7 @@ wait_for_agent() {
 
   local up=0
   for _ in $(seq 1 60); do
-    if curl -s -o /dev/null --max-time 2 --unix-socket "$PLANLOOP_SOCK" http://localhost/v1/health; then
+    if curl -sf -o /dev/null --max-time 2 --unix-socket "$PLANLOOP_SOCK" http://localhost/v1/health; then
       up=1
       break
     fi
@@ -456,10 +512,14 @@ PY
 
   note "Building Kip for iPhone and iPad"
   local derived="$ROOT/DerivedData"
-  run_quiet "$ROOT/logs/xcodebuild-ios.log" \
-    xcodebuild -project "$ROOT/kip/Kip.xcodeproj" -scheme Kip -configuration Release \
+  # A failed iPhone build doesn't undo the Mac install, so it only warns.
+  if ! xcodebuild -project "$ROOT/kip/Kip.xcodeproj" -scheme Kip -configuration Release \
       -destination 'generic/platform=iOS' -derivedDataPath "$derived" \
-      -allowProvisioningUpdates build
+      -allowProvisioningUpdates build > "$ROOT/logs/xcodebuild-ios.log" 2>&1; then
+    tail -n 20 "$ROOT/logs/xcodebuild-ios.log" >&2
+    warn "The iPhone and iPad build failed, so nothing was installed there. The whole log is $ROOT/logs/xcodebuild-ios.log"
+    return 0
+  fi
   local app="$derived/Build/Products/Release-iphoneos/Kip.app"
 
   local udid name
@@ -511,7 +571,7 @@ print_status() {
   done < <(helper_processes)
   if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
     local label
-    label=$(docker image inspect exeat-tools:local --format '{{ index .Config.Labels "dev.shipyard.exeat.commit" }}' 2>/dev/null || true)
+    label=$(docker image inspect exeat-tools:local --format '{{ index .Config.Labels "dev.exeat.commit" }}' 2>/dev/null || true)
     note "tools image  ${label:-built before kip-latest}"
   fi
 }
