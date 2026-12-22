@@ -382,6 +382,9 @@ final class OptimisticSendTests: XCTestCase {
         // Partial failure + retry only uploads the failed one.
         agent.uploadedNames.removeAll()
         agent.failUploadNames = ["second.txt"]
+        // second.txt fails right away while first.txt is still uploading, so the failure is
+        // always observed before the successful sibling finishes.
+        agent.failUploadsImmediately = true
         let b1 = OutgoingAttachment(name: "first.txt", type: "text/plain", kind: .file, data: Data("1".utf8))
         let b2 = OutgoingAttachment(name: "second.txt", type: "text/plain", kind: .file, data: Data("2".utf8))
         await store.send("Partial", attachments: [b1, b2], in: "a")

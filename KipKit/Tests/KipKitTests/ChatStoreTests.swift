@@ -2229,6 +2229,8 @@ final class FakeAgent: AgentService, @unchecked Sendable {
     var activeUploads = 0
     var maxConcurrentUploads = 0
     var uploadDelay: Duration?
+    /// Uploads named in failUploadNames fail without waiting for uploadDelay.
+    var failUploadsImmediately = false
     var failUploadNames: Set<String> = []
     func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
         let shouldFail: Bool = lock.withLock {
@@ -2237,7 +2239,7 @@ final class FakeAgent: AgentService, @unchecked Sendable {
             maxConcurrentUploads = max(maxConcurrentUploads, activeUploads)
             return failUploadNames.contains(attachment.name)
         }
-        if let uploadDelay { try? await Task.sleep(for: uploadDelay) }
+        if let uploadDelay, !(shouldFail && failUploadsImmediately) { try? await Task.sleep(for: uploadDelay) }
         lock.withLock {
             activeUploads -= 1
         }
