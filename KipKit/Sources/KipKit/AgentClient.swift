@@ -214,12 +214,18 @@ public protocol AgentService: Sendable {
     /// Ask again before installing that kind of software.
     func removeAllowedSoftware(_ kind: String) async throws
     /// Online services the agent can use (remote MCP servers your Mac keeps).
-    func connectors() async throws -> [Connector]
+    func connectors() async throws -> ConnectorList
     /// Adds or replaces one. Leave `token` nil to keep the current one while the address stays
     /// the same. Only the Mac itself may ask.
-    func saveConnector(name: String, url: String, token: String?) async throws -> [Connector]
-    /// Removes one and forgets its token. Only the Mac itself may ask.
-    func removeConnector(_ name: String) async throws -> [Connector]
+    func saveConnector(name: String, url: String, token: String?) async throws -> ConnectorList
+    /// Removes one: your Mac asks the service to end the sign-in, and forgets it.
+    func removeConnector(_ name: String) async throws -> ConnectorList
+    /// Starts signing in to a listed service, or to a connector your Mac has. The service sends
+    /// the browser back to `address` on this device.
+    func startConnectorSignIn(_ name: String, returningTo address: URL) async throws -> ConnectorList
+    /// Hands the Mac the address the browser came back to. The Mac checks it and signs in.
+    func finishConnectorSignIn(_ name: String, callback: String) async throws -> ConnectorList
+    func cancelConnectorSignIn(_ name: String) async throws -> ConnectorList
     /// What the agent knows how to do well: the skills that come with Kip and yours.
     func skills() async throws -> SkillList
     /// Turns one on or off, from your next message on. Any paired device may.
@@ -408,9 +414,12 @@ public extension AgentService {
     func allowedSoftware() async throws -> [AllowedSoftware] { throw AgentError.needsUpdate }
     func removeAllowedSoftware(_ kind: String) async throws { throw AgentError.needsUpdate }
     // A test double or a Mac too old to use online services.
-    func connectors() async throws -> [Connector] { throw AgentError.needsUpdate }
-    func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] { throw AgentError.needsUpdate }
-    func removeConnector(_ name: String) async throws -> [Connector] { throw AgentError.needsUpdate }
+    func connectors() async throws -> ConnectorList { throw AgentError.needsUpdate }
+    func saveConnector(name: String, url: String, token: String?) async throws -> ConnectorList { throw AgentError.needsUpdate }
+    func removeConnector(_ name: String) async throws -> ConnectorList { throw AgentError.needsUpdate }
+    func startConnectorSignIn(_ name: String, returningTo address: URL) async throws -> ConnectorList { throw AgentError.needsUpdate }
+    func finishConnectorSignIn(_ name: String, callback: String) async throws -> ConnectorList { throw AgentError.needsUpdate }
+    func cancelConnectorSignIn(_ name: String) async throws -> ConnectorList { throw AgentError.needsUpdate }
     // A test double or a Mac too old to list its skills.
     func skills() async throws -> SkillList { throw AgentError.needsUpdate }
     func setSkill(_ name: String, on: Bool) async throws -> SkillList { throw AgentError.needsUpdate }
@@ -1098,15 +1107,42 @@ public struct AgentClient: AgentService {
 
     // MARK: Connectors
 
-    private struct ConnectorList: Decodable { var servers: [Connector] }
+    /// How long the Mac may take over one step of a sign-in: it asks the service a few things.
+    private static let signInTimeout: TimeInterval = 40
 
-    public func connectors() async throws -> [Connector] {
-        try await (get("v1/connections/mcp") as ConnectorList).servers
+    public func connectors() async throws -> ConnectorList {
+        try await get("v1/connections/mcp")
     }
 
-    /// Adding or removing a connector goes from this Mac straight to exeat's own socket, never
+    public func startConnectorSignIn(_ name: String, returningTo address: URL) async throws -> ConnectorList {
+        try await connectorSignIn("POST", name, "sign-in", body: ["redirect_uri": address.absoluteString])
+    }
+
+    public func finishConnectorSignIn(_ name: String, callback: String) async throws -> ConnectorList {
+        try await connectorSignIn("POST", name, "sign-in/finish", body: ["callback_url": callback])
+    }
+
+    public func cancelConnectorSignIn(_ name: String) async throws -> ConnectorList {
+        try await connectorSignIn("DELETE", name, "sign-in", body: [:])
+    }
+
+    private func connectorSignIn(_ method: String, _ name: String, _ step: String, body: [String: String]) async throws -> ConnectorList {
+        guard Connector.isPlainName(name) else { throw AgentError.badResponse }
+        var request = makeRequest(method, "v1/connections/mcp/\(name)/\(step)", timeout: Self.signInTimeout)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(body)
+        return try await perform(request)
+    }
+
+    /// Removing one holds no secret, so it works from any paired device.
+    public func removeConnector(_ name: String) async throws -> ConnectorList {
+        guard Connector.isPlainName(name) else { throw AgentError.badResponse }
+        return try await send("DELETE", "v1/connections/mcp/\(name)", body: [String: String]())
+    }
+
+    /// Adding a connector by address goes from this Mac straight to exeat's own socket, never
     /// over the network and never through the agent, so the token stays on the Mac.
-    public func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] {
+    public func saveConnector(name: String, url: String, token: String?) async throws -> ConnectorList {
         guard Connector.isPlainName(name) else { throw AgentError.badResponse }
         struct Body: Encodable {
             var url: String
@@ -1119,21 +1155,12 @@ public struct AgentClient: AgentService {
             }
             enum CodingKeys: String, CodingKey { case url, token }
         }
-        let body = try JSONEncoder().encode(Body(url: url.trimmingCharacters(in: .whitespacesAndNewlines), token: token))
-        return try await exeatConnectors("PUT", name: name, body: body)
-    }
-
-    public func removeConnector(_ name: String) async throws -> [Connector] {
-        guard Connector.isPlainName(name) else { throw AgentError.badResponse }
-        return try await exeatConnectors("DELETE", name: name, body: nil)
-    }
-
-    private func exeatConnectors(_ method: String, name: String, body: Data?) async throws -> [Connector] {
         #if os(macOS)
+        let body = try JSONEncoder().encode(Body(url: url.trimmingCharacters(in: .whitespacesAndNewlines), token: token))
         guard PrivateNetworkAddress.isLocalAgent(address.url) else { throw AgentError.notAllowed }
         let socket = DaemonConfiguration.standard().exeatSocketURL.path
         let (status, data) = try await Task.detached(priority: .userInitiated) {
-            try ExeatSocket.request(method: method, path: "/v1/connections/mcp/\(name)", body: body, socketPath: socket)
+            try ExeatSocket.request(method: "PUT", path: "/v1/connections/mcp/\(name)", body: body, socketPath: socket)
         }.value
         guard (200..<300).contains(status) else {
             struct Problem: Decodable { var error: String? }
@@ -1145,7 +1172,7 @@ public struct AgentClient: AgentService {
             throw AgentError.server(status, message)
         }
         guard let list = try? JSONDecoder().decode(ConnectorList.self, from: data) else { throw AgentError.badResponse }
-        return list.servers
+        return list
         #else
         throw AgentError.notAllowed
         #endif

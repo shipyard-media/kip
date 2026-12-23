@@ -18,6 +18,10 @@ public enum ToolLabel {
         if let apple = AppleConnectionAsk.activity(tool) {
             return apple
         }
+        // An online service from the list: notion.search is not "Searching files".
+        if let service = Connector.service(ofTool: tool) {
+            return String(localized: "Using \(service)")
+        }
         // Skill tools live on the memory server too (musterbook.skills.write), so they are
         // checked first: saving a skill is not saving to memory.
         if let skill = skillAction(name) {

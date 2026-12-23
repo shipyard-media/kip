@@ -639,18 +639,28 @@ public struct DemoAgent: AgentService {
 
     /// Connectors in demo mode: two to start with; adding and removing change the list.
     private actor ConnectorState {
-        var list = [
-            Connector(name: "shop", host: "mcp.shop.example", hasToken: true),
+        private var servers = [
+            Connector(name: "notion", host: "mcp.notion.com", hasToken: true, signedIn: true),
+            Connector(name: "stripe", host: "mcp.stripe.com", hasToken: true, needsSignIn: true),
             Connector(name: "field_notes", host: "notes.example.com", hasToken: false),
         ]
-        func save(_ name: String, url: String, token: String?) -> [Connector] {
-            let host = URL(string: url)?.host ?? url
-            let entry = Connector(name: name, host: host, hasToken: token != nil)
-            if let i = list.firstIndex(where: { $0.name == name }) { list[i] = entry } else { list.append(entry) }
+        private let services = [
+            ConnectorService(id: "airtable", title: "Airtable", about: "Bases, tables and records"),
+            ConnectorService(id: "clickup", title: "ClickUp", about: "Tasks, lists and docs"),
+            ConnectorService(id: "granola", title: "Granola", about: "Meeting notes"),
+            ConnectorService(id: "linear", title: "Linear", about: "Issues and projects"),
+            ConnectorService(id: "notion", title: "Notion", about: "Pages and databases"),
+            ConnectorService(id: "stripe", title: "Stripe", about: "Payments, customers and invoices"),
+            ConnectorService(id: "todoist", title: "Todoist", about: "Tasks and projects"),
+        ]
+        var list: ConnectorList { ConnectorList(servers: servers, services: services) }
+
+        func save(_ entry: Connector) -> ConnectorList {
+            if let i = servers.firstIndex(where: { $0.name == entry.name }) { servers[i] = entry } else { servers.append(entry) }
             return list
         }
-        func remove(_ name: String) -> [Connector] {
-            list.removeAll { $0.name == name }
+        func remove(_ name: String) -> ConnectorList {
+            servers.removeAll { $0.name == name }
             return list
         }
     }
@@ -702,12 +712,16 @@ public struct DemoAgent: AgentService {
         await Self.skillState.remove(name)
     }
 
-    public func connectors() async throws -> [Connector] { await Self.connectorState.list }
-    public func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] {
-        await Self.connectorState.save(name, url: url, token: token)
+    public func connectors() async throws -> ConnectorList { await Self.connectorState.list }
+    public func saveConnector(name: String, url: String, token: String?) async throws -> ConnectorList {
+        await Self.connectorState.save(Connector(name: name, host: URL(string: url)?.host ?? url, hasToken: token != nil))
     }
-    public func removeConnector(_ name: String) async throws -> [Connector] {
+    public func removeConnector(_ name: String) async throws -> ConnectorList {
         await Self.connectorState.remove(name)
+    }
+    /// No page to open in demo mode: the service is ready at once.
+    public func startConnectorSignIn(_ name: String, returningTo address: URL) async throws -> ConnectorList {
+        await Self.connectorState.save(Connector(name: name, host: "mcp.\(name).example", hasToken: true, signedIn: true))
     }
 
     /// Contacts, Notes and Reminders in demo mode: Reminders is on, the others are off.
