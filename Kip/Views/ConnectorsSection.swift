@@ -23,7 +23,8 @@ struct ConnectorsSection: View {
 
     var body: some View {
         Group {
-            if let list {
+            // Connectors are the Mac owner's; the Mac refuses family members' devices.
+            if store.isMacOwner, let list {
                 Section {
                     if list.servers.isEmpty {
                         Text("None yet")
@@ -144,7 +145,7 @@ struct ConnectorsSection: View {
     private func load() async {
         // Losing the Mac for a moment, say while you look up a sign-in code in Mail, keeps what
         // was shown: taking the section away would close the page you're signing in from.
-        guard store.isConnected else { return }
+        guard store.isConnected, store.isMacOwner else { return }
         do {
             list = try await store.connectors()
             problem = nil
