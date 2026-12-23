@@ -218,7 +218,9 @@ private struct ModelPickerView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text(title)
-                            if model?.kind == .subscription && model?.agentDefault == true {
+                            // Only the model new conversations start with is called Default; a
+                            // subscription's own default isn't tagged, or several rows would say it (#143).
+                            if let model, let fallback, model.alias == fallback.alias {
                                 Text("Default").font(.caption).foregroundStyle(.secondary)
                             }
                         }
