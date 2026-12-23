@@ -3664,7 +3664,7 @@ public final class ChatStore {
                 let plain = ToolLabel.installing(approval.install)
                 record = Record(outcome: outcome, title: plain.title, target: plain.target)
             default:
-                record = Record(outcome: outcome, title: approval.title, target: approval.target)
+                record = Record(outcome: outcome, title: approval.title, target: approval.target, deed: approval.deed)
             }
             rows.append(ChatMessage(id: "record-\(approval.id)", role: .user, text: "", run: approval.run,
                                     date: now, kind: .record(record), about: approval.id))

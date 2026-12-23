@@ -21,9 +21,13 @@ struct PreviewCard: View {
     var isUpdate = false
     /// Outlined for a moment, when an older card brought you here.
     var highlighted = false
+    /// The conversation it's in, for what you asked. Nil where that isn't known.
+    var conv: String?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var picture: Image?
     @State private var loadedTitle: String?
+    @State private var turned = false
 
     private var isWide: Bool { preview.kind == .page }
 
@@ -31,44 +35,38 @@ struct PreviewCard: View {
         loadedTitle ?? preview.title
     }
 
+    /// What you asked for, on the back.
+    private var request: ChatMessage? {
+        guard let conv, let run = preview.run else { return nil }
+        return store.request(for: run, in: conv)
+    }
+    /// Something with a picture arrives like a postcard; the rest keeps the plain card.
+    private var isPostcard: Bool { picture != nil && request != nil }
+
     var body: some View {
         HStack {
-            Button {
-                open()
-            } label: {
-                VStack(alignment: .leading, spacing: 0) {
-                    thumbnail
-                    details
-                }
-                .frame(maxWidth: isWide ? .infinity : 280, alignment: .leading)
-                .background(.background.secondary)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            front
+                .modifier(Turn(angle: turned ? 180 : 0, side: 0, fades: reduceMotion))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(.separator)
+                    if isPostcard, let request {
+                        back(request)
+                            .modifier(Turn(angle: turned ? 180 : 0, side: 180, fades: reduceMotion))
+                    }
                 }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.accentColor, lineWidth: 3)
-                        .opacity(highlighted ? 1 : 0)
-                }
-                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .contextMenu { menu }
-            // One element that reads like a link in Messages. Folding the picture and the text
-            // into it drops the button's own action, so the card names its actions itself:
-            // VoiceOver's activate opens it, and the actions menu adds Share Link on the Mac.
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text("\(preview.kindName): \(displayTitle)"))
-            .accessibilityValue(Text(preview.checkSummary ?? ""))
-            .accessibilityHint(Text("Opens it in Kip."))
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { open() }
-            .accessibilityActions { accessibilityMenu }
-            #if os(macOS)
-            .help("Open \(displayTitle)")
-            #endif
+                .contextMenu { menu }
+                // One element that reads like a link in Messages, or as what you asked for once
+                // it's turned over. Folding it into one drops the buttons, so the card names its
+                // actions itself: activate opens it, and the actions menu has the rest.
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(turned ? Text("You asked: \(request?.text ?? "")") : Text("\(preview.kindName): \(displayTitle)"))
+                .accessibilityValue(Text(turned ? "" : preview.checkSummary ?? ""))
+                .accessibilityHint(Text("Opens it in Kip."))
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { open() }
+                .accessibilityActions { accessibilityMenu }
+                #if os(macOS)
+                .help("Open \(displayTitle)")
+                #endif
             if !isWide { Spacer(minLength: 0) }
         }
         // Tries again once the Mac is back, so a card shown while offline fills in.
@@ -80,6 +78,80 @@ struct PreviewCard: View {
             guard preview.kind == .page, preview.title == preview.fileName, loadedTitle == nil else { return }
             loadedTitle = await store.htmlTitle(for: preview)
         }
+    }
+
+    private var front: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            thumbnail
+                .clipShape(RoundedRectangle(cornerRadius: isPostcard ? 9 : 0, style: .continuous))
+                .overlay(alignment: .topTrailing) {
+                    if isPostcard {
+                        Stamp(date: preview.date ?? request?.date, isSmall: shortPane || !isWide)
+                            .padding(10)
+                    }
+                }
+                .padding(isPostcard ? 7 : 0)
+            details
+        }
+        .modifier(CardShape(isWide: isWide, highlighted: highlighted))
+        // The buttons on it take their own taps.
+        .onTapGesture { open() }
+    }
+
+    /// Your own words, and who it's from. No address of any kind.
+    private func back(_ request: ChatMessage) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("You asked")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(verbatim: request.text)
+                        .font(.subheadline)
+                        .lineLimit(6)
+                        .multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Stamp(date: preview.date ?? request.date, isSmall: shortPane || !isWide)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    Spacer(minLength: 0)
+                    if let name = store.profile?.displayName, !name.isEmpty {
+                        addressLine(Text(verbatim: name))
+                    }
+                    addressLine(Text("From Kip"))
+                }
+                .frame(width: isWide ? 150 : 100)
+            }
+            .padding(16)
+            .frame(maxHeight: .infinity)
+            HStack {
+                Spacer(minLength: 0)
+                turnButton
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 9)
+        }
+        .modifier(CardShape(isWide: isWide, highlighted: false))
+    }
+
+    private func addressLine(_ text: Text) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            text
+                .font(.footnote.weight(.medium))
+                .lineLimit(1)
+            Divider()
+        }
+    }
+
+    private var turnButton: some View {
+        Button {
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .easeInOut(duration: 0.6)) { turned.toggle() }
+        } label: {
+            Text("Turn Over")
+        }
+        .buttonStyle(PillButton())
     }
 
     private var thumbnail: some View {
@@ -119,13 +191,9 @@ struct PreviewCard: View {
         HStack(spacing: 8) {
             words
             Spacer(minLength: 0)
-            // Looks like a button; the whole card is one.
-            Text("Open")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.fill.tertiary, in: Capsule())
+            if isPostcard { turnButton }
+            Button("Open") { open() }
+                .buttonStyle(PillButton())
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -163,6 +231,9 @@ struct PreviewCard: View {
     @ViewBuilder
     private var menu: some View {
         Button("Open", systemImage: "arrow.up.forward.app") { open() }
+        if isPostcard {
+            Button("Turn Over", systemImage: "arrow.triangle.2.circlepath") { turned.toggle() }
+        }
         #if os(macOS)
         if preview.kind == .page, preview.isProjectBacked, store.canShareLinks {
             Button("Share Link…", systemImage: "link") { opener.share(preview) }
@@ -173,6 +244,9 @@ struct PreviewCard: View {
     /// The menu's other actions, for VoiceOver's actions rotor; Open is the card's own action.
     @ViewBuilder
     private var accessibilityMenu: some View {
+        if isPostcard {
+            Button("Turn over") { turned.toggle() }
+        }
         #if os(macOS)
         if preview.kind == .page, preview.isProjectBacked, store.canShareLinks {
             Button("Share Link…") { opener.share(preview) }
@@ -194,6 +268,121 @@ struct PreviewCard: View {
         #else
         return UIImage(data: data).map(Image.init(uiImage:))
         #endif
+    }
+}
+
+/// One side of a card that turns over: it shows only while it faces you, so the other side is out
+/// of reach of taps as well as out of sight.
+private struct Turn: ViewModifier, Animatable {
+    var angle: Double
+    let side: Double
+    /// With Reduce Motion, one side fades into the other.
+    let fades: Bool
+
+    var animatableData: Double {
+        get { angle }
+        set { angle = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let isFront = side == 0
+        let faces = isFront ? angle < 90 : angle >= 90
+        content
+            .rotation3DEffect(.degrees(fades ? 0 : angle + side), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
+            .opacity(fades ? (isFront ? 1 - angle / 180 : angle / 180) : (faces ? 1 : 0))
+            .allowsHitTesting(faces)
+    }
+}
+
+/// The card's edge and background.
+private struct CardShape: ViewModifier {
+    let isWide: Bool
+    let highlighted: Bool
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: isWide ? .infinity : 280, alignment: .leading)
+            .background(.background.secondary)
+            .background(.background)
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(.separator) }
+            .overlay {
+                shape
+                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                    .opacity(highlighted ? 1 : 0)
+            }
+            .contentShape(shape)
+    }
+}
+
+/// Small and quiet, and still 44 points tall to a finger.
+private struct PillButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.fill.tertiary, in: Capsule())
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            #if os(iOS)
+            .frame(minHeight: 44)
+            #endif
+            .contentShape(Rectangle())
+    }
+}
+
+/// Kip's stamp, with a postmark that says when it was made.
+private struct Stamp: View {
+    let date: Date?
+    let isSmall: Bool
+
+    private var width: CGFloat { isSmall ? 34 : 44 }
+
+    var body: some View {
+        Image("KipMark")
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fill)
+            .frame(width: width, height: width * 1.16)
+            .clipped()
+            .padding(3)
+            .background(.white)
+            .overlay {
+                // The perforated edge.
+                Rectangle()
+                    .strokeBorder(Color.black.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+            }
+            .shadow(color: .black.opacity(0.2), radius: 1.5, y: 1)
+            .rotationEffect(.degrees(2))
+            .overlay(alignment: .bottomLeading) {
+                if let date, !isSmall {
+                    postmark(date)
+                        .offset(x: -30, y: 12)
+                }
+            }
+            .accessibilityHidden(true)
+    }
+
+    private func postmark(_ date: Date) -> some View {
+        VStack(spacing: 0) {
+            Text(date, format: .dateTime.month(.abbreviated).day())
+                .fontWeight(.bold)
+            Text(date, format: .dateTime.hour().minute())
+        }
+        .font(.system(size: 8.5, design: .rounded))
+        .foregroundStyle(.black)
+        .frame(width: 50, height: 50)
+        .overlay { Circle().strokeBorder(.black, lineWidth: 1.2) }
+        .overlay { Circle().inset(by: 5).strokeBorder(.black, lineWidth: 0.8) }
+        // Ink on a light ground, so it reads on a dark picture too.
+        .background(.white.opacity(0.55), in: Circle())
+        .opacity(0.75)
+        .rotationEffect(.degrees(-14))
     }
 }
 

@@ -551,6 +551,11 @@ public struct DemoAgent: AgentService {
                      detail: "GET requests only, for the next hour", created: Self.ago(2), timeoutSecs: 10 * 60),
             Approval(id: "ap_demo_site", kind: .site, title: "Allow Kip to open linkedin.com?",
                      created: Self.ago(3), site: "linkedin.com"),
+            Approval(id: "tc_demo_campsite", kind: .tool, title: "Add a reminder to Apple Reminders", target: "Book the campsite",
+                     tool: "reminders.create", detail: "List: Camping", conv: Self.trip, run: "run_demo_campsite",
+                     created: Self.ago(1), timeoutSecs: 10 * 60,
+                     thing: AskedThing(shape: .reminder, title: "Book the campsite", facts: ["Monday at 9:00 AM", "Camping"]),
+                     deed: Deed(kind: .addReminder, name: "Book the campsite")),
         ]
     }
 

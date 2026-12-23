@@ -341,7 +341,14 @@ struct ConversationView: View {
         var rows: [Row] = []
         var lastDate: Date?
         var worked = Set<String>()
-        for (i, message) in messages.enumerated() {
+        for (i, kept) in messages.enumerated() {
+            var message = kept
+            if let run = message.run, case .record(var record) = message.kind, record.deed != nil {
+                // "Added" only once it's really done, not when you allowed it.
+                let step = store.work(in: conv, run: run).first { $0.id == message.about }
+                record.worked = step.flatMap { $0.finished ? $0.ok : nil }
+                message.kind = .record(record)
+            }
             if let date = message.date, lastDate.map({ date.timeIntervalSince($0) > 15 * 60 }) ?? true {
                 rows.append(.time(date))
             }
@@ -353,7 +360,7 @@ struct ConversationView: View {
                 worked.insert(run)
                 let records = messages.compactMap { m -> DatedRecord? in
                     guard m.run == run, case .record(let record) = m.kind else { return nil }
-                    return DatedRecord(record, date: m.date)
+                    return DatedRecord(record, date: m.date, step: m.about)
                 }
                 if !WorkOutline.rows(store.work(in: conv, run: run), records: records).isEmpty {
                     rows.append(.work(run: run, records: records))
@@ -364,9 +371,10 @@ struct ConversationView: View {
                rows.contains(where: { $0.id == "work-\(run)" }) {
                 continue
             }
-            // What you decided along the way is in that line.
+            // What you decided along the way is in that line, once Kip is done. Until then what
+            // a card became stays where the card was.
             if !message.isBubble, let run = message.run {
-                if run == live { continue }
+                if run == live, case .record(let record) = message.kind, record.deed == nil { continue }
                 if worked.contains(run), rows.contains(where: { $0.id == "work-\(run)" }) {
                     continue
                 }
@@ -483,7 +491,7 @@ struct ConversationView: View {
                 OlderPageLine(preview: card.preview) { found = "preview-\(newest.id)" }
                     .padding(.bottom, 8)
             } else {
-                PreviewCard(preview: card.preview, isUpdate: card.isUpdate, highlighted: found == row.id)
+                PreviewCard(preview: card.preview, isUpdate: card.isUpdate, highlighted: found == row.id, conv: conv)
                     .padding(.bottom, 8)
             }
         case .actions(let message, let bottomPadding, let latest):
@@ -510,8 +518,9 @@ struct ConversationView: View {
                 .id(conv)
                 .padding(.vertical, 6)
         }
-        ForEach(store.approvals(in: conv)) { approval in
-            ApprovalCard(approval: approval)
+        let asks = store.approvals(in: conv)
+        ForEach(asks) { approval in
+            ApprovalCard(approval: approval, bringsKip: approval.id == asks.first?.id)
                 .padding(.vertical, 6)
         }
         ForEach(store.modelOffers(in: conv)) { offer in
@@ -730,7 +739,11 @@ struct RecordLine: View {
 
     var body: some View {
         Label {
-            Text(text)
+            if let deed = record.deed {
+                Text(deed.line(record.outcome, worked: record.worked))
+            } else {
+                Text(text)
+            }
         } icon: {
             Image(systemName: symbol)
                 .frame(width: leading ? 18 : nil)
@@ -765,6 +778,8 @@ struct RecordLine: View {
 
     private var symbol: String {
         switch record.outcome {
+        case .allowed where record.deed != nil && record.worked == nil: return "ellipsis.circle"
+        case .allowed where record.worked == false: return "exclamationmark.circle"
         case .allowed: return "checkmark.circle"
         case .denied, .declined: return "xmark.circle"
         case .unanswered: return "clock"
@@ -873,7 +888,7 @@ private struct FallbackHTMLCard: View {
     var body: some View {
         VStack(spacing: 0) {
             if let preview, preview.path == path {
-                PreviewCard(preview: preview)
+                PreviewCard(preview: preview, conv: conv)
                     .padding(.bottom, 4)
             } else {
                 Color.clear

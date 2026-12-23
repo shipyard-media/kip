@@ -13,7 +13,8 @@ struct WaterlineView: View {
     let conv: String?
     /// One line of text tall: the keyboard is up, or there's little room.
     let isStrip: Bool
-    /// Takes you to the card that waits, when you've scrolled away from it.
+    /// Takes you to the card that waits, when you've scrolled away from it. Nil while the card is
+    /// on screen: then the boat is at the card, bringing the question.
     let onShow: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -70,7 +71,8 @@ struct WaterlineView: View {
             } label: {
                 Water(
                     water: water, at: arrived ? Waterline.arrival : water.position,
-                    opens: opens, isOpen: expanded, isStrip: isStrip, moves: moves
+                    opens: opens, isOpen: expanded, isStrip: isStrip, moves: moves,
+                    boatIsAway: water.state == .needsYou && onShow == nil
                 )
             }
             .buttonStyle(.plain)
@@ -104,6 +106,8 @@ private struct Water: View {
     let isOpen: Bool
     let isStrip: Bool
     let moves: Bool
+    /// It's at the card that waits for you, so there's one boat to look at.
+    let boatIsAway: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -120,10 +124,12 @@ private struct Water: View {
             ZStack(alignment: .bottomLeading) {
                 course(width: width)
                 words(width: width, x: x)
+                    .opacity(boatIsAway ? 0 : 1)
                 KipMark(size: boat, mood: water.state == .working ? .working : .resting, showsTile: false)
                     .rotationEffect(.degrees(water.state == .stuck ? -14 : 0), anchor: .bottom)
                     // The clip leaves clear space under the hull, so it sits a little low.
                     .offset(x: x - boat / 2, y: boat * 0.14)
+                    .opacity(boatIsAway ? 0 : 1)
             }
             .frame(width: width, height: geometry.size.height, alignment: .bottomLeading)
             .animation(reduceMotion ? nil : .easeInOut(duration: 1.4), value: at)
@@ -233,10 +239,8 @@ private struct CourseSteps: View {
     @Environment(ChatStore.self) private var store
     let conv: String
 
-    @State private var height: CGFloat = 0
-
     var body: some View {
-        ScrollView {
+        CappedScroll(maxHeight: 260) {
             VStack(alignment: .leading, spacing: 12) {
                 if let plan = store.visiblePlan(in: conv) {
                     PlanSteps(plan: plan, working: store.isWorking(in: conv))
@@ -251,26 +255,13 @@ private struct CourseSteps: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .background {
-                GeometryReader { geometry in
-                    Color.clear.preference(key: ContentHeight.self, value: geometry.size.height)
-                }
-            }
         }
-        .onPreferenceChange(ContentHeight.self) { height = $0 }
-        // As tall as the steps, up to a point: the conversation stays in view above them.
-        .frame(height: min(max(height, 1), 260))
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.separator)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
-    }
-
-    private struct ContentHeight: PreferenceKey {
-        static let defaultValue: CGFloat = 0
-        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
     }
 }
 

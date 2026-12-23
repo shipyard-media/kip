@@ -268,8 +268,14 @@ public struct Record: Hashable, Sendable {
     public var title: String?
     /// What it was about, when there's one thing: "README.md".
     public var target: String?
+    /// What it was, when Kip has better words for it than the title ("Added … to Reminders").
+    public var deed: Deed?
+    /// Once you allowed it: whether it was done. Nil until Kip knows.
+    public var worked: Bool?
 
-    public init(outcome: Outcome, title: String? = nil, target: String? = nil) {
+    public init(outcome: Outcome, title: String? = nil, target: String? = nil, deed: Deed? = nil, worked: Bool? = nil) {
+        self.deed = deed
+        self.worked = worked
         self.outcome = outcome
         self.title = title
         self.target = target
@@ -346,7 +352,8 @@ public struct ConversationHistory: Decodable, Sendable {
                 // their label alone says what it was.
                 let sandbox = id?.hasPrefix("ap_") ?? false
                 let plain = ToolLabel.approval(tool: sandbox ? nil : tool, label: ToolLabel.isPlaceholder(label) ? nil : label)
-                kind = .record(Record(outcome: outcome, title: plain.title, target: plain.target))
+                kind = .record(Record(outcome: outcome, title: plain.title, target: plain.target,
+                                      deed: sandbox ? nil : Deed(tool: tool, name: plain.target ?? Deed.name(in: label))))
             case "schedule":
                 guard let item = schedule?.value else { return nil }
                 kind = .schedule(item)
@@ -690,8 +697,13 @@ public struct Approval: Identifiable, Hashable, Sendable {
     /// A question's choices, shown as buttons (kip#154). Empty when it has none: then only the
     /// answer field.
     public var options: [String] = []
+    /// What you're saying yes to, drawn as what it is, when Kip knows how (kip#158).
+    public var thing: AskedThing?
+    public var deed: Deed?
 
-    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = []) {
+    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = [], thing: AskedThing? = nil, deed: Deed? = nil) {
+        self.thing = thing
+        self.deed = deed
         self.options = options
         self.id = id
         self.kind = kind
@@ -842,6 +854,7 @@ struct PlanloopApproval: Decodable {
             detail = ask.details.isEmpty ? nil : ask.details.joined(separator: "\n")
         }
         let title = isQuestion ? (question ?? label ?? plain.title) : plain.title
+        let thing = isQuestion ? nil : AskedThing.make(tool: tool, args: args)
         return Approval(
             id: id,
             kind: isQuestion ? .question : .tool,
@@ -857,7 +870,9 @@ struct PlanloopApproval: Decodable {
             options: isQuestion
                 ? (options?.value ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }.prefix(6).map { $0 }
-                : []
+                : [],
+            thing: thing,
+            deed: isQuestion ? nil : Deed(tool: tool, name: plain.target ?? thing?.title ?? Deed.name(in: label))
         )
     }
 }

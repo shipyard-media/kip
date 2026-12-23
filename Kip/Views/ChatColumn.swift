@@ -40,6 +40,34 @@ extension View {
     }
 }
 
+/// Something that may be long, as tall as it is up to a point and scrolling after that, so what's
+/// under it (or the conversation above it) stays in view.
+struct CappedScroll<Content: View>: View {
+    let maxHeight: CGFloat
+    @ViewBuilder var content: Content
+
+    @State private var height: CGFloat = 0
+
+    var body: some View {
+        ScrollView {
+            content
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: ContentHeight.self, value: geometry.size.height)
+                    }
+                }
+        }
+        .onPreferenceChange(ContentHeight.self) { height = $0 }
+        .frame(height: min(max(height, 1), maxHeight))
+        .scrollBounceBehavior(.basedOnSize)
+    }
+}
+
+private struct ContentHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 /// A row of the conversation with Kip's boat beside it, or lined up under one that has it.
 struct KipSide<Content: View>: View {
     let face: KipFace

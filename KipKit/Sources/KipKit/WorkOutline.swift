@@ -4,10 +4,13 @@ import Foundation
 public struct DatedRecord: Hashable, Sendable {
     public var record: Record
     public var date: Date?
+    /// The step it was about, when the agent asked in the middle of one.
+    public var step: String?
 
-    public init(_ record: Record, date: Date? = nil) {
+    public init(_ record: Record, date: Date? = nil, step: String? = nil) {
         self.record = record
         self.date = date
+        self.step = step
     }
 }
 
@@ -73,8 +76,12 @@ public enum WorkOutline {
 
         /// Counted in "4 steps".
         var counts: Bool {
-            if case .steps = content { return true }
-            return false
+            switch content {
+            case .steps: return true
+            // A step you allowed, in the words for what it did.
+            case .record(let record): return record.deed != nil && record.outcome == .allowed
+            case .words: return false
+            }
         }
     }
 
@@ -89,7 +96,15 @@ public enum WorkOutline {
         // Each thing you decided goes after the last step that had started by then, inside the
         // stage that step belongs to. With no times to go by, it goes at the end.
         var decided: [String?: [Record]] = [:]
+        // "Added "Book the campsite" to Reminders" says it all, so it stands in for its step.
+        var asked: [String: Record] = [:]
         for item in records {
+            if item.record.deed != nil, let id = item.step, let step = steps.first(where: { $0.id == id }) {
+                var record = item.record
+                record.worked = step.finished ? step.ok : nil
+                asked[id] = record
+                continue
+            }
             let before = item.date.flatMap { date -> WorkStep? in steps.last { ($0.date).map { $0 <= date } ?? false } }
             decided[before?.id ?? (item.date == nil || steps.isEmpty ? nil : steps.first?.id), default: []].append(item.record)
         }
@@ -113,7 +128,9 @@ public enum WorkOutline {
                 case .note, .thought:
                     if step.hasText { rows.append(Row(id: step.id, content: .words(step))) }
                 case .tool:
-                    if case .steps(var same)? = rows.last?.content, let last = same.last, last.role == .tool,
+                    if let record = asked[step.id] {
+                        rows.append(Row(id: step.id, content: .record(record)))
+                    } else if case .steps(var same)? = rows.last?.content, let last = same.last, last.role == .tool,
                        last.kind == step.kind, step.kind != .other, step.agent == nil, last.agent == nil,
                        step.kind.past(2) != nil {
                         same.append(step)
