@@ -2,6 +2,9 @@
 //
 //   kip-connections mcp contacts|notes|reminders   an MCP server over stdio, one per connection
 //   kip-connections status                         what macOS allows, as JSON; never asks
+//   kip-connections route                          picks a message's route with Apple's
+//                                                  on-device model: {instructions, prompt,
+//                                                  routes} on stdin, {"route": name} out
 //
 // The agent on the Mac starts it for each connection that's on. It holds no keys, opens no
 // network connections, and never asks macOS for access itself: Kip for Mac does that, in the
@@ -9,17 +12,54 @@
 import Foundation
 #if os(macOS)
 import KipKit
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(2)
 }
 
-let usage = "usage: kip-connections mcp contacts|notes|reminders | kip-connections status"
+let usage = "usage: kip-connections mcp contacts|notes|reminders | kip-connections status | kip-connections route"
+
+/// The route Apple's on-device model picks for a message, limited to the names it's given.
+/// planloopd asks this before a message starts (its decision step) and waits only briefly;
+/// nothing leaves the Mac. Exits with an error, and planloopd decides another way, when the
+/// model isn't there: Apple Intelligence off, an older macOS, or a Mac without it.
+func route() async {
+    let input = FileHandle.standardInput.readDataToEndOfFile()
+    guard let object = try? JSONSerialization.jsonObject(with: input) as? [String: Any],
+          let instructions = object["instructions"] as? String,
+          let prompt = object["prompt"] as? String,
+          let routes = object["routes"] as? [String], !routes.isEmpty
+    else { fail("route: expected {instructions, prompt, routes} on stdin") }
+    #if canImport(FoundationModels)
+    if #available(macOS 26.0, *) {
+        guard case .available = SystemLanguageModel.default.availability else { fail("route: the on-device model isn't available") }
+        do {
+            let schema = try GenerationSchema(root: DynamicGenerationSchema(name: "Route", anyOf: routes), dependencies: [])
+            let session = LanguageModelSession(instructions: instructions)
+            let response = try await session.respond(to: prompt, schema: schema, options: GenerationOptions(temperature: 0))
+            let picked = try response.content.value(String.self)
+            guard routes.contains(picked) else { fail("route: no route in the answer") }
+            let out = try JSONSerialization.data(withJSONObject: ["route": picked])
+            FileHandle.standardOutput.write(out)
+            FileHandle.standardOutput.write(Data("\n".utf8))
+            exit(0)
+        } catch {
+            fail("route: \(error.localizedDescription)")
+        }
+    }
+    #endif
+    fail("route: the on-device model needs a newer macOS")
+}
 let args = Array(CommandLine.arguments.dropFirst())
 let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1"
 
 switch args.first {
+case "route":
+    await route()
 case "status":
     var report: [String: JSONValue] = [:]
     for kind in AppleConnections.Kind.allCases {
