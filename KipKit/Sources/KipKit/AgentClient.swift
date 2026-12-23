@@ -131,6 +131,9 @@ public protocol AgentService: Sendable {
         message: CreateConversationMessage?
     ) async throws -> CreatedConversation
     func history(_ conv: String) async throws -> ConversationHistory
+    /// The words behind a reply's steps (its plan, notes and thoughts), by step id. They're not
+    /// part of the history, so opening a conversation stays quick.
+    func stepTexts(run: String) async throws -> [String: String]
     /// Names a conversation; nil or blank goes back to the agent's name for it. Returns the
     /// conversation as it is now.
     func renameConversation(_ conv: String, to title: String?) async throws -> ConversationSummary
@@ -290,6 +293,8 @@ public protocol AgentService: Sendable {
 }
 
 public extension AgentService {
+    func stepTexts(run: String) async throws -> [String: String] { [:] }
+
     func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
         throw AgentError.attachmentsUnsupported
     }
@@ -577,6 +582,15 @@ public struct AgentClient: AgentService {
     public func history(_ conv: String) async throws -> ConversationHistory {
         let safe = try Self.segment(conv)
         return try await get("v1/conversations/\(safe)/messages")
+    }
+
+    public func stepTexts(run: String) async throws -> [String: String] {
+        struct Steps: Decodable { var steps: [Lenient<WorkStep.Row>] }
+        let safe = try Self.segment(run)
+        let found: Steps = try await get("v1/runs/\(safe)/steps")
+        return found.steps.reduce(into: [:]) { texts, row in
+            if let row = row.value, let text = row.text { texts[row.id] = text }
+        }
     }
 
     public func renameConversation(_ conv: String, to title: String?) async throws -> ConversationSummary {

@@ -289,6 +289,8 @@ public struct ConversationHistory: Decodable, Sendable {
     public var previews: [AgentPreview]
     /// What the agent did for each reply, oldest first. Empty from an agent that doesn't say.
     public var work: [WorkStep] = []
+    /// How long each finished reply took. Empty from an agent that doesn't say.
+    public var runTimes: [RunTime] = []
 
     /// A row of the history. Notes the agent sent mid-run, questions you answered and
     /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
@@ -416,7 +418,7 @@ public struct ConversationHistory: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, messages, queued, previews, work
+        case id, messages, queued, previews, work, steps, runs
         case activeRun = "active_run"
         case plan
     }
@@ -433,7 +435,10 @@ public struct ConversationHistory: Decodable, Sendable {
         // One card the app can't read shouldn't hide the conversation.
         previews = (try? c.decodeIfPresent([Lenient<AgentPreview>].self, forKey: .previews))?.compactMap(\.value) ?? []
         let lines = (try? c.decodeIfPresent([Lenient<WorkStep.Line>].self, forKey: .work))?.compactMap(\.value) ?? []
-        work = lines.enumerated().map { $0.element.step(at: $0.offset) }
+        // `steps` says the same and more. An agent that doesn't send it still sends `work`.
+        let steps = (try? c.decodeIfPresent([Lenient<WorkStep.Row>].self, forKey: .steps))?.compactMap(\.value?.step) ?? []
+        work = steps.isEmpty ? lines.enumerated().map { $0.element.step(at: $0.offset) } : steps
+        runTimes = (try? c.decodeIfPresent([Lenient<RunTime>].self, forKey: .runs))?.compactMap(\.value) ?? []
     }
 }
 

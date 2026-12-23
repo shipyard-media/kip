@@ -56,6 +56,9 @@ public enum ToolLabel {
         if verb.contains("fetch") || verb.contains("browse") || name == "web.get" {
             return String(localized: "Reading a web page")
         }
+        if name == "web.search" {
+            return String(localized: "Searching the web")
+        }
         if name.hasPrefix("web.") {
             return String(localized: "Using a website")
         }

@@ -43,6 +43,10 @@ public final class ChatStore {
     public private(set) var activity: [String: String] = [:]
     /// What the agent did in each conversation, reply by reply, oldest first.
     public private(set) var work: [String: [WorkStep]] = [:]
+    /// How long each finished reply took, by run.
+    public private(set) var runTimes: [String: RunTime] = [:]
+    /// The words behind a reply's steps, by run and step: loaded when you open them.
+    public private(set) var stepTexts: [String: [String: String]] = [:]
     /// The steps the agent is working through in each conversation, for its latest request.
     public private(set) var plans: [String: AgentPlan] = [:]
     /// The coding agent working on your project in a conversation, by the name people know it
@@ -313,6 +317,8 @@ public final class ChatStore {
         runErrors = [:]
         limitHits = [:]
         work = [:]
+        runTimes = [:]
+        stepTexts = [:]
         plans = [:]
         modelOffers = [:]
         settingsOffers = [:]
@@ -574,6 +580,8 @@ public final class ChatStore {
         runErrors = [:]
         limitHits = [:]
         work = [:]
+        runTimes = [:]
+        stepTexts = [:]
         plans = [:]
         modelOffers = [:]
         settingsOffers = [:]
@@ -1244,9 +1252,17 @@ public final class ChatStore {
                 // Keep steps of a run that's still going which the history doesn't have yet.
                 work[conv] = done + (work[conv] ?? []).filter { step in !done.contains { $0.id == step.id } }
             }
+            for time in history.runTimes { runTimes[time.run] = time }
         } catch {
             note(error)
         }
+    }
+
+    /// Gets the words behind a reply's steps, for when you open them. Quiet when your Mac can't
+    /// be reached: the steps still show, and this is asked again once it can.
+    public func loadStepTexts(run: String) async {
+        guard let service, let texts = try? await service.stepTexts(run: run) else { return }
+        stepTexts[run] = texts
     }
 
     /// Puts your message in the chat straight away, before anything is sent to your Mac, and
@@ -2087,7 +2103,9 @@ public final class ChatStore {
     /// What the agent is doing right now, if it's in the middle of a step.
     public func currentStep(in conv: String) -> WorkStep? {
         guard let run = activeRuns[conv] else { return nil }
-        return work[conv]?.last { $0.run == run && !$0.finished }
+        let open = (work[conv] ?? []).filter { $0.run == run && !$0.finished }
+        // In a coding job, the stage says it better than each file it touches.
+        return open.last { if case .stage = $0.role { return true } else { return false } } ?? open.last
     }
 
     /// True while the agent is working but hasn't started writing its reply.
@@ -2906,6 +2924,10 @@ public final class ChatStore {
                 closeSegment(run: run, in: conv, byTool: true, duringAgent: agentWasRunning)
             }
             note(step: tool, tc: tc, run: run, target: target, finished: isTerminal, ok: ok, agent: agent, in: conv)
+        case .step(let conv, let step):
+            receive(step, in: conv)
+        case .runTime(_, let time):
+            runTimes[time.run] = time
         case .approval(let approval):
             let known = approvals.first { $0.id == approval.id }
             approvals.removeAll { $0.id == approval.id }
@@ -3640,6 +3662,22 @@ public final class ChatStore {
     static func isQuiet(_ tool: String) -> Bool {
         // A reminder shows as its own card instead.
         tool.hasPrefix("plan.") || tool.hasPrefix("schedule.") || WorkKind(tool: tool) == .ask
+    }
+
+    /// Takes a step as the agent tells it. A `tool` event may have told part of it already.
+    private func receive(_ step: WorkStep, in conv: String) {
+        guard step.role != .tool || !Self.isQuiet(step.tool) else { return }
+        var steps = work[conv] ?? []
+        if let i = steps.lastIndex(where: { $0.id == step.id }) {
+            var step = step
+            step.agent = step.agent ?? steps[i].agent
+            step.finished = step.finished || steps[i].finished
+            step.ok = step.ok ?? steps[i].ok
+            steps[i] = step
+        } else {
+            steps.append(step)
+        }
+        work[conv] = steps
     }
 
     /// Adds a step as it starts, and marks it done when it finishes.

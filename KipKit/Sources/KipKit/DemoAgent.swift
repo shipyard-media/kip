@@ -87,6 +87,7 @@ public struct DemoAgent: AgentService {
     private static let trip = "conv_demo_camping"
     private static let brew = "conv_demo_brew"
     private static let dentist = "conv_demo_dentist"
+    private static let page = "conv_demo_page"
 
     public func health() async throws -> AgentHealth {
         AgentHealth(
@@ -217,6 +218,7 @@ public struct DemoAgent: AgentService {
         [
             ConversationSummary(id: Self.weather, title: "Will it rain on Saturday?", runs: 2, updated: Self.ago(4)),
             ConversationSummary(id: Self.brew, title: "Update everything on the Studio", runs: 1, updated: Self.ago(38), alias: "opus"),
+            ConversationSummary(id: Self.page, title: "Green title for my page", runs: 3, updated: Self.ago(17)),
             ConversationSummary(id: Self.dentist, title: "Find a time for the dentist next week", runs: 1, updated: Self.ago(60 * 5)),
             ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26)),
         ]
@@ -267,6 +269,15 @@ public struct DemoAgent: AgentService {
             lines = [
                 (.user, "run_demo_0", "Find a time for the dentist next week", 60 * 5 + 2),
                 (.assistant, "run_demo_0", "You're free Tuesday after 2 and Thursday morning. Which calendar should the appointment go on?", 60 * 5),
+            ]
+        case Self.page:
+            lines = [
+                (.user, "run_demo_page", "Make the title on my page green, and check it on a phone size too.", 21),
+                (.assistant, "run_demo_page", "The title is green now, and the page still fits on a phone.", 20),
+                (.user, "run_demo_quick", "Which green did you use?", 19),
+                (.assistant, "run_demo_quick", "A deep one, #1F7A3D. It reads well on white.", 18.9),
+                (.user, "run_demo_think", "Would a serif font suit it better?", 17),
+                (.assistant, "run_demo_think", "I'd keep it as it is. The page is mostly numbers, and those line up better in the font it has.", 16.8),
             ]
         default:
             lines = [
@@ -363,7 +374,48 @@ public struct DemoAgent: AgentService {
                 WorkStep(id: "tc_demo_w3", run: "run_demo_0", tool: "memory.search", target: "home town", ok: true, finished: true),
             ]
         }
+        if conv == Self.page {
+            // A bigger job by its stages, a quick answer with no line, and one it thought about.
+            history.work = Self.pageSteps
+            history.runTimes = [
+                RunTime(run: "run_demo_page", state: "success", seconds: 41),
+                RunTime(run: "run_demo_quick", state: "success", seconds: 2),
+                RunTime(run: "run_demo_think", state: "success", seconds: 12),
+            ]
+        }
         return history
+    }
+
+    private static var pageSteps: [WorkStep] {
+        let run = "run_demo_page"
+        func stage(_ id: String, _ stage: WorkStage) -> WorkStep {
+            WorkStep(id: id, run: run, tool: "", ok: true, finished: true, role: .stage(stage))
+        }
+        func tool(_ id: String, _ tool: String, _ target: String, in parent: String) -> WorkStep {
+            WorkStep(id: id, run: run, tool: tool, target: target, ok: true, finished: true, parent: parent)
+        }
+        return [
+            stage("st_plan", .plan),
+            WorkStep(id: "st_plan_note", run: run, tool: "", finished: true, role: .note, parent: "st_plan", hasText: true),
+            stage("st_code", .code),
+            tool("st_code_1", "files.read", "index.html", in: "st_code"),
+            tool("st_code_2", "files.edit", "index.html", in: "st_code"),
+            stage("st_verify", .verify),
+            tool("st_verify_1", "exeat.exec", "npm test", in: "st_verify"),
+            stage("st_review", .review),
+            WorkStep(id: "st_think", run: "run_demo_think", tool: "", finished: true, role: .thought, hasText: true),
+        ]
+    }
+
+    public func stepTexts(run: String) async throws -> [String: String] {
+        switch run {
+        case "run_demo_page":
+            return ["st_plan_note": "Change the color of the title in index.html to a deep green.\n\nLeave the rest of the page alone. Check that the title is green and that the page fits a phone."]
+        case "run_demo_think":
+            return ["st_think": "The page is a table of prices. Most serif fonts use old-style figures, which don't line up in columns. The current font has figures of equal width."]
+        default:
+            return [:]
+        }
     }
 
     public func renameConversation(_ conv: String, to title: String?) async throws -> ConversationSummary {

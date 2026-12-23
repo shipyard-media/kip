@@ -244,7 +244,7 @@ struct ConversationView: View {
         case actions(ChatMessage, bottomPadding: CGFloat, latest: Bool)
         /// What Kip did for a request, with what you allowed along the way, above its reply.
         /// `run` is nil for an optimistic working indicator before the first run receipt arrives.
-        case work(run: String?, records: [Record])
+        case work(run: String?, records: [DatedRecord])
 
         var id: String {
             switch self {
@@ -256,6 +256,16 @@ struct ConversationView: View {
             }
         }
 
+        /// The request it belongs to.
+        var run: String? {
+            switch self {
+            case .time: return nil
+            case .message(let m, _), .actions(let m, _, _): return m.run
+            case .preview(let p): return p.run
+            case .work(let run, _): return run
+            }
+        }
+
         /// Whose side it's on, for Kip's boat.
         var part: KipFace.Part {
             switch self {
@@ -263,6 +273,7 @@ struct ConversationView: View {
             case .work: return .work
             case .preview, .actions: return .kip
             case .message(let m, _):
+                if m.kind == .stopped { return .kip }
                 if !m.isBubble { return .note }
                 return m.role == .user ? .you : .kip
             }
@@ -278,7 +289,12 @@ struct ConversationView: View {
 
     private var placedRows: [PlacedRow] {
         let rows = self.rows
-        return zip(rows, KipFace.places(for: rows.map(\.part))).map(PlacedRow.init)
+        let live = conv.flatMap { store.activeRuns[$0] }
+        return zip(rows, KipFace.places(for: rows.map(\.part))).map { row, face in
+            // While Kip works its boat is at the live line, below the newest text (#147). One
+            // boat at a time: what it has said so far lines up under where the boat will be.
+            PlacedRow(row: row, face: face == .shown && live != nil && row.run == live ? .indented : face)
+        }
     }
 
     /// Messages with a time between any two that are more than 15 minutes apart, as Messages does.
@@ -314,9 +330,9 @@ struct ConversationView: View {
             if let live, !worked.contains(live),
                store.isWaitingFollowUp(message, behind: live, in: messages) {
                 worked.insert(live)
-                let records = messages.compactMap { m -> Record? in
+                let records = messages.compactMap { m -> DatedRecord? in
                     guard m.run == live, case .record(let record) = m.kind else { return nil }
-                    return record
+                    return DatedRecord(record, date: m.date)
                 }
                 rows.append(.work(run: live, records: records))
             }
@@ -330,13 +346,18 @@ struct ConversationView: View {
             if let run = message.run, !worked.contains(run), run != live,
                message.role == .assistant || !message.isBubble {
                 worked.insert(run)
-                let records = messages.compactMap { m -> Record? in
+                let records = messages.compactMap { m -> DatedRecord? in
                     guard m.run == run, case .record(let record) = m.kind else { return nil }
-                    return record
+                    return DatedRecord(record, date: m.date)
                 }
-                if run == live || !records.isEmpty || !store.work(in: conv, run: run).isEmpty {
+                if !WorkOutline.rows(store.work(in: conv, run: run), records: records).isEmpty {
                     rows.append(.work(run: run, records: records))
                 }
+            }
+            // The line says it was stopped, when your Mac says how long Kip worked.
+            if message.kind == .stopped, let run = message.run, store.runTimes[run]?.wasStopped == true,
+               rows.contains(where: { $0.id == "work-\(run)" }) {
+                continue
             }
             // What you decided along the way is in that line.
             if !message.isBubble, let run = message.run {
@@ -356,9 +377,9 @@ struct ConversationView: View {
             if actions { rows.append(.actions(message, bottomPadding: bottomPadding, latest: newest == i)) }
             if deferLiveWorkLine, i == lastSteeredIndex, let live, !worked.contains(live) {
                 worked.insert(live)
-                let records = messages.compactMap { m -> Record? in
+                let records = messages.compactMap { m -> DatedRecord? in
                     guard m.run == live, case .record(let record) = m.kind else { return nil }
-                    return record
+                    return DatedRecord(record, date: m.date)
                 }
                 rows.append(.work(run: live, records: records))
             }

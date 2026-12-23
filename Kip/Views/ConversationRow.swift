@@ -89,7 +89,7 @@ struct ConversationRow: View {
         if store.isCancelling(in: conversation.id) {
             return String(localized: "Stopping\u{2026}")
         }
-        return store.currentStep(in: conversation.id).map { "\($0.present)\u{2026}" } ?? String(localized: "Kip is on it\u{2026}")
+        return store.currentStep(in: conversation.id).map { "\($0.live)\u{2026}" } ?? String(localized: "Kip is on it\u{2026}")
     }
 }
 
