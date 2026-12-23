@@ -259,14 +259,13 @@ struct ConversationView: View {
         guard let conv, var messages = store.messages[conv] else { return [] }
         let waiting = Set(store.approvals(in: conv).map(\.id))
         messages.removeAll { $0.kind == .question && waiting.contains($0.about ?? "") }
-        var lastReply: [String: Int] = [:]
         var lastText: [String: Int] = [:]
         for (i, message) in messages.enumerated() where message.role == .assistant && message.kind != .stopped {
             guard let run = message.run else { continue }
-            lastReply[run] = i
             if ReplySegments.isReplyText(message), !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lastText[run] = i }
         }
         let newest = lastText.values.max()
+        let previewAnchors = ReplySegments.previewAnchors(messages)
         let live = store.activeRuns[conv]
         let lastSteeredIndex: Int? = live.flatMap { active in
             messages.lastIndex { $0.run == active && $0.role == .user && ($0.disposition == .steered || $0.steerState != nil) }
@@ -316,17 +315,19 @@ struct ConversationView: View {
                     continue
                 }
             }
-            if let run = message.run, lastReply[run] == i {
-                for preview in store.previews(in: conv, run: run) {
-                    rows.append(.preview(preview))
-                }
-            }
             let next = i + 1 < messages.count ? messages[i + 1] : nil
             let grouped = message.isBubble && next?.isBubble == true && next?.role == message.role
             let bottomPadding = ReplySegments.bottomPadding(after: message, next: next, groupedWithNext: grouped)
             let finished = message.run != live && message.status != .streaming
             let actions = finished && message.run.map { lastText[$0] == i } == true
             rows.append(.message(message, bottomPadding: bottomPadding, actions: actions, latest: newest == i))
+            // What Kip made for a request comes right after its last reply, below the words
+            // about it, so it's in view at the end of the chat.
+            if let run = previewAnchors[i] {
+                for preview in store.previews(in: conv, run: run) {
+                    rows.append(.preview(preview))
+                }
+            }
             if deferLiveWorkLine, i == lastSteeredIndex, let live, !worked.contains(live) {
                 worked.insert(live)
                 let records = messages.compactMap { m -> Record? in
