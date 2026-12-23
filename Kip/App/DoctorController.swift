@@ -17,6 +17,16 @@ final class DoctorController {
     /// What the last fix did, in plain words, until the next check.
     private(set) var lastResult: String?
     private(set) var isChecking = false
+    /// The first check is done.
+    var hasChecked: Bool { !report.checks.isEmpty }
+
+    /// What's left to set up before the workspace can run, for the setup window. nil when
+    /// nothing is, or it isn't known yet.
+    private(set) var setupStep: WorkspaceSetupStep?
+    /// Kip is working through the setup now.
+    private(set) var isSettingUp = false
+    /// Why the setup stopped, in plain words.
+    private(set) var setupProblem: String?
 
     @ObservationIgnored private weak var services: LocalServicesController?
     @ObservationIgnored private weak var network: PrivateNetworkController?
@@ -36,6 +46,8 @@ final class DoctorController {
     @ObservationIgnored private var settingsPlan: (key: String, plan: PolicyUpgrade.Plan?)?
     @ObservationIgnored private var lastEngine: DoctorMacProbe.EngineReport?
     @ObservationIgnored private var lastAddressInUse = false
+    /// Something under the workspace kept it from starting at the last check.
+    @ObservationIgnored private var engineWasBlocking = false
     private let log = Logger(subsystem: "com.toddw.Kip", category: "Doctor")
 
     /// Automatic restarts allowed in `autoRepairWindow` before Kip asks you instead.
@@ -111,23 +123,25 @@ final class DoctorController {
             default:
                 lastAddressInUse = false
             }
-            if status.state(for: .exeat).isRunning {
-                let engine = await probe.engineReport()
+            if !services.canRunAgent {
+                inputs.engine = .unsupported
+            } else if status.state(for: .exeat) != .running(ownership: .external) {
+                // A workspace someone started outside Kip brings its own.
+                let engine = await probe.engineReport(helper: services.locate(.exeat))
                 lastEngine = engine
-                if let engine {
-                    inputs.engine = engine.running ? .running(engine.kind) : .notRunning(engine.kind)
-                    if engine.kind == .docker, !engine.running, !probe.dockerInstalled {
-                        inputs.engine = .notInstalled
-                    }
-                    if engine.running {
-                        if imageBuilding {
-                            inputs.workspaceImage = .building
-                        } else if let present = await probe.workspaceImagePresent(engine: engine.kind) {
-                            inputs.workspaceImage = present ? .present : .missing(canBuild: probe.workspaceBuildContext != nil)
-                        }
+                inputs.engine = engine?.engine ?? .unknown
+                if inputs.engine == .running {
+                    services.noteEngineRan()
+                    if imageBuilding {
+                        inputs.workspaceImage = .building
+                    } else if let present = await probe.workspaceImagePresent() {
+                        inputs.workspaceImage = present ? .present : .missing(canBuild: probe.workspaceBuildContext != nil)
                     }
                 }
             }
+            setupStep = WorkspaceSetupStep.next(
+                engine: inputs.engine, image: inputs.workspaceImage, startedBefore: services.engineRanBefore
+            )
         }
         inputs.agentsLeftOut = services.exeatPoliciesLeftOut.map { KipDoctor.agentName(forPolicyFile: $0) }
         if !services.isDemo {
@@ -147,11 +161,14 @@ final class DoctorController {
                 inputs.connectionProblem = services.pairingProblem
             }
         }
+        if let store, store.isSetUp, let url = store.address?.url {
+            inputs.usesAnotherMac = !PrivateNetworkAddress.isLocalAgent(url)
+        }
         inputs.network = networkState()
         inputs.autoRepairing = autoRepairing
 
         report = KipDoctor.evaluate(inputs)
-        repairIfNeeded(status)
+        repairIfNeeded(status, engine: inputs.engine)
         await publish()
     }
 
@@ -206,9 +223,27 @@ final class DoctorController {
     /// A helper that kept stopping is paused by the supervisor. Kip waits a little, then
     /// restarts the services once, a few times at most in a quarter of an hour; after that the
     /// Doctor shows Restart and leaves it to you.
-    private func repairIfNeeded(_ status: LocalServicesStatus) {
-        guard !autoRepairing else { return }
+    ///
+    /// The workspace can't start while something under it is missing, so that isn't tried;
+    /// once it's put right, Kip starts the workspace at once.
+    private func repairIfNeeded(_ status: LocalServicesStatus, engine: DoctorInputs.Engine) {
+        guard !autoRepairing, !isSettingUp else { return }
+        let gotReady = engineWasBlocking && engine == .running
+        engineWasBlocking = engine.isBlocking
+        // Between tries, the supervisor starts it by itself soon enough.
+        if gotReady, status.state(for: .exeat) == .stopped || status.state(for: .exeat).hasProblem {
+            autoRepairing = true
+            Task { [weak self] in
+                await self?.services?.restart()
+                self?.autoRepairing = false
+                await self?.check()
+            }
+            return
+        }
+        // A restart also starts Apple's container tool, if it has run here before.
+        let canHelp = !engine.isBlocking || (engine == .notRunning && services?.engineRanBefore == true)
         let gaveUp = DaemonKind.allCases.contains {
+            if $0 == .exeat, !canHelp { return false }
             if case .failed = status.state(for: $0) { return true }
             return false
         }
@@ -268,26 +303,26 @@ final class DoctorController {
             if let store { await services?.connectToThisMac(store: store) }
             return store?.isSetUp == true ? "Kip is connected to this Mac." : nil
         case .startEngine:
-            guard let probe, let kind = lastEngine?.kind else { return nil }
-            guard await probe.startEngine(kind) else {
-                return "Kip couldn\u{2019}t start \(kind.title). Open it yourself, then check again."
-            }
-            if await probe.waitForEngine(kind) {
-                return "\(kind.title) is running."
-            }
-            return "\(kind.title) is starting. It can take a minute the first time."
+            guard let probe else { return nil }
+            return await probe.startEngine(firstTime: true)
+                ? "Apple\u{2019}s container tool is running."
+                : Self.startFailed
         case .getEngine:
-            NSWorkspace.shared.open(DoctorMacProbe.dockerDownload)
+            openEngineDownload()
             return nil
+        case .protectWorkspace:
+            guard let probe, let helper = services?.locate(.exeat) else { return nil }
+            switch await probe.protectWorkspace(helper: helper) {
+            case .on:
+                await services?.restart()
+                return "The workspace\u{2019}s protection is on."
+            case .cancelled:
+                return nil
+            case .failed:
+                return Self.protectFailed
+            }
         case .buildWorkspace:
-            guard let probe, let kind = lastEngine?.kind else { return nil }
-            imageBuilding = true
-            await check()
-            let built = await probe.buildWorkspaceImage(engine: kind)
-            imageBuilding = false
-            return built
-                ? "Kip\u{2019}s workspace is set up."
-                : "Kip couldn\u{2019}t set up its workspace. Check your internet connection and try again."
+            return await buildWorkspace() ? "Kip\u{2019}s workspace is set up." : Self.buildFailed
         case .signInAgent:
             navigator?.settingsTab = .codingAgents
             return nil
@@ -324,6 +359,68 @@ final class DoctorController {
         case .unknown:
             return nil
         }
+    }
+
+    private static let startFailed = "Kip couldn\u{2019}t start Apple\u{2019}s container tool. Check your internet connection and try again."
+    private static let protectFailed = "Kip couldn\u{2019}t turn on the workspace\u{2019}s protection. Try again; the password has to be an administrator\u{2019}s."
+    private static let buildFailed = "Kip couldn\u{2019}t set up its workspace. Check your internet connection and try again."
+
+    private func buildWorkspace() async -> Bool {
+        guard let probe, !imageBuilding else { return false }
+        imageBuilding = true
+        await check()
+        let built = await probe.buildWorkspaceImage()
+        imageBuilding = false
+        return built
+    }
+
+    // MARK: Setting up the workspace
+
+    func openEngineDownload() {
+        NSWorkspace.shared.open(DoctorMacProbe.engineDownload)
+    }
+
+    /// Does what's left of the setup after Apple's container tool is installed, in one go:
+    /// starts it, turns on the protection (macOS asks for the password) and downloads the
+    /// workspace. Stops at the first step that doesn't work and says why.
+    func setUpWorkspace() async {
+        guard !isSettingUp, let probe, let services else { return }
+        isSettingUp = true
+        setupProblem = nil
+        defer { isSettingUp = false }
+
+        await freshCheck()
+        if lastEngine?.engine == .notRunning {
+            guard await probe.startEngine(firstTime: true) else {
+                setupProblem = Self.startFailed
+                return
+            }
+            await freshCheck()
+        }
+        if lastEngine?.engine == .unprotected {
+            guard let helper = services.locate(.exeat) else { return }
+            switch await probe.protectWorkspace(helper: helper) {
+            case .on: break
+            case .cancelled: return
+            case .failed:
+                setupProblem = Self.protectFailed
+                return
+            }
+        }
+        if !services.status.state(for: .exeat).isRunning {
+            await services.restart()
+        }
+        await freshCheck()
+        if setupStep == .workspace, !imageBuilding, await !buildWorkspace() {
+            setupProblem = Self.buildFailed
+        }
+        await freshCheck()
+    }
+
+    /// A check that starts now, after any that's under way, so what it finds is current.
+    private func freshCheck() async {
+        while isChecking { try? await Task.sleep(for: .milliseconds(100)) }
+        await check()
     }
 
     // MARK: Diagnostics
@@ -365,7 +462,7 @@ final class DoctorController {
                 body += "settings update available: \(plan.providers.joined(separator: ", ")) in \(plan.file.lastPathComponent)\n"
             }
             if let engine = lastEngine {
-                body += "container engine: \(engine.kind.rawValue), running: \(engine.running) (\(engine.detail))\n"
+                body += "container tool: \(engine.engine) (\(engine.detail))\n"
             }
             if let configuration = services.configuration {
                 body += "listen: \(configuration.planloopListen)\n"
