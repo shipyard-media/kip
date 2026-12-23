@@ -1,72 +1,7 @@
 import KipKit
 import SwiftUI
 
-/// What Kip did for one reply, as a single line above it: "Worked for 40 seconds · 4 steps".
-/// Tap it to see every step in order, with Kip's notes and what you allowed. While Kip works,
-/// the water above the message field says what it's doing instead (`WaterlineView`).
-struct WorkLine: View {
-    @Environment(ChatStore.self) private var store
-    let conv: String
-    let run: String
-    /// What became of things Kip asked your OK for during this reply.
-    var records: [DatedRecord] = []
-
-    @State private var expanded = false
-
-    /// The same boat, in the same place, as beside a reply with no work line.
-    static let markSize = ChatColumn.mark
-
-    var body: some View {
-        let steps = store.work(in: conv, run: run)
-        let rows = WorkOutline.rows(steps, records: records)
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.snappy) { expanded.toggle() }
-            } label: {
-                summary(rows, steps: steps)
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint(expanded ? Text("Hides the steps") : Text("Shows each step"))
-
-            if expanded, !rows.isEmpty {
-                StepList(rows: rows, run: run)
-                    .padding(.leading, Self.markSize + ChatColumn.gap)
-                    .padding(.top, 8)
-                    .transition(.opacity)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func summary(_ rows: [WorkOutline.Row], steps: [WorkStep]) -> some View {
-        HStack(spacing: ChatColumn.gap) {
-            KipMark(size: Self.markSize, showsTile: false)
-            let words = FinishedWork.text(rows: rows, steps: steps, time: store.runTimes[run])
-                ?? String(localized: "Thought it over")
-            // Never wraps: with large text on an iPhone, only its first part stays.
-            ViewThatFits(in: .horizontal) {
-                Text(words)
-                Text(words.components(separatedBy: " \u{00B7} ").first ?? words)
-            }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .monospacedDigit()
-            .lineLimit(1)
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .rotationEffect(.degrees(expanded ? 90 : 0))
-                .accessibilityHidden(true)
-            Spacer(minLength: 0)
-        }
-        #if os(iOS)
-        .frame(minHeight: 44)
-        #endif
-        .contentShape(Rectangle())
-    }
-}
-
-/// The steps behind a work line, or opened from the water, in order: each with its symbol and
+/// The steps behind the line at the end of a reply, in order: each with its symbol and
 /// what it was about, what happened inside a stage lined up under it, and the words behind a
 /// note or a thought.
 struct StepList: View {

@@ -6,16 +6,6 @@ import SwiftUI
 /// On iPhone the screen is narrower than the column, so nothing changes there.
 enum ChatColumn {
     static let width: CGFloat = 700
-    /// Kip's boat, left of what it says: larger than the old 24 pt tile, so its rocking and
-    /// smoke are easy to see. The clip is 288 px square, so it stays crisp at 3x.
-    static let mark: CGFloat = 40
-    /// Between the boat and the words. The boat has clear space around it already, and an
-    /// iPhone has none to spare.
-    #if os(macOS)
-    static let gap: CGFloat = 10
-    #else
-    static let gap: CGFloat = 4
-    #endif
 }
 
 private struct ShortPaneKey: EnvironmentKey {
@@ -66,33 +56,4 @@ struct CappedScroll<Content: View>: View {
 private struct ContentHeight: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-/// A row of the conversation with Kip's boat beside it, or lined up under one that has it.
-struct KipSide<Content: View>: View {
-    let face: KipFace
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        switch face {
-        case .none:
-            content
-        case .shown, .indented:
-            HStack(alignment: .top, spacing: ChatColumn.gap) {
-                Group {
-                    if face == .shown {
-                        KipMark(size: ChatColumn.mark, showsTile: false)
-                            // The boat's own clear space, so its deck sits by the first line.
-                            .padding(.top, -10)
-                    } else {
-                        Color.clear.frame(height: 1)
-                    }
-                }
-                .frame(width: ChatColumn.mark)
-                VStack(alignment: .leading, spacing: 0) {
-                    content
-                }
-            }
-        }
-    }
 }

@@ -13,13 +13,12 @@ struct WelcomeView: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
-    @ScaledMetric(relativeTo: .largeTitle) private var markSize: CGFloat = 104
+    @ScaledMetric(relativeTo: .largeTitle) private var markSize: CGFloat = 52
 
     var body: some View {
         ScrollView {
             VStack(spacing: 22) {
-                KipMark(size: markSize, animatedWhenResting: true)
-                    .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+                KipMark(size: markSize)
                     .padding(.top, 8)
 
                 VStack(spacing: 6) {

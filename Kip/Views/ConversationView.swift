@@ -33,17 +33,6 @@ struct ConversationView: View {
     @State private var settledLoad: Int?
     private var historyLoad: Int { conv.flatMap { store.historyLoads[$0] } ?? 0 }
     private var isOpening: Bool { settledLoad != historyLoad }
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.verticalSizeClass) private var heightClass
-    @Environment(\.dynamicTypeSize) private var textSize
-    private var narrow: Bool { sizeClass == .compact }
-    /// The water is one line of text tall while you type, so it never takes your typing room.
-    private var lowWater: Bool { composing || heightClass == .compact || textSize.isAccessibilitySize }
-    #else
-    private let narrow = false
-    private let lowWater = false
-    #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Counts replies Kip finished while you watched, for the tap on iPhone.
     @State private var finishedReplies = 0
@@ -59,19 +48,25 @@ struct ConversationView: View {
                     // pane, so the scroll view's top edge (and on the Mac, the line drawn there) stays
                     // under the toolbar instead of crossing the pane where the messages start.
                     VStack(spacing: 0) {
-                        let rows = placedRows
+                        let rows = self.rows
+                        let live = conv.flatMap(store.liveLine(in:))
+                        let newestFoot = rows.last(where: \.isFoot)?.id
                         // Scrolled up while the history comes in again: nothing moves.
                         let older = newest.older(of: rows.count, isOpening: isOpening && atBottom)
                         VStack(spacing: 0) {
                             if older > 0 {
                                 LazyVStack(spacing: 0) {
-                                    ForEach(rows.prefix(older)) { placedRow($0) }
+                                    ForEach(rows.prefix(older)) { placedRow($0, newestFoot: newestFoot, isLive: live != nil) }
                                 }
                             }
                             VStack(spacing: 0) {
-                                ForEach(rows.dropFirst(older)) { placedRow($0) }
+                                ForEach(rows.dropFirst(older)) { placedRow($0, newestFoot: newestFoot, isLive: live != nil) }
                                 if let conv {
                                     footer(for: conv)
+                                    if let live {
+                                        LiveFoot(line: live, conv: conv)
+                                            .padding(.vertical, 4)
+                                    }
                                 }
                                 Color.clear
                                     .frame(height: 1)
@@ -144,23 +139,19 @@ struct ConversationView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                WaterlineView(conv: conv, isStrip: lowWater, onShow: atBottom ? nil : showWaiting)
-                Composer(text: draftBinding, fieldKey: composerInstance, draftKey: draftKey, attachments: $attachments, canAttach: store.canAttach,
-                         isWorking: conv.map(store.isWorking(in:)) ?? false,
-                         isCancelling: conv.map(store.isCancelling(in:)) ?? false,
-                         focus: $composing) {
-                    send()
-                } onStop: {
-                    guard let conv else { return }
-                    Task { await store.stopRun(in: conv) }
-                } onAttach: { items in
-                    attach(items)
-                }
-                .environment(\.dictationOwner, conv ?? "new")
-                .disabled(!store.isSetUp)
+            Composer(text: draftBinding, fieldKey: composerInstance, draftKey: draftKey, attachments: $attachments, canAttach: store.canAttach,
+                     isWorking: conv.map(store.isWorking(in:)) ?? false,
+                     isCancelling: conv.map(store.isCancelling(in:)) ?? false,
+                     focus: $composing) {
+                send()
+            } onStop: {
+                guard let conv else { return }
+                Task { await store.stopRun(in: conv) }
+            } onAttach: { items in
+                attach(items)
             }
-            .modifier(SeaBackground())
+            .environment(\.dictationOwner, conv ?? "new")
+            .disabled(!store.isSetUp)
         }
         // Drop photos and files anywhere in the conversation to add them to your message.
         .onDrop(of: [.fileURL, .image, .movie], isTargeted: $dropping) { providers in
@@ -291,64 +282,22 @@ struct ConversationView: View {
         case message(ChatMessage, bottomPadding: CGFloat, folds: Bool)
         /// Something the agent made, just after what it said about it.
         case preview(PageCards.Card)
-        /// Under the last thing Kip said for a request: Copy, Try Again and the thumbs.
-        /// `latest` when it's the conversation's newest reply.
-        case actions(ChatMessage, bottomPadding: CGFloat, latest: Bool)
-        /// What Kip did for a request, with what you allowed along the way, above its reply.
-        case work(run: String, records: [DatedRecord])
+        /// The end of what Kip did for a request: how long it worked, with its steps and what you
+        /// allowed along the way, and the buttons for its last words, if it had any.
+        case foot(run: String, records: [DatedRecord], message: ChatMessage?, bottomPadding: CGFloat)
 
         var id: String {
             switch self {
             case .time(let date): return "time-\(date.timeIntervalSince1970)"
             case .message(let m, _, _): return m.id
             case .preview(let card): return "preview-\(card.preview.id)"
-            case .actions(let m, _, _): return "actions-\(m.id)"
-            case .work(let run, _): return "work-\(run)"
+            case .foot(let run, _, _, _): return "foot-\(run)"
             }
         }
 
-        /// A finished page, on a card as wide as the column has room for.
-        var isPage: Bool {
-            if case .preview(let card) = self { return card.preview.kind == .page && card.newest == nil }
+        var isFoot: Bool {
+            if case .foot = self { return true }
             return false
-        }
-
-        /// The request it belongs to.
-        var run: String? {
-            switch self {
-            case .time: return nil
-            case .message(let m, _, _), .actions(let m, _, _): return m.run
-            case .preview(let card): return card.preview.run
-            case .work(let run, _): return run
-            }
-        }
-
-        /// Whose side it's on, for Kip's boat.
-        var part: KipFace.Part {
-            switch self {
-            case .time: return .time
-            case .work: return .work
-            case .preview, .actions: return .kip
-            case .message(let m, _, _):
-                if m.kind == .stopped { return .kip }
-                if !m.isBubble { return .note }
-                return m.role == .user ? .you : .kip
-            }
-        }
-    }
-
-    /// A row, and whether Kip's boat goes beside it.
-    private struct PlacedRow: Identifiable {
-        let row: Row
-        let face: KipFace
-        var id: String { row.id }
-    }
-
-    private var placedRows: [PlacedRow] {
-        let rows = self.rows
-        return zip(rows, KipFace.places(for: rows.map(\.part))).map { row, face -> PlacedRow in
-            // An iPhone has no width to spare: a page goes under the boat too.
-            PlacedRow(row: row, face: narrow && row.isPage && face == .indented ? .none : face)
         }
     }
 
@@ -364,12 +313,25 @@ struct ConversationView: View {
             guard let run = message.run else { continue }
             if ReplySegments.isReplyText(message), !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lastText[run] = i }
         }
-        let newest = lastText.values.max()
         let previewAnchors = ReplySegments.previewAnchors(messages)
         let live = store.activeRuns[conv]
+        // Kip's side of a finished request ends with one line on what it did, under the last
+        // thing it said, made or asked. While Kip works, the line at the end of the chat says it.
+        var ends: [String: Int] = [:]
+        for (i, message) in messages.enumerated() where message.role == .assistant || !message.isBubble {
+            if let run = message.run, run != live { ends[run] = i }
+        }
+        // Only a request with something to open has the line's words.
+        var worked: [String: [DatedRecord]] = [:]
+        for run in ends.keys {
+            let records = messages.compactMap { m -> DatedRecord? in
+                guard m.run == run, case .record(let record) = m.kind else { return nil }
+                return DatedRecord(record, date: m.date, step: m.about)
+            }
+            if !WorkOutline.rows(store.work(in: conv, run: run), records: records).isEmpty { worked[run] = records }
+        }
         var rows: [Row] = []
         var lastDate: Date?
-        var worked = Set<String>()
         for (i, kept) in messages.enumerated() {
             var message = kept
             if let run = message.run, case .record(var record) = message.kind, record.deed != nil {
@@ -382,51 +344,45 @@ struct ConversationView: View {
                 rows.append(.time(date))
             }
             if let date = message.date { lastDate = date }
-            // Kip's side of a finished request starts with one line on what it did. While Kip is
-            // still working, the water above the message field says it instead.
-            if let run = message.run, !worked.contains(run), run != live,
-               message.role == .assistant || !message.isBubble {
-                worked.insert(run)
-                let records = messages.compactMap { m -> DatedRecord? in
-                    guard m.run == run, case .record(let record) = m.kind else { return nil }
-                    return DatedRecord(record, date: m.date, step: m.about)
-                }
-                if !WorkOutline.rows(store.work(in: conv, run: run), records: records).isEmpty {
-                    rows.append(.work(run: run, records: records))
-                }
-            }
-            // The line says it was stopped, when your Mac says how long Kip worked.
-            if message.kind == .stopped, let run = message.run, store.runTimes[run]?.wasStopped == true,
-               rows.contains(where: { $0.id == "work-\(run)" }) {
-                continue
-            }
-            // What you decided along the way is in that line, once Kip is done. Until then what
-            // a card became stays where the card was.
-            if !message.isBubble, let run = message.run {
-                if run == live, case .record(let record) = message.kind, record.deed == nil { continue }
-                if worked.contains(run), rows.contains(where: { $0.id == "work-\(run)" }) {
-                    continue
-                }
-            }
+
             let next = i + 1 < messages.count ? messages[i + 1] : nil
             let grouped = message.isBubble && next?.isBubble == true && next?.role == message.role
             let bottomPadding = ReplySegments.bottomPadding(after: message, next: next, groupedWithNext: grouped)
-            let finished = message.run != live && message.status != .streaming
-            let actions = finished && message.run.map { lastText[$0] == i } == true
-            let cards = message.run.map { PageCards.cards(for: $0, in: store.previews[conv] ?? []) } ?? []
-            // What Kip made comes right after its last reply, below the words about it.
-            let made = previewAnchors[i] == nil ? [] : cards
-            // Folded from the start, so nothing you were reading goes away when Kip finishes.
-            let folds = message.run.map { lastText[$0] == i } == true && PageCards.foldsReply(cards)
-            rows.append(.message(message, bottomPadding: actions || !made.isEmpty ? 6 : bottomPadding, folds: folds))
-            rows.append(contentsOf: made.map(Row.preview))
-            if actions { rows.append(.actions(message, bottomPadding: bottomPadding, latest: newest == i)) }
+            var foot: Row?
+            if let run = message.run, ends[run] == i {
+                let words = lastText[run].map { messages[$0] }.flatMap { $0.status == .streaming ? nil : $0 }
+                if words != nil || worked[run] != nil {
+                    foot = .foot(run: run, records: worked[run] ?? [], message: words, bottomPadding: bottomPadding)
+                }
+            }
+            if !isInFoot(message, live: live, worked: worked) {
+                let cards = message.run.map { PageCards.cards(for: $0, in: store.previews[conv] ?? []) } ?? []
+                // What Kip made comes right after its last reply, below the words about it.
+                let made = previewAnchors[i] == nil ? [] : cards
+                // Folded from the start, so nothing you were reading goes away when Kip finishes.
+                let folds = message.run.map { lastText[$0] == i } == true && PageCards.foldsReply(cards)
+                rows.append(.message(message, bottomPadding: foot != nil || !made.isEmpty ? 6 : bottomPadding, folds: folds))
+                rows.append(contentsOf: made.map(Row.preview))
+            }
+            if let foot { rows.append(foot) }
         }
         // Shown while the agent is still working, before it says anything about it.
         for preview in store.previewsWithoutReply(in: conv) {
             rows.append(.preview(PageCards.Card(preview: preview)))
         }
         return rows
+    }
+
+    /// Whether the line at the end of the request says it already, or will once Kip is done.
+    private func isInFoot(_ message: ChatMessage, live: String?, worked: [String: [DatedRecord]]) -> Bool {
+        guard let run = message.run else { return false }
+        // It says it was stopped, when your Mac says how long Kip worked.
+        if message.kind == .stopped { return worked[run] != nil && store.runTimes[run]?.wasStopped == true }
+        guard !message.isBubble else { return false }
+        // What you decided along the way. Until Kip is done, what a card became stays where the
+        // card was.
+        if run == live, case .record(let record) = message.kind { return record.deed == nil }
+        return worked[run] != nil
     }
 
     /// Whether this is the last time its reminder went off.
@@ -441,21 +397,24 @@ struct ConversationView: View {
         return store.messages[conv]?.last(where: \.isScheduleCard)?.id
     }
 
-    private func placedRow(_ placed: PlacedRow) -> some View {
-        KipSide(face: placed.face) {
-            rowView(placed.row)
+    /// A row across the whole column. Kip's boat is only on the end of the newest reply, and not
+    /// while the line at the end of the chat has it.
+    private func placedRow(_ row: Row, newestFoot: String?, isLive: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            rowView(row, isNewest: row.id == newestFoot, hasBoat: row.id == newestFoot && !isLive)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// The chat has opened, or you've taken over: from now on what's on screen stays put.
     private func settle() {
         guard isOpening else { return }
-        if atBottom { newest.settle(total: placedRows.count) }
+        if atBottom { newest.settle(total: rows.count) }
         settledLoad = historyLoad
     }
 
     @ViewBuilder
-    private func rowView(_ row: Row) -> some View {
+    private func rowView(_ row: Row, isNewest: Bool, hasBoat: Bool) -> some View {
         switch row {
         case .time(let date):
             TimeHeader(date: date)
@@ -529,24 +488,17 @@ struct ConversationView: View {
                     }
                 }
             }
-        case .work(let run, let records):
-            if let conv {
-                WorkLine(conv: conv, run: run, records: records)
-                    .padding(.top, 2)
-                    .padding(.bottom, 10)
-            }
         case .preview(let card):
             if let newest = card.newest {
                 OlderPageLine(preview: card.preview) { found = "preview-\(newest.id)" }
                     .padding(.bottom, 8)
             } else {
-                PreviewCard(preview: card.preview, isUpdate: card.isUpdate, highlighted: found == row.id, conv: conv)
+                PreviewCard(preview: card.preview, isUpdate: card.isUpdate, highlighted: found == row.id)
                     .padding(.bottom, 8)
             }
-        case .actions(let message, let bottomPadding, let latest):
-            if let conv, let run = message.run {
-                ReplyActions(message: message, conv: conv, run: run, alwaysShown: latest)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        case .foot(let run, let records, let message, let bottomPadding):
+            if let conv {
+                ReplyFoot(conv: conv, run: run, records: records, message: message, isNewest: isNewest, hasBoat: hasBoat)
                     .padding(.bottom, bottomPadding)
             }
         }
@@ -567,9 +519,8 @@ struct ConversationView: View {
                 .id(conv)
                 .padding(.vertical, 6)
         }
-        let asks = store.approvals(in: conv)
-        ForEach(asks) { approval in
-            ApprovalCard(approval: approval, bringsKip: approval.id == asks.first?.id)
+        ForEach(store.approvals(in: conv)) { approval in
+            ApprovalCard(approval: approval)
                 .padding(.vertical, 6)
         }
         ForEach(store.modelOffers(in: conv)) { offer in
@@ -586,11 +537,6 @@ struct ConversationView: View {
                 .id("timed-out-\(approval.id)")
                 .padding(.vertical, 6)
         }
-    }
-
-    /// Goes to the card that waits for you.
-    private func showWaiting() {
-        found = conv.flatMap { store.approvals(in: $0).first?.id }
     }
 
     /// Changes whenever something new should scroll into view.
@@ -874,8 +820,8 @@ struct TimeHeader: View {
 }
 
 /// When a request couldn't be finished: what happened in plain words, a way to try again,
-/// and the agent's own message out of the way under Details. It's Kip telling you, on its own
-/// side with its boat tipped over a little, so it's no louder than a reply.
+/// and the agent's own message out of the way under Details. It's Kip telling you, so it's no
+/// louder than a reply.
 struct RunErrorCard: View {
     @Environment(ChatStore.self) private var store
     let error: String
@@ -886,45 +832,39 @@ struct RunErrorCard: View {
     @State private var showingDetails = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: ChatColumn.gap) {
-            KipMark(size: ChatColumn.mark, showsTile: false)
-                .rotationEffect(.degrees(-14), anchor: .bottom)
-                .padding(.top, -8)
-            VStack(alignment: .leading, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Kip couldn\u{2019}t finish that")
-                    // What happened and what to do, when sending it again wouldn't help (#146).
-                    Text(retryHelps ? String(localized: "You can send it again, or say it a different way.") : error)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                if retryHelps {
-                    HStack(spacing: 12) {
-                        if let run = lastRequestRun {
-                            Button("Try Again", systemImage: "arrow.clockwise") {
-                                Task { await store.tryAgain(run: run, in: conv) }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Kip couldn\u{2019}t finish that")
+                // What happened and what to do, when sending it again wouldn't help (#146).
+                Text(retryHelps ? String(localized: "You can send it again, or say it a different way.") : error)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            if retryHelps {
+                HStack(spacing: 12) {
+                    if let run = lastRequestRun {
+                        Button("Try Again", systemImage: "arrow.clockwise") {
+                            Task { await store.tryAgain(run: run, in: conv) }
                         }
-                        Button(showingDetails ? "Hide Details" : "Details") {
-                            withAnimation(.snappy) { showingDetails.toggle() }
-                        }
-                        .buttonStyle(.borderless)
-                        .font(.footnote)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
-                }
-                if showingDetails && retryHelps {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        #if os(macOS)
-                        .textSelection(.enabled)
-                        #endif
+                    Button(showingDetails ? "Hide Details" : "Details") {
+                        withAnimation(.snappy) { showingDetails.toggle() }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.footnote)
                 }
             }
-            .padding(.horizontal, 4)
+            if showingDetails && retryHelps {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    #if os(macOS)
+                    .textSelection(.enabled)
+                    #endif
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -953,7 +893,7 @@ private struct FallbackHTMLCard: View {
     var body: some View {
         VStack(spacing: 0) {
             if let preview, preview.path == path {
-                PreviewCard(preview: preview, conv: conv)
+                PreviewCard(preview: preview)
                     .padding(.bottom, 4)
             } else {
                 Color.clear

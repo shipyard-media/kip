@@ -438,7 +438,7 @@ public struct DemoAgent: AgentService {
     }
 
     /// `KIP_DEMO_WORK=1`: a coding job goes by its stages in "Green title for my page", to see the
-    /// boat cross the water without a real job.
+    /// line at the end of the chat without a real job.
     private static var showsWork: Bool { ProcessInfo.processInfo.environment["KIP_DEMO_WORK"] == "1" }
 
     private static var workedExample: [(Double, AgentEvent)] {

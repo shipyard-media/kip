@@ -9,10 +9,7 @@ struct ApprovalCard: View {
     let approval: Approval
     /// In the Approvals list, a link back to the conversation it came from.
     var showsConversation = false
-    /// In a conversation, Kip's boat leans over the top of the card.
-    var bringsKip = false
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var answer = ""
     @State private var working = false
     @State private var showingDetails = false
@@ -21,9 +18,14 @@ struct ApprovalCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 if let deed = approval.deed {
-                    Text(verbatim: deed.question)
-                        .font(.headline)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "hand.raised")
+                            .foregroundStyle(.tint)
+                            .accessibilityHidden(true)
+                        Text(verbatim: deed.question)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.headline)
                 } else {
                     Label {
                         Text(kindTitle)
@@ -163,21 +165,10 @@ struct ApprovalCard: View {
         }
         .padding(14)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        // Solid, so the boat behind the card shows only above it.
-        .background(.background, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(.separator.opacity(0.6))
         }
-        .background(alignment: .topLeading) {
-            if bringsKip {
-                KipMark(size: 64, showsTile: false)
-                    .rotationEffect(.degrees(6), anchor: .bottom)
-                    .offset(x: 16, y: -46)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .padding(.top, bringsKip ? 44 : 0)
     }
 
     @ViewBuilder private var allowButtons: some View {

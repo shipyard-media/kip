@@ -53,8 +53,9 @@ struct Composer: View {
         .animation(.snappy, value: attachments.map(\.id))
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        // Under the conversation's column. The bar behind it is the water's (`SeaBackground`).
+        // Under the conversation's column, on a bar as wide as the window.
         .chatColumn()
+        .modifier(BarBackground())
         #if os(iOS)
         .sensoryFeedback(.impact(weight: .light), trigger: sends)
         #endif
@@ -248,5 +249,21 @@ private struct FieldBackground: ViewModifier {
                 RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous)
                     .strokeBorder(.separator)
             }
+    }
+}
+
+/// Before Liquid Glass, the composer sits on a bar like a toolbar's; with it, the scroll view's
+/// edge effect does that job.
+private struct BarBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, macOS 26, *) {
+            content
+        } else {
+            content.background(.bar)
+        }
+        #else
+        content.background(.bar)
+        #endif
     }
 }

@@ -81,7 +81,7 @@ struct StoryCard: View {
     }
 }
 
-/// The cover, drawn from the title in one of a few sets of colors, with Kip's boat on it.
+/// The cover, drawn from the title on a plain color, one of a few.
 struct StoryCover: View {
     let story: Story
 
@@ -96,21 +96,18 @@ struct StoryCover: View {
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            ZStack(alignment: .bottom) {
+            ZStack(alignment: .topLeading) {
                 LinearGradient(colors: Self.skies[story.cover(of: Self.skies.count)], startPoint: .top, endPoint: .bottom)
-                Rectangle()
-                    .fill(.white.opacity(0.18))
-                    .frame(height: size.height * 0.16)
-                KipMark(size: size.width * 0.52, showsTile: false)
-                    .padding(.bottom, size.height * 0.07)
                 Text(story.title)
                     .font(.system(size: size.width * 0.115, weight: .semibold, design: .serif))
                     .minimumScaleFactor(0.6)
-                    .multilineTextAlignment(.center)
+                    .multilineTextAlignment(.leading)
                     .foregroundStyle(.white)
-                    .lineLimit(4)
-                    .padding(size.width * 0.09)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .lineLimit(6)
+                    .padding(.vertical, size.width * 0.12)
+                    .padding(.leading, size.width * 0.13)
+                    .padding(.trailing, size.width * 0.08)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 // The fold of the spine.
                 Rectangle()
                     .fill(.black.opacity(0.14))

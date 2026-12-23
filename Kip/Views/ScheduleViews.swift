@@ -15,6 +15,9 @@ struct ScheduleCard: View {
 
     @State private var working = false
 
+    /// Changes when the last hour begins, so a card left open starts to count.
+    @State private var now = Date.now
+
     /// The item as it is now. Once the list has been read and no longer has it (it ended
     /// more than a week ago), an old card doesn't look active again or offer Cancel.
     private var current: ScheduledItem {
@@ -65,10 +68,9 @@ struct ScheduleCard: View {
                 Divider()
                 NotificationOffer(offer: offer)
             }
-            if current.isActive {
-                SailStrip(item: current)
-                    .padding(.horizontal, -14)
-                    .padding(.bottom, -14)
+            // The time left, in its last hour. Before that the day and time say it.
+            if current.isActive, case .counting(let end) = ReminderClock.phase(of: current, now: now) {
+                ReminderCountdown(from: min(now, end), to: end)
             }
         }
         .padding(14)
@@ -80,6 +82,14 @@ struct ScheduleCard: View {
                 .strokeBorder(.separator.opacity(0.6))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: current.next) {
+            now = .now
+            guard let next = current.next else { return }
+            let wait = next.addingTimeInterval(-ReminderClock.lastStretch).timeIntervalSinceNow
+            guard wait > 0 else { return }
+            try? await Task.sleep(for: .seconds(wait + 0.5))
+            if !Task.isCancelled { now = .now }
+        }
     }
 
     private var symbol: String {
@@ -158,112 +168,38 @@ private struct NotificationOffer: View {
     }
 }
 
-/// The water at the foot of a reminder's card: Kip sails toward a flag as the time gets close.
-/// In the last hour it counts down; before that it's still, with nothing to redraw.
-struct SailStrip: View {
-    let item: ScheduledItem
+/// The time left on a reminder's card, in large numbers.
+private struct ReminderCountdown: View {
+    let start: Date
+    let end: Date
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Changes when the last hour begins, so a card left open starts to count.
-    @State private var now = Date.now
-
-    static let height: CGFloat = 50
-
-    var body: some View {
-        Group {
-            switch ReminderSail.phase(of: item, now: now) {
-            case .sailing(let end):
-                TimelineView(.periodic(from: .now, by: reduceMotion ? 60 : 1)) { context in
-                    water(at: ReminderSail.progress(of: item, now: context.date), rung: false) {
-                        // Past its time, until the news of it comes: no count of zero.
-                        if end > context.date {
-                            Text("in \(Text(timerInterval: context.date...end, countsDown: true))")
-                        }
-                    }
-                }
-            case .rung:
-                water(at: 1, rung: true) { EmptyView() }
-            case .waiting, .over:
-                water(at: 0, rung: false) { EmptyView() }
-            }
-        }
-        .task(id: item.next) {
-            now = .now
-            guard let next = item.next else { return }
-            let wait = next.addingTimeInterval(-ReminderSail.lastStretch).timeIntervalSinceNow
-            guard wait > 0 else { return }
-            try? await Task.sleep(for: .seconds(wait + 0.5))
-            if !Task.isCancelled { now = .now }
-        }
+    init(from start: Date, to end: Date) {
+        self.start = start
+        self.end = end
     }
 
-    private func water<Words: View>(at progress: Double, rung: Bool, @ViewBuilder words: () -> Words) -> some View {
-        let words = words()
-        return GeometryReader { geometry in
-            let width = geometry.size.width
-            let x = width * (0.1 + 0.72 * progress)
-            ZStack(alignment: .bottomLeading) {
-                Rectangle()
-                    .fill(Color.accentColor.opacity(0.18))
-                    .frame(height: 17)
-                Flag(waves: rung && !reduceMotion)
-                    .offset(x: width * 0.92 - 4, y: -12)
-                words
-                    .font(.footnote.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    // On the side of the boat with more room.
-                    .frame(width: max(0, progress < 0.5 ? width * 0.86 - x - 26 : x - 38), alignment: progress < 0.5 ? .leading : .trailing)
-                    .offset(x: progress < 0.5 ? x + 26 : 12, y: -20)
-                KipMark(size: 40, showsTile: false)
-                    .offset(x: x - 20, y: -6)
-                    .animation(reduceMotion ? nil : .linear(duration: 1), value: progress)
+    var body: some View {
+        TimelineView(.explicit([start, end])) { context in
+            // At its time, until the news of it comes: no count of zero.
+            if context.date < end {
+                Text("in \(Text(timerInterval: context.date...end, countsDown: true))")
+            } else {
+                Text("It\u{2019}s time")
             }
-            .frame(width: width, height: geometry.size.height, alignment: .bottomLeading)
         }
-        .frame(height: Self.height)
+        .modifier(LargeTime())
     }
 }
 
-/// Where the boat is going. It waves a few times when it's time.
-private struct Flag: View {
-    let waves: Bool
-
-    @State private var angle: Double = 0
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            Triangle()
-                .fill(Color.red)
-                .frame(width: 14, height: 11)
-            Capsule()
-                .fill(.secondary)
-                .frame(width: 2.5, height: 30)
-        }
-        .rotationEffect(.degrees(angle), anchor: .bottomTrailing)
-        .task(id: waves) {
-            guard waves else { return }
-            for _ in 0..<5 {
-                withAnimation(.easeInOut(duration: 0.2)) { angle = -9 }
-                try? await Task.sleep(for: .milliseconds(200))
-                withAnimation(.easeInOut(duration: 0.2)) { angle = 6 }
-                try? await Task.sleep(for: .milliseconds(200))
-                if Task.isCancelled { break }
-            }
-            withAnimation(.easeOut(duration: 0.2)) { angle = 0 }
-        }
-        .accessibilityHidden(true)
-    }
-
-    /// Points left, from the pole.
-    private struct Triangle: Shape {
-        func path(in rect: CGRect) -> Path {
-            var path = Path()
-            path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-            path.addLine(to: CGPoint(x: rect.minX, y: rect.midY))
-            path.closeSubpath()
-            return path
-        }
+/// How the time stands out on a reminder's card.
+private struct LargeTime: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(.largeTitle.weight(.semibold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -293,7 +229,7 @@ struct ReminderLine: View {
     private func card(_ item: ScheduledItem) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(late ? "It\u{2019}s time, a little late" : "It\u{2019}s time")
+                Text(late ? "Reminder, a little late" : "Reminder")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text(message.text)
@@ -301,15 +237,14 @@ struct ReminderLine: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
+            Text("It\u{2019}s time")
+                .modifier(LargeTime())
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { buttons(item) }
                 VStack(spacing: 8) { buttons(item) }
             }
             .controlSize(.large)
             .disabled(working)
-            SailStrip(item: item)
-                .padding(.horizontal, -14)
-                .padding(.bottom, -14)
         }
         .padding(14)
         .frame(maxWidth: 560, alignment: .leading)

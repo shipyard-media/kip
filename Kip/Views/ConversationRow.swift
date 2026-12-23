@@ -5,8 +5,8 @@ import KipKit
 import SwiftUI
 
 /// One conversation in the sidebar, on one line: a picture of what it's about, its name, and
-/// when it was last used. While Kip works in it the picture is Kip's boat (#148), and a second
-/// line says what Kip is doing; when it waits for you, the second line says for what.
+/// when it was last used. While Kip works in it the picture is a spinner, and a second line
+/// says what Kip is doing; when it waits for you, the second line says for what.
 struct ConversationRow: View {
     @Environment(ChatStore.self) private var store
     let conversation: ConversationSummary
@@ -23,9 +23,10 @@ struct ConversationRow: View {
         let working = waiting.isEmpty && store.isWorking(in: conversation.id)
         HStack(spacing: RowMetrics.spacing) {
             if working {
-                // The boat fills about two thirds of its frame, so the frame is larger than a tile's.
-                KipMark(size: RowMetrics.tile * 1.4, mood: .working, showsTile: false)
+                ProgressView()
+                    .controlSize(.small)
                     .frame(width: RowMetrics.tile, height: RowMetrics.tile)
+                    .accessibilityHidden(true)
             } else {
                 ConversationIcon(conversation: conversation.id)
             }

@@ -1,30 +1,6 @@
 import XCTest
 @testable import KipKit
 
-final class KipFaceTests: XCTestCase {
-    func testPlainAnswerGetsTheBoat() {
-        XCTAssertEqual(KipFace.places(for: [.time, .you, .kip]), [.none, .none, .shown])
-    }
-
-    func testOneBoatForEachRequest() {
-        XCTAssertEqual(KipFace.places(for: [.you, .kip, .kip, .kip, .you, .kip]),
-                       [.none, .shown, .indented, .indented, .none, .shown])
-    }
-
-    func testTheWorkLineIsTheBoat() {
-        XCTAssertEqual(KipFace.places(for: [.you, .work, .kip, .kip]), [.none, .none, .indented, .indented])
-    }
-
-    func testANoteDoesntStartOver() {
-        XCTAssertEqual(KipFace.places(for: [.you, .kip, .note, .kip]), [.none, .shown, .none, .indented])
-    }
-
-    /// A reminder going off hours later, with nothing from you in between.
-    func testATimeStartsOver() {
-        XCTAssertEqual(KipFace.places(for: [.you, .kip, .time, .kip]), [.none, .shown, .none, .shown])
-    }
-}
-
 final class ConversationKindTests: XCTestCase {
     private func message(_ kind: ChatMessage.Kind = .message) -> ChatMessage {
         ChatMessage(id: UUID().uuidString, role: .assistant, text: "Hi", kind: kind)

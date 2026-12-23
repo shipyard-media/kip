@@ -22,13 +22,9 @@ struct PreviewCard: View {
     var isUpdate = false
     /// Outlined for a moment, when an older card brought you here.
     var highlighted = false
-    /// The conversation it's in, for what you asked. Nil where that isn't known.
-    var conv: String?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var picture: Image?
     @State private var loadedTitle: String?
-    @State private var turned = false
 
     private var isWide: Bool { preview.kind == .page }
 
@@ -36,31 +32,16 @@ struct PreviewCard: View {
         loadedTitle ?? preview.title
     }
 
-    /// What you asked for, on the back.
-    private var request: ChatMessage? {
-        guard let conv, let run = preview.run else { return nil }
-        return store.request(for: run, in: conv)
-    }
-    /// Something with a picture arrives like a postcard; the rest keeps the plain card.
-    private var isPostcard: Bool { picture != nil && request != nil }
-
     var body: some View {
         HStack {
-            front
-                .modifier(Turn(angle: turned ? 180 : 0, side: 0, fades: reduceMotion))
-                .overlay {
-                    if isPostcard, let request {
-                        back(request)
-                            .modifier(Turn(angle: turned ? 180 : 0, side: 180, fades: reduceMotion))
-                    }
-                }
+            card
                 .contextMenu { menu }
-                // One element that reads like a link in Messages, or as what you asked for once
-                // it's turned over. Folding it into one drops the buttons, so the card names its
-                // actions itself: activate opens it, and the actions menu has the rest.
+                // One element that reads like a link in Messages. Folding it into one drops the
+                // button, so the card names its actions itself: activate opens it, and the actions
+                // menu has the rest.
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(turned ? Text("You asked: \(request?.text ?? "")") : Text("\(preview.kindName): \(displayTitle)"))
-                .accessibilityValue(Text(turned ? "" : preview.checkSummary ?? ""))
+                .accessibilityLabel(Text("\(preview.kindName): \(displayTitle)"))
+                .accessibilityValue(Text(preview.checkSummary ?? ""))
                 .accessibilityHint(Text("Opens it in Kip."))
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { open() }
@@ -81,77 +62,14 @@ struct PreviewCard: View {
         }
     }
 
-    private var front: some View {
+    private var card: some View {
         VStack(alignment: .leading, spacing: 0) {
             thumbnail
-                .clipShape(RoundedRectangle(cornerRadius: isPostcard ? 9 : 0, style: .continuous))
-                .padding(isPostcard ? 7 : 0)
             details
         }
         .modifier(CardShape(isWide: isWide, highlighted: highlighted))
-        // The buttons on it take their own taps.
+        // The button on it takes its own taps.
         .onTapGesture { open() }
-    }
-
-    /// Your own words, who it's from and when it was made. No address of any kind.
-    private func back(_ request: ChatMessage) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 14) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("You asked")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(verbatim: request.text)
-                        .font(.subheadline)
-                        .lineLimit(6)
-                        .multilineTextAlignment(.leading)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                Divider()
-                VStack(alignment: .leading, spacing: 6) {
-                    Spacer(minLength: 0)
-                    if let name = store.profile?.displayName, !name.isEmpty {
-                        addressLine(Text(verbatim: name))
-                    }
-                    addressLine(Text("From Kip"))
-                    if let date = preview.date ?? request.date {
-                        Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                }
-                .frame(width: isWide ? 150 : 100)
-            }
-            .padding(16)
-            .frame(maxHeight: .infinity)
-            HStack {
-                Spacer(minLength: 0)
-                turnButton
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 9)
-        }
-        .modifier(CardShape(isWide: isWide, highlighted: false))
-    }
-
-    private func addressLine(_ text: Text) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            text
-                .font(.footnote.weight(.medium))
-                .lineLimit(1)
-            Divider()
-        }
-    }
-
-    private var turnButton: some View {
-        Button {
-            withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .easeInOut(duration: 0.6)) { turned.toggle() }
-        } label: {
-            Text("Turn Over")
-        }
-        .buttonStyle(PillButton())
     }
 
     private var thumbnail: some View {
@@ -191,7 +109,6 @@ struct PreviewCard: View {
         HStack(spacing: 8) {
             words
             Spacer(minLength: 0)
-            if isPostcard { turnButton }
             Button("Open") { open() }
                 .buttonStyle(PillButton())
         }
@@ -236,9 +153,6 @@ struct PreviewCard: View {
             Button("Open in New Window", systemImage: "macwindow.on.rectangle") { openWindow(value: preview) }
         }
         #endif
-        if isPostcard {
-            Button("Turn Over", systemImage: "arrow.triangle.2.circlepath") { turned.toggle() }
-        }
         #if os(macOS)
         if preview.kind == .page, preview.isProjectBacked, store.canShareLinks {
             Button("Share Link…", systemImage: "link") { opener.share(preview) }
@@ -249,9 +163,6 @@ struct PreviewCard: View {
     /// The menu's other actions, for VoiceOver's actions rotor; Open is the card's own action.
     @ViewBuilder
     private var accessibilityMenu: some View {
-        if isPostcard {
-            Button("Turn over") { turned.toggle() }
-        }
         #if os(macOS)
         if preview.kind == .page, openBeside != nil {
             Button("Open in New Window") { openWindow(value: preview) }
@@ -281,29 +192,6 @@ struct PreviewCard: View {
         #else
         return UIImage(data: data).map(Image.init(uiImage:))
         #endif
-    }
-}
-
-/// One side of a card that turns over: it shows only while it faces you, so the other side is out
-/// of reach of taps as well as out of sight.
-private struct Turn: ViewModifier, Animatable {
-    var angle: Double
-    let side: Double
-    /// With Reduce Motion, one side fades into the other.
-    let fades: Bool
-
-    var animatableData: Double {
-        get { angle }
-        set { angle = newValue }
-    }
-
-    func body(content: Content) -> some View {
-        let isFront = side == 0
-        let faces = isFront ? angle < 90 : angle >= 90
-        content
-            .rotation3DEffect(.degrees(fades ? 0 : angle + side), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
-            .opacity(fades ? (isFront ? 1 - angle / 180 : angle / 180) : (faces ? 1 : 0))
-            .allowsHitTesting(faces)
     }
 }
 

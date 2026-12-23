@@ -38,9 +38,6 @@ public struct ScheduledItem: Decodable, Identifiable, Hashable, Sendable {
     /// When you said Done.
     public var checked: Date?
 
-    /// When its current wait began: when it was set, or when it last went off.
-    var lastSet: Date? { [created, lastFired].compactMap { $0 }.max() }
-
     public var isActive: Bool { state == .active }
     public var isRepeating: Bool { repeats != nil }
 

@@ -201,7 +201,7 @@ struct MessageAttachments: View {
         VStack(alignment: isMine ? .trailing : .leading, spacing: 4) {
             ForEach(attachments) { attachment in
                 if !isMine, attachment.isHTMLPage, let conv {
-                    PreviewCard(preview: attachment.asAgentPreview(in: conv, run: run), conv: conv)
+                    PreviewCard(preview: attachment.asAgentPreview(in: conv, run: run))
                 } else {
                     Button {
                         open(attachment)

@@ -179,7 +179,6 @@ struct PageComposer: View {
     private func status(_ line: Line) -> some View {
         Button(action: showChat) {
             HStack(spacing: 8) {
-                KipMark(size: 26, mood: line.isLive ? .working : .resting, showsTile: false)
                 Text(line.text)
                     .font(.subheadline)
                     .foregroundStyle(line.isLive ? .secondary : .primary)
