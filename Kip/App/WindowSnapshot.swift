@@ -17,6 +17,15 @@ enum WindowSnapshot {
         case "light": NSApp.appearance = NSAppearance(named: .aqua)
         default: break
         }
+        // `KIP_DEMO_WINDOW_SIZE=WIDTHxHEIGHT`: the window's size, to see a narrow or wide layout.
+        if let size = environment["KIP_DEMO_WINDOW_SIZE"]?.split(separator: "x").compactMap({ Double($0) }),
+           size.count == 2 {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                let windows = NSApp.orderedWindows.filter { !($0 is NSPanel) && $0.contentView != nil }
+                windows.first?.setContentSize(NSSize(width: size[0], height: size[1]))
+            }
+        }
         guard environment["KIP_SNAPSHOT"] == "1" else { return }
         Task { @MainActor in
             // Let the window lay out and the demo agent fill in.

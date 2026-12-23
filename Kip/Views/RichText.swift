@@ -5,10 +5,12 @@ import SwiftUI
 /// blocks, with bold, italics, links and `code` inside them. Uses the system's own text styles,
 /// so it reads like Notes rather than a terminal.
 struct RichText: View {
-    let text: String
+    let blocks: [MarkdownBlock]
+
+    init(text: String) { blocks = Markdown.blocks(text) }
+    init(blocks: [MarkdownBlock]) { self.blocks = blocks }
 
     var body: some View {
-        let blocks = Markdown.blocks(text)
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 BlockView(block: block, isFirst: index == 0)

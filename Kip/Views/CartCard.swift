@@ -30,8 +30,11 @@ struct CartCard: View {
                 actions
             }
             .frame(width: 300, alignment: .leading)
-            .background(Color("IncomingBubble"))
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            // The same quiet card as a page Kip made.
+            .background(.background.secondary)
+            .background(.background)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.separator) }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Text("Cart from \(cart.store)"))
             Spacer(minLength: 48)

@@ -1,9 +1,20 @@
 import Foundation
 
-/// One thing the agent did while answering: read a file, ran a command, opened a page.
-/// Kip folds a reply's steps into one line above it ("Read 4 files and ran a command") that
-/// opens to show them, instead of a line per step.
+/// One thing the agent did while answering: read a file, ran a command, opened a page, or got
+/// through a stage of a bigger job. Kip folds a reply's steps into one line above it ("Worked
+/// for 40 seconds") that opens to show them (`WorkOutline`), instead of a line per step.
 public struct WorkStep: Identifiable, Hashable, Sendable {
+    public enum Role: Hashable, Sendable {
+        /// Something it did with a tool.
+        case tool
+        /// A stage of a coding job.
+        case stage(WorkStage)
+        /// Text it wrote on the way, such as its plan. Never part of the reply.
+        case note
+        /// What the model shared of its thinking.
+        case thought
+    }
+
     /// The tool call's id, or a made-up one from an agent that doesn't send it.
     public var id: String
     public var run: String?
@@ -15,8 +26,20 @@ public struct WorkStep: Identifiable, Hashable, Sendable {
     public var finished: Bool
     /// The coding agent doing it ("Grok Build"), when the step hands a job to one.
     public var agent: String?
+    public var role: Role = .tool
+    /// The stage it's part of.
+    public var parent: String?
+    /// There are words to show when it's opened. They load then (`ChatStore.loadStepTexts`).
+    public var hasText = false
+    /// When it started.
+    public var date: Date?
 
-    public init(id: String, run: String?, tool: String, target: String? = nil, ok: Bool? = nil, finished: Bool = false, agent: String? = nil) {
+    public init(id: String, run: String?, tool: String, target: String? = nil, ok: Bool? = nil, finished: Bool = false, agent: String? = nil,
+                role: Role = .tool, parent: String? = nil, hasText: Bool = false, date: Date? = nil) {
+        self.role = role
+        self.parent = parent
+        self.hasText = hasText
+        self.date = date
         self.agent = agent
         self.id = id
         self.run = run
@@ -39,27 +62,174 @@ public struct WorkStep: Identifiable, Hashable, Sendable {
         }
     }
 
+    /// A row of `steps` in the agent's history, a `step` event, or a row of
+    /// `/v1/runs/{id}/steps`, which adds `text`.
+    struct Row: Decodable {
+        var id: String
+        var run: String?
+        var kind: String
+        var state: String?
+        var tool: String?
+        var target: String?
+        var stage: String?
+        var parent: String?
+        var ok: Bool?
+        var has_text: Bool?
+        var agent_name: String?
+        var ts: String?
+        var text: String?
+
+        /// Nil for a kind of step this Kip doesn't know.
+        var step: WorkStep? {
+            let role: Role
+            switch kind {
+            case "tool":
+                guard let tool, !tool.isEmpty else { return nil }
+                role = .tool
+            case "stage":
+                guard let stage = stage.flatMap(WorkStage.init(rawValue:)) else { return nil }
+                role = .stage(stage)
+            case "note": role = .note
+            case "thought": role = .thought
+            default: return nil
+            }
+            return WorkStep(id: id, run: run, tool: role == .tool ? tool ?? "" : "", target: target, ok: ok,
+                            finished: state == "finished", agent: agent_name, role: role, parent: parent,
+                            hasText: has_text ?? false, date: Timestamp.date(ts))
+        }
+    }
+
     public var kind: WorkKind { WorkKind(tool: tool) }
+
+    /// What it's doing, for the line you see while Kip works. A command's own words only show
+    /// when you open the steps.
+    public var live: String {
+        kind == .command ? ToolLabel.describe(tool) : present
+    }
 
     /// While it runs: "Reading README.md", or "Reading a file" when there's nothing to name.
     public var present: String {
+        switch role {
+        case .stage(let stage): return stage.present
+        case .thought: return String(localized: "Thinking")
+        case .note: return String(localized: "Making notes")
+        case .tool: break
+        }
         if let agent, !agent.isEmpty { return ToolLabel.describe(tool, agent: agent) }
         guard let target, !target.isEmpty else { return ToolLabel.describe(tool) }
         switch kind {
         case .readFile, .webPage: return String(localized: "Reading \(target)")
         case .editFile: return String(localized: "Editing \(target)")
         case .search: return String(localized: "Searching for \u{201C}\(target)\u{201D}")
+        case .webSearch: return String(localized: "Searching the web for \u{201C}\(target)\u{201D}")
         case .command: return String(localized: "Running \u{201C}\(target)\u{201D}")
         case .install: return String(localized: "Installing \(target)")
         case .website: return String(localized: "Using \(target)")
         default: return ToolLabel.describe(tool)
         }
     }
+
+    /// Once it's done: "Read README.md", or "Read a file" when there's nothing to name.
+    public var past: String {
+        switch role {
+        case .stage(let stage): return stage.past(ok: ok)
+        case .thought: return String(localized: "Thought")
+        case .note: return String(localized: "Notes")
+        case .tool: break
+        }
+        if let target, !target.isEmpty, agent == nil {
+            switch kind {
+            case .readFile, .webPage: return String(localized: "Read \(target)")
+            case .editFile: return String(localized: "Edited \(target)")
+            case .search: return String(localized: "Searched for \u{201C}\(target)\u{201D}")
+            case .webSearch: return String(localized: "Searched the web for \u{201C}\(target)\u{201D}")
+            case .command: return String(localized: "Ran \u{201C}\(target)\u{201D}")
+            case .install: return String(localized: "Installed \(target)")
+            case .website: return String(localized: "Used \(target)")
+            case .other: return "\(ToolLabel.describe(tool)): \(target)"
+            default: break
+            }
+        }
+        // "Using a tool" says less than its label does ("Checking your reminders").
+        guard agent == nil, kind != .other, let words = kind.past(1) else {
+            return ToolLabel.describe(tool, agent: agent)
+        }
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+}
+
+/// A stage of a coding job, in the words Kip uses for it.
+public enum WorkStage: String, Hashable, Sendable, CaseIterable {
+    case plan, code, verify, review, revise
+    case reReview = "re_review"
+
+    public var present: String {
+        switch self {
+        case .plan: return String(localized: "Planning")
+        case .code: return String(localized: "Making the change")
+        case .verify: return String(localized: "Checking that it works")
+        case .review: return String(localized: "Looking it over")
+        case .revise: return String(localized: "Fixing what that found")
+        case .reReview: return String(localized: "Looking it over again")
+        }
+    }
+
+    public func past(ok: Bool?) -> String {
+        switch self {
+        case .plan: return String(localized: "Planned it")
+        case .code: return String(localized: "Made the change")
+        case .verify:
+            return ok == false ? String(localized: "Checked it, and it needed work") : String(localized: "Checked that it works")
+        case .review: return String(localized: "Looked it over")
+        case .revise: return String(localized: "Fixed what that found")
+        case .reReview: return String(localized: "Looked it over again")
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .plan: return "list.bullet"
+        case .code, .revise: return "pencil"
+        case .verify: return "checkmark.circle"
+        case .review, .reReview: return "eye"
+        }
+    }
+}
+
+/// How long the agent took over one reply, and how it ended. From `runs` in a conversation's
+/// history and the `run.time` event.
+public struct RunTime: Hashable, Sendable, Decodable {
+    public var run: String
+    /// success, error, cancelled…
+    public var state: String
+    /// Working time in seconds, without the time it waited for your answer.
+    public var seconds: Double?
+
+    public var wasStopped: Bool { state == "cancelled" }
+
+    public init(run: String, state: String, seconds: Double? = nil) {
+        self.run = run
+        self.state = state
+        self.seconds = seconds
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case run, state, ms
+        case waited = "waited_ms"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        run = try c.decode(String.self, forKey: .run)
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
+        let waited = try c.decodeIfPresent(Double.self, forKey: .waited) ?? 0
+        seconds = try c.decodeIfPresent(Double.self, forKey: .ms).map { max(0, $0 - waited) / 1000 }
+    }
 }
 
 /// What kind of step it was, for counting and for its symbol.
 public enum WorkKind: Hashable, Sendable, CaseIterable {
-    case readFile, editFile, search, command, install, webPage, website, memoryRead, memoryWrite, project, show, skill, skillWrite, skillDelete, ask, other
+    case readFile, editFile, search, webSearch, command, install, webPage, website, memoryRead, memoryWrite, project, show, skill, skillWrite, skillDelete, ask, other
 
     public init(tool: String) {
         let name = tool.lowercased()
@@ -92,6 +262,7 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
         }
         if name.hasPrefix("user.") { self = .ask; return }
         if verb.contains("fetch") || verb.contains("browse") || name == "web.get" { self = .webPage; return }
+        if name == "web.search" { self = .webSearch; return }
         if name.hasPrefix("web.") { self = .website; return }
         switch verb {
         case "read", "cat", "view", "open": self = .readFile
@@ -109,7 +280,7 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
         switch self {
         case .readFile: return "doc.text"
         case .editFile: return "pencil"
-        case .search: return "magnifyingglass"
+        case .search, .webSearch: return "magnifyingglass"
         case .command: return "apple.terminal"
         case .install: return "shippingbox"
         case .webPage, .website: return "globe"
@@ -128,6 +299,7 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
         case .readFile: return count == 1 ? String(localized: "read a file") : String(localized: "read \(count) files")
         case .editFile: return count == 1 ? String(localized: "edited a file") : String(localized: "edited \(count) files")
         case .search: return String(localized: "searched your files")
+        case .webSearch: return String(localized: "searched the web")
         case .command: return count == 1 ? String(localized: "ran a command") : String(localized: "ran \(count) commands")
         case .install: return String(localized: "installed software")
         case .webPage: return count == 1 ? String(localized: "read a web page") : String(localized: "read \(count) web pages")
@@ -151,7 +323,7 @@ public enum WorkSummary {
     public static func text(for steps: [WorkStep], locale: Locale = .current) -> String? {
         var order: [WorkKind] = []
         var counts: [WorkKind: Int] = [:]
-        for step in steps {
+        for step in steps where step.role == .tool {
             let kind = step.kind
             if counts[kind] == nil { order.append(kind) }
             counts[kind, default: 0] += 1
@@ -166,7 +338,7 @@ public enum WorkSummary {
 
     /// "1 step didn't work", or nil when everything did.
     public static func failures(in steps: [WorkStep]) -> String? {
-        let failed = steps.filter { $0.ok == false }.count
+        let failed = steps.filter { $0.role == .tool && $0.ok == false }.count
         guard failed > 0 else { return nil }
         return failed == 1 ? String(localized: "1 step didn\u{2019}t work") : String(localized: "\(failed) steps didn\u{2019}t work")
     }
@@ -182,7 +354,7 @@ public enum WorkSummary {
             return String(localized: "Stopping\u{2026}")
         }
         if let step = currentStep {
-            return step.present
+            return step.live
         }
         if let tool = activity {
             return ToolLabel.describe(tool, agent: activityAgent)

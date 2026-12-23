@@ -2,8 +2,6 @@ import Foundation
 
 /// Helpers for working with a run's assistant reply segments.
 public enum ReplySegments {
-    /// Whether a row is an assistant reply text segment (excludes notify notes, file messages
-    /// with attachments, questions, cards, and user messages).
     /// For each run, the row its page cards follow: the run's last reply (not a "Stopped"
     /// line). The cards go right after it, below its words and actions, so a finished page is
     /// in view at the end of the chat instead of above the text that describes it.
@@ -15,6 +13,8 @@ public enum ReplySegments {
         return Dictionary(uniqueKeysWithValues: last.map { ($0.value, $0.key) })
     }
 
+    /// Whether a row is an assistant reply text segment (excludes notify notes, file messages
+    /// with attachments, questions, cards, and user messages).
     public static func isReplyText(_ message: ChatMessage) -> Bool {
         message.role == .assistant && message.kind == .message && message.attachments.isEmpty
     }

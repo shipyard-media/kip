@@ -53,6 +53,8 @@ struct Composer: View {
         .animation(.snappy, value: attachments.map(\.id))
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        // Under the conversation's column, on a bar as wide as the window.
+        .chatColumn()
         .modifier(BarBackground())
         #if os(iOS)
         .sensoryFeedback(.impact(weight: .light), trigger: sends)
