@@ -1151,10 +1151,8 @@ public final class LocalDaemonManager {
         guard !isTerminating, isActive else { return }
         guard case .running(ownership: .managed) = states[.exeat] else { return }
         guard let executable = locator.locate(.exeat) else { return }
-        let result = ExeatPlanloopPolicy.prepareMultiPolicy(
-            stateDir: configuration.exeatStateDir,
-            executable: executable
-        )
+        let result = await Self.prepareExeatPolicies(stateDir: configuration.exeatStateDir, executable: executable)
+        guard !isTerminating, isActive, case .running(ownership: .managed) = states[.exeat] else { return }
         guard case .ready(let prepared) = result else { return }
         let target = usableExeatPolicies(prepared)
         let targetPaths = target.map { $0.standardizedFileURL.path }
@@ -1333,10 +1331,9 @@ public final class LocalDaemonManager {
         if kind == .exeat {
             // Fail closed: without --policy the daemon would load the person's own claude.yaml,
             // so if no safe policy can be prepared, exeat is not started at all.
-            switch ExeatPlanloopPolicy.prepareMultiPolicy(
-                stateDir: configuration.exeatStateDir,
-                executable: executable
-            ) {
+            let prepared = await Self.prepareExeatPolicies(stateDir: configuration.exeatStateDir, executable: executable)
+            guard isCurrentGeneration(generation) else { return }
+            switch prepared {
             case .ready(let prepared):
                 let urls = usableExeatPolicies(prepared)
                 exeatPolicies = urls
@@ -1532,6 +1529,17 @@ public final class LocalDaemonManager {
     }
 
     /// The prepared policies, or only the main one while the companions are left out.
+    /// Checks the policies exeat will load. That runs exeat itself (with 5 to 10 second
+    /// timeouts), so it runs off the main actor: a slow exeat never freezes Kip's window (kip#115).
+    private nonisolated static func prepareExeatPolicies(
+        stateDir: URL,
+        executable: URL
+    ) async -> ExeatPlanloopPolicy.MultiPolicyPreparationResult {
+        await Task.detached(priority: .userInitiated) {
+            ExeatPlanloopPolicy.prepareMultiPolicy(stateDir: stateDir, executable: executable)
+        }.value
+    }
+
     private func usableExeatPolicies(_ prepared: [URL]) -> [URL] {
         guard exeatWithoutCompanions, prepared.count > 1 else {
             exeatPoliciesLeftOut = []
