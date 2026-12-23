@@ -2825,6 +2825,7 @@ public final class ChatStore {
                     for id in removedIDs { clearSlowSending(for: id) }
                     list.removeAll { $0.run == run.id && $0.status == .queued }
                     if !removedIDs.isEmpty { messages[run.conv] = list }
+                    markStopped(run: run.id, in: run.conv)
                 }
                 if run.state == "error" || run.state == "limit" {
                     if let hit = run.limit {
@@ -3564,6 +3565,20 @@ public final class ChatStore {
     private func clearNegativeVerifiedHTMLPaths() {
         verifiedHTMLPaths = verifiedHTMLPaths.filter { $0.value != nil }
         htmlPathRevision += 1
+    }
+
+    /// A request you stopped says so where its reply ended (kip#149), unless nothing showed
+    /// for it, a "stop" message of yours already marks it, or the line is there already.
+    private func markStopped(run: String, in conv: String) {
+        guard var list = messages[conv] else { return }
+        let inRun = list.filter { $0.run == run }
+        guard inRun.contains(where: { $0.role == .assistant }) || !work(in: conv, run: run).isEmpty,
+              !inRun.contains(where: { $0.kind == .stopped || $0.disposition == .stopped }),
+              !list.contains(where: { $0.targetRun == run && $0.disposition == .stopped })
+        else { return }
+        let at = (list.lastIndex { $0.run == run } ?? list.count - 1) + 1
+        list.insert(ChatMessage(id: "stopped-\(run)", role: .assistant, text: "", run: run, date: Date(), kind: .stopped), at: at)
+        messages[conv] = list
     }
 
     private func finish(run: String, in conv: String) {

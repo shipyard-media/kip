@@ -261,7 +261,7 @@ struct ConversationView: View {
         messages.removeAll { $0.kind == .question && waiting.contains($0.about ?? "") }
         var lastReply: [String: Int] = [:]
         var lastText: [String: Int] = [:]
-        for (i, message) in messages.enumerated() where message.role == .assistant {
+        for (i, message) in messages.enumerated() where message.role == .assistant && message.kind != .stopped {
             guard let run = message.run else { continue }
             lastReply[run] = i
             if ReplySegments.isReplyText(message), !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lastText[run] = i }
@@ -364,6 +364,9 @@ struct ConversationView: View {
             } else if message.isReminder {
                 ReminderLine(message: message)
                     .padding(.bottom, 16)
+            } else if message.kind == .stopped {
+                StoppedLine()
+                    .padding(.bottom, 10)
             } else if case .record(let record) = message.kind {
                 RecordLine(record: record)
                     .padding(.bottom, 10)
@@ -654,6 +657,19 @@ private struct ConversationNaming: ViewModifier {
 
 /// What became of something that waited for you, kept where it happened in the conversation:
 /// one centered line, the way Messages notes a change to a group.
+/// Where a reply you stopped ended (kip#149). The text that had arrived stays above it.
+struct StoppedLine: View {
+    var body: some View {
+        Label("Stopped", systemImage: "stop.circle")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 2)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(Text("Reply stopped"))
+    }
+}
+
 struct RecordLine: View {
     let record: Record
     /// In a work line's list of steps, lined up with them instead of centered.

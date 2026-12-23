@@ -588,7 +588,7 @@ public enum AssetExtractor {
     private static func hasWords(_ message: ChatMessage) -> Bool {
         switch message.kind {
         case .message, .note, .question, .answer: return true
-        case .record, .schedule, .reminder: return false
+        case .record, .schedule, .reminder, .stopped: return false
         }
     }
 

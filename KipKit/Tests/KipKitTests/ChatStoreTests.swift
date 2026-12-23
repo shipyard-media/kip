@@ -40,6 +40,37 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(store.conversations.first?.id, "c")
     }
 
+    // kip#149: a reply you stopped says so where it ended, and keeps what had arrived.
+    func testAStoppedReplySaysStoppedAndKeepsItsText() throws {
+        let store = ChatStore()
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.message(conv: "c", run: "r", delta: "Once upon", content: nil))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "cancelled")))
+        let list = try XCTUnwrap(store.messages["c"])
+        XCTAssertEqual(list.map(\.text), ["Once upon", ""])
+        XCTAssertEqual(list.first?.status, .sent)
+        XCTAssertEqual(list.last?.kind, .stopped)
+        XCTAssertEqual(list.last?.run, "r")
+        // Once only, however often the end is heard.
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "cancelled")))
+        XCTAssertEqual(store.messages["c"]?.filter { $0.kind == .stopped }.count, 1)
+        // A finished reply doesn't say it.
+        store.apply(.run(RunInfo(id: "r2", conv: "c", state: "running")))
+        store.apply(.message(conv: "c", run: "r2", delta: nil, content: "Done."))
+        store.apply(.run(RunInfo(id: "r2", conv: "c", state: "success")))
+        XCTAssertEqual(store.messages["c"]?.filter { $0.kind == .stopped }.count, 1)
+        // Nor a run stopped before anything showed for it.
+        store.apply(.run(RunInfo(id: "r3", conv: "c", state: "running")))
+        store.apply(.run(RunInfo(id: "r3", conv: "c", state: "cancelled")))
+        XCTAssertFalse(store.messages["c"]?.contains { $0.run == "r3" } ?? false)
+    }
+
+    func testTheHistoryKeepsAStoppedReplyStopped() throws {
+        let json = #"{"id":"c","messages":[{"seq":1,"run":"r","role":"user","content":"Tell me a story"},{"seq":2,"run":"r","role":"assistant","content":"Once upon"},{"seq":3,"run":"r","role":"assistant","content":"","kind":"stopped"}]}"#
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        XCTAssertEqual(history.messages.map(\.kind), [.message, .message, .stopped])
+    }
+
     func testASecondTurnInTheSameRunIsASecondMessage() {
         let store = ChatStore()
         store.apply(.message(conv: "c", run: "r", delta: "Checking.", content: nil))

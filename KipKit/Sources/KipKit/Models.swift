@@ -179,6 +179,8 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
         case schedule(ScheduledItem)
         /// A reminder going off (the text). `late` when your Mac was asleep at the time.
         case reminder(late: Bool)
+        /// Where a reply you stopped ended: one quiet "Stopped" line (kip#149).
+        case stopped
     }
 
     public var id: String
@@ -348,6 +350,8 @@ public struct ConversationHistory: Decodable, Sendable {
                 kind = .schedule(item)
             case "reminder":
                 kind = .reminder(late: late ?? false)
+            case "stopped":
+                kind = .stopped
             default:
                 return nil
             }
