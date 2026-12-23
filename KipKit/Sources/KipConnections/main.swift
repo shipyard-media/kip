@@ -1,6 +1,7 @@
-// kip-connections: Kip for Mac's helper for Apple Contacts, Apple Notes and Apple Reminders.
+// kip-connections: Kip for Mac's helper for Apple Contacts, Notes, Reminders and Messages.
 //
-//   kip-connections mcp contacts|notes|reminders   an MCP server over stdio, one per connection
+//   kip-connections mcp contacts|notes|reminders|messages
+//                                                  an MCP server over stdio, one per connection
 //   kip-connections status                         what macOS allows, as JSON; never asks
 //   kip-connections route                          picks a message's route with Apple's
 //                                                  on-device model: {instructions, prompt,
@@ -9,6 +10,7 @@
 // The agent on the Mac starts it for each connection that's on. It holds no keys, opens no
 // network connections, and never asks macOS for access itself: Kip for Mac does that, in the
 // foreground. Because Kip starts the agent, which starts this helper, macOS counts it as Kip.
+// The Messages history is the exception: this can't open it, and asks Kip Messages, which can.
 import Foundation
 #if os(macOS)
 import KipKit
@@ -21,7 +23,7 @@ func fail(_ message: String) -> Never {
     exit(2)
 }
 
-let usage = "usage: kip-connections mcp contacts|notes|reminders | kip-connections status | kip-connections route"
+let usage = "usage: kip-connections mcp contacts|notes|reminders|messages | kip-connections status | kip-connections route"
 
 /// The route Apple's on-device model picks for a message, limited to the names it's given.
 /// planloopd asks this before a message starts (its decision step) and waits only briefly;
@@ -73,6 +75,7 @@ case "mcp":
     case .contacts: provider = ContactsTools(store: ContactsFrameworkStore())
     case .notes: provider = NotesTools(store: AppleScriptNotesStore())
     case .reminders: provider = RemindersTools(store: EventKitRemindersStore())
+    case .messages: provider = MessagesTools(store: MacMessagesStore(), people: ContactsPeople())
     }
     setvbuf(stdout, nil, _IOLBF, 0)
     MCPLineServer(provider: provider, version: version).run(

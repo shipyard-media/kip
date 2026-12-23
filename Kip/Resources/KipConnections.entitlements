@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- kip-connections: Apple Contacts, Notes (through Apple events) and Reminders. No
+	<!-- kip-connections: Apple Contacts, Reminders, and Notes and Messages (through Apple events). No
 	     network, no microphone, no App Sandbox (the agent starts it over stdio). -->
 	<key>com.apple.security.personal-information.addressbook</key>
 	<true/>
