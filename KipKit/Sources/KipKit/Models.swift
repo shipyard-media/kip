@@ -112,17 +112,21 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
     public var queuedCount: Int
     /// The model this conversation keeps. nil: it follows the app-wide default.
     public var alias: String?
+    /// The symbol your Mac picked for what it's about (`ConversationKind.topics`). nil: none fits,
+    /// or an older Mac.
+    public var symbol: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, renamed, runs, updated, alias
+        case id, title, renamed, runs, updated, alias, symbol
         case lastRun = "last_run"
         case lastState = "last_state"
         case activeRun = "active_run"
         case queuedCount = "queued_count"
     }
 
-    public init(id: String, title: String?, renamed: Bool = false, runs: Int = 0, lastRun: String? = nil, lastState: String? = nil, updated: Date? = nil, activeRun: String? = nil, queuedCount: Int = 0, alias: String? = nil) {
+    public init(id: String, title: String?, renamed: Bool = false, runs: Int = 0, lastRun: String? = nil, lastState: String? = nil, updated: Date? = nil, activeRun: String? = nil, queuedCount: Int = 0, alias: String? = nil, symbol: String? = nil) {
         self.alias = alias
+        self.symbol = symbol
         self.id = id
         self.title = title
         self.renamed = renamed
@@ -146,6 +150,7 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
         activeRun = try c.decodeIfPresent(String.self, forKey: .activeRun)
         queuedCount = try c.decodeIfPresent(Int.self, forKey: .queuedCount) ?? 0
         alias = try c.decodeIfPresent(String.self, forKey: .alias)
+        symbol = try c.decodeIfPresent(String.self, forKey: .symbol)
     }
 }
 
