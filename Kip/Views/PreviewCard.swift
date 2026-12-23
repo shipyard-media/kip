@@ -85,12 +85,6 @@ struct PreviewCard: View {
         VStack(alignment: .leading, spacing: 0) {
             thumbnail
                 .clipShape(RoundedRectangle(cornerRadius: isPostcard ? 9 : 0, style: .continuous))
-                .overlay(alignment: .topTrailing) {
-                    if isPostcard {
-                        Stamp(date: preview.date ?? request?.date, isSmall: shortPane || !isWide)
-                            .padding(10)
-                    }
-                }
                 .padding(isPostcard ? 7 : 0)
             details
         }
@@ -99,7 +93,7 @@ struct PreviewCard: View {
         .onTapGesture { open() }
     }
 
-    /// Your own words, and who it's from. No address of any kind.
+    /// Your own words, who it's from and when it was made. No address of any kind.
     private func back(_ request: ChatMessage) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 14) {
@@ -115,13 +109,18 @@ struct PreviewCard: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
-                    Stamp(date: preview.date ?? request.date, isSmall: shortPane || !isWide)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
                     Spacer(minLength: 0)
                     if let name = store.profile?.displayName, !name.isEmpty {
                         addressLine(Text(verbatim: name))
                     }
                     addressLine(Text("From Kip"))
+                    if let date = preview.date ?? request.date {
+                        Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
                 }
                 .frame(width: isWide ? 150 : 100)
             }
@@ -347,56 +346,6 @@ private struct PillButton: ButtonStyle {
             .frame(minHeight: 44)
             #endif
             .contentShape(Rectangle())
-    }
-}
-
-/// Kip's stamp, with a postmark that says when it was made.
-private struct Stamp: View {
-    let date: Date?
-    let isSmall: Bool
-
-    private var width: CGFloat { isSmall ? 34 : 44 }
-
-    var body: some View {
-        Image("KipMark")
-            .resizable()
-            .interpolation(.high)
-            .aspectRatio(contentMode: .fill)
-            .frame(width: width, height: width * 1.16)
-            .clipped()
-            .padding(3)
-            .background(.white)
-            .overlay {
-                // The perforated edge.
-                Rectangle()
-                    .strokeBorder(Color.black.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
-            }
-            .shadow(color: .black.opacity(0.2), radius: 1.5, y: 1)
-            .rotationEffect(.degrees(2))
-            .overlay(alignment: .bottomLeading) {
-                if let date, !isSmall {
-                    postmark(date)
-                        .offset(x: -30, y: 12)
-                }
-            }
-            .accessibilityHidden(true)
-    }
-
-    private func postmark(_ date: Date) -> some View {
-        VStack(spacing: 0) {
-            Text(date, format: .dateTime.month(.abbreviated).day())
-                .fontWeight(.bold)
-            Text(date, format: .dateTime.hour().minute())
-        }
-        .font(.system(size: 8.5, design: .rounded))
-        .foregroundStyle(.black)
-        .frame(width: 50, height: 50)
-        .overlay { Circle().strokeBorder(.black, lineWidth: 1.2) }
-        .overlay { Circle().inset(by: 5).strokeBorder(.black, lineWidth: 0.8) }
-        // Ink on a light ground, so it reads on a dark picture too.
-        .background(.white.opacity(0.55), in: Circle())
-        .opacity(0.75)
-        .rotationEffect(.degrees(-14))
     }
 }
 
