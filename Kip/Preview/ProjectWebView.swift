@@ -351,6 +351,8 @@ struct ProjectWebView {
     /// Reduce Motion: the outline doesn't pulse.
     var still = false
     @Binding var isLoading: Bool
+    /// Goes up each time the page has loaded, in place too.
+    @Binding var loads: Int
     @Binding var problem: String?
     @Binding var pageTitle: String?
     var dialogs: WebDialogController? = nil
@@ -622,6 +624,7 @@ struct ProjectWebView {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             parent.isLoading = false
+            parent.loads += 1
             let title = webView.title?.trimmingCharacters(in: .whitespacesAndNewlines)
             parent.pageTitle = (title?.isEmpty ?? true) ? nil : title
             showChanges(in: webView)

@@ -27,9 +27,12 @@ struct PreviewViewer: View {
     @State private var reload = 0
     @State private var check = 0
     @State private var isLoading = true
+    @State private var loads = 0
     @State private var problem: String?
     @State private var pageTitle: String?
     @State private var sharing = false
+    /// The page as a file, ready before you press Share. Always the page that's on screen.
+    @State private var sharedCopy: URL?
     @State private var dialogs = WebDialogController()
     @State private var presentedDialogID: UUID?
     @State private var actionProblem: String?
@@ -84,6 +87,31 @@ struct PreviewViewer: View {
         }
     }
 
+    /// Hands over the file itself. An export made on request is offered as HTML, which counts as
+    /// text, so apps such as Messages pasted the page's code; and it kept the sheet waiting.
+    @ViewBuilder
+    private var shareButton: some View {
+        if let sharedCopy {
+            ShareLink(item: sharedCopy)
+        } else {
+            Button("Share\u{2026}", systemImage: "square.and.arrow.up") {}
+                .disabled(true)
+        }
+    }
+
+    /// Makes the copy as the page opens, and again each time it has loaded: a page Kip changed
+    /// loads again in place.
+    private func prepareSharedCopy() async {
+        guard preview.kind == .page, problem == nil, store.isConnected else { return }
+        do {
+            // The same place each time, replaced in one step, so an open share sheet stays open.
+            sharedCopy = try await store.localHTMLCopy(for: preview)
+        } catch {
+            // The copy from before may be an older page.
+            if !Task.isCancelled { sharedCopy = nil }
+        }
+    }
+
     /// The page's own bar, when it's beside the conversation.
     private func besideBar(close: @escaping () -> Void) -> some View {
         HStack(spacing: 10) {
@@ -102,8 +130,7 @@ struct PreviewViewer: View {
                 }
                 .help("Open in New Window")
                 #else
-                ShareLink(item: HTMLPageExport(preview: preview, store: store),
-                          preview: SharePreview(displayTitle, icon: Image(systemName: "safari")))
+                shareButton
                 #endif
                 Button("Close", systemImage: "xmark", action: close)
                     .help("Close")
@@ -124,6 +151,7 @@ struct PreviewViewer: View {
     var body: some View {
         placed
             .onChange(of: changes) { check += 1 }
+            .task(id: "\(preview.id)|\(loads)|\(store.isConnected)") { await prepareSharedCopy() }
             .alert(actionAlertTitle, isPresented: actionAlertPresented) {
                 Button("OK", role: .cancel) { actionProblem = nil }
             } message: {
@@ -174,6 +202,7 @@ struct PreviewViewer: View {
                 check: check,
                 still: reduceMotion,
                 isLoading: $isLoading,
+                loads: $loads,
                 problem: $problem,
                 pageTitle: $pageTitle,
                 dialogs: dialogs,
@@ -246,10 +275,7 @@ struct PreviewViewer: View {
         }
         if preview.kind == .page {
             ToolbarItem(placement: .primaryAction) {
-                ShareLink(
-                    item: HTMLPageExport(preview: preview, store: store),
-                    preview: SharePreview(displayTitle, icon: Image(systemName: "safari"))
-                )
+                shareButton
             }
         }
         if preview.kind != .file {
@@ -276,11 +302,8 @@ struct PreviewViewer: View {
         }
         if preview.kind == .page {
             ToolbarItem(placement: .primaryAction) {
-                ShareLink(
-                    item: HTMLPageExport(preview: preview, store: store),
-                    preview: SharePreview(displayTitle, icon: Image(systemName: "safari"))
-                )
-                .help("Share this HTML page")
+                shareButton
+                    .help("Share this HTML page")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button("Save…", systemImage: "square.and.arrow.down") { saveHTML() }
@@ -383,18 +406,6 @@ struct PreviewViewer: View {
         }
     }
     #endif
-}
-
-private struct HTMLPageExport: Transferable {
-    let preview: AgentPreview
-    let store: ChatStore
-
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(exportedContentType: .html) { item in
-            let url = try await item.store.localHTMLCopy(for: item.preview)
-            return SentTransferredFile(url)
-        }
-    }
 }
 
 #if os(iOS)

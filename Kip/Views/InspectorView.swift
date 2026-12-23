@@ -337,14 +337,25 @@ private struct AssetActions: View {
             Button("Reveal in Finder", systemImage: "folder") {
                 NSWorkspace.shared.activateFileViewerSelecting([local])
             }
+            // The file itself is here, so there's nothing to fetch.
+            ShareLink(item: local) {
+                Label("Share…", systemImage: "square.and.arrow.up")
+            }
+        } else {
+            shareFetched
         }
+        #else
+        shareFetched
         #endif
+        if let path = asset.absolutePath ?? asset.relativePath {
+            Button("Copy Path", systemImage: "doc.on.doc") { Clipboard.copy(path) }
+        }
+    }
+
+    private var shareFetched: some View {
         ShareLink(item: SharedAsset(asset: asset, conv: conv, store: store),
                   preview: SharePreview(asset.displayName)) {
             Label("Share…", systemImage: "square.and.arrow.up")
-        }
-        if let path = asset.absolutePath ?? asset.relativePath {
-            Button("Copy Path", systemImage: "doc.on.doc") { Clipboard.copy(path) }
         }
     }
 }
