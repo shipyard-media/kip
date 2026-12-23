@@ -19,6 +19,10 @@ final class LocalServicesController {
     private(set) var startAtLogin: Bool = false
     private(set) var loginItemError: String?
     private let autoPairer: LocalMacAutoPairer?
+    /// Set when Kip in this Mac login joined the Kip another login runs, as a family member:
+    /// that login's agent serves this one too, so nothing starts here.
+    private let membership = FamilyMembership()
+    var joinedAnotherLogin: Bool { membership.joinedAnotherLogin }
     /// Why Kip on this Mac isn't connected to the agent it runs, after an attempt (by itself or
     /// Connect to This Mac) didn't pair. nil once paired, or before any attempt.
     private(set) var pairingProblem: String?
@@ -126,7 +130,7 @@ final class LocalServicesController {
     }
 
     func start() async {
-        guard !isDemo, canRunAgent, let manager else { return }
+        guard !isDemo, canRunAgent, let manager, !membership.joinedAnotherLogin else { return }
         await startEngineIfStopped()
         await manager.startAll()
     }
@@ -140,6 +144,24 @@ final class LocalServicesController {
         _ = await probe.startEngine(firstTime: false)
     }
 
+    /// Kip in this login now uses the agent another login on this Mac runs: stop any helpers
+    /// started here, and don't start them again.
+    func joinAnotherLogin() async {
+        membership.setJoinedAnotherLogin(true)
+        guard !isDemo, let manager else { return }
+        await manager.stopAll()
+    }
+
+    /// After Disconnect: this login may run its own agent again.
+    func leaveAnotherLogin() {
+        membership.setJoinedAnotherLogin(false)
+    }
+
+    /// Where the agent listens on this Mac, for joining another login's Kip.
+    var localAgentURL: URL? {
+        LocalMacPairing.localURL(listen: DaemonConfiguration.standard(environment: ProcessInfo.processInfo.environment).planloopListen)
+    }
+
     /// Pairs Mac Kip with the local agent it supervises when this Mac has no agent paired yet,
     /// so a fresh install opens straight into the working Mac experience instead of
     /// "Pair with Your Mac". Does nothing in demo mode, when an agent is already paired, when
@@ -147,7 +169,7 @@ final class LocalServicesController {
     /// See LocalMacAutoPairer for the checks before a device is minted, retry bounding, and
     /// cleanup of a device whose pairing didn't complete.
     func pairWithLocalAgentIfNeeded(store: ChatStore) async {
-        guard !isDemo, let autoPairer, store.persistsAddress else { return }
+        guard !isDemo, let autoPairer, store.persistsAddress, !membership.joinedAnotherLogin else { return }
         let running = localAgentRunning
         autoPairer.noteLocalAgentRunning(running)
         let outcome = await autoPairer.pairIfNeeded(store: store, localAgentRunning: running)
@@ -168,6 +190,8 @@ final class LocalServicesController {
         connecting = true
         defer { connecting = false }
         pairingProblem = nil
+        // Choosing this Mac's own agent ends joining another login's.
+        membership.setJoinedAnotherLogin(false)
         if !localAgentRunning {
             await start()
             await refresh()
@@ -194,7 +218,7 @@ final class LocalServicesController {
             demoStatus = .allRunning
             return
         }
-        guard canRunAgent else { return }
+        guard canRunAgent, !membership.joinedAnotherLogin else { return }
         await startEngineIfStopped()
         await manager.restartAll()
     }

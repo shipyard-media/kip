@@ -83,6 +83,7 @@ struct SettingsView: View {
                 // while this device stayed open.
                 await store.refreshHealth()
                 await store.refreshProfile()
+                await store.refreshMe()
             }
             .onChange(of: store.codingAgentsRevision) {
                 // The default coding agent changed from a card in a conversation.
@@ -104,7 +105,11 @@ struct SettingsView: View {
                     YourNameSection()
                     DefaultModelSection()
                     yourMac
-                    if services.canRunAgent { LocalServicesSection() }
+                    // A family member's Kip uses the agent the owner's login runs: nothing to
+                    // start or stop here.
+                    if services.canRunAgent && store.isMacOwner && !services.joinedAnotherLogin {
+                        LocalServicesSection()
+                    }
                     PrivateNetworkSection()
                     DictationSection()
                     disconnect
@@ -114,7 +119,9 @@ struct SettingsView: View {
                 .tag(SettingsTab.general)
                 Form {
                     DefaultAgentSection(list: $agents)
-                    CodingAgentsSection(list: $agents)
+                    if store.isMacOwner {
+                        CodingAgentsSection(list: $agents)
+                    }
                 }
                 .formStyle(.grouped)
                 .tabItem { Label("Coding Agents", systemImage: "hammer") }
@@ -137,9 +144,12 @@ struct SettingsView: View {
                         .tag(SettingsTab.skills)
                 }
                 Form {
-                    ConnectionsSection(github: $github, signIn: $gitHubSignIn)
-                    AppleConnectionsSection(status: $apple)
-                    ConnectorsSection()
+                    // GitHub, Google, Apple and online connectors on this Mac are the owner's.
+                    if store.isMacOwner {
+                        ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                        AppleConnectionsSection(status: $apple)
+                        ConnectorsSection()
+                    }
                     AllowedSitesSection(sites: $sites)
                     AllowedSoftwareSection(software: $software)
                 }
@@ -151,6 +161,12 @@ struct SettingsView: View {
                     .formStyle(.grouped)
                     .tabItem { Label("Devices", systemImage: "iphone") }
                     .tag(SettingsTab.devices)
+                if store.me?.managesPeople == true {
+                    Form { FamilySection() }
+                        .formStyle(.grouped)
+                        .tabItem { Label("Family", systemImage: "person.2") }
+                        .tag(SettingsTab.family)
+                }
             }
             .frame(width: 580, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
         } else {
@@ -158,9 +174,11 @@ struct SettingsView: View {
                 if services.canRunAgent {
                     ConnectThisMacSection()
                     pairing
+                    JoinThisMacSection()
                     LocalServicesSection()
                 } else {
                     pairing
+                    JoinThisMacSection()
                 }
                 PrivateNetworkSection()
                 DictationSection()
@@ -221,9 +239,11 @@ struct SettingsView: View {
                     }
                     SettingsLink(title: "Connections", symbol: "link", color: .green) {
                         Form {
-                            ConnectionsSection(github: $github, signIn: $gitHubSignIn)
-                            AppleConnectionsSection(status: $apple)
-                            ConnectorsSection()
+                            if store.isMacOwner {
+                                ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                                AppleConnectionsSection(status: $apple)
+                                ConnectorsSection()
+                            }
                             AllowedSitesSection(sites: $sites)
                             AllowedSoftwareSection(software: $software)
                         }
@@ -290,6 +310,9 @@ struct SettingsView: View {
     private var disconnect: some View {
         Section {
             Button("Disconnect", role: .destructive) {
+                #if os(macOS)
+                services.leaveAnotherLogin()
+                #endif
                 store.disconnect()
                 navigator.selection = nil
             }

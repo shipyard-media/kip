@@ -9,7 +9,7 @@ enum SidebarItem: Hashable {
     case newMessage
 }
 
-enum SettingsTab: Hashable { case general, codingAgents, usage, reminders, skills, connections, devices }
+enum SettingsTab: Hashable { case general, codingAgents, usage, reminders, skills, connections, devices, family }
 
 /// Where you are in the app, shared by the window, its menu commands and Settings.
 @Observable
