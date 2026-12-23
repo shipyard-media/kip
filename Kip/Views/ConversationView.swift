@@ -329,14 +329,13 @@ struct ConversationView: View {
         guard let conv, var messages = store.messages[conv] else { return [] }
         let waiting = Set(store.approvals(in: conv).map(\.id))
         messages.removeAll { $0.kind == .question && waiting.contains($0.about ?? "") }
-        var lastReply: [String: Int] = [:]
         var lastText: [String: Int] = [:]
         for (i, message) in messages.enumerated() where message.role == .assistant && message.kind != .stopped {
             guard let run = message.run else { continue }
-            lastReply[run] = i
             if ReplySegments.isReplyText(message), !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lastText[run] = i }
         }
         let newest = lastText.values.max()
+        let previewAnchors = ReplySegments.previewAnchors(messages)
         let live = store.activeRuns[conv]
         var rows: [Row] = []
         var lastDate: Date?
@@ -385,7 +384,8 @@ struct ConversationView: View {
             let finished = message.run != live && message.status != .streaming
             let actions = finished && message.run.map { lastText[$0] == i } == true
             let cards = message.run.map { PageCards.cards(for: $0, in: store.previews[conv] ?? []) } ?? []
-            let made = message.run.map { lastReply[$0] == i } == true ? cards : []
+            // What Kip made comes right after its last reply, below the words about it.
+            let made = previewAnchors[i] == nil ? [] : cards
             // Folded from the start, so nothing you were reading goes away when Kip finishes.
             let folds = message.run.map { lastText[$0] == i } == true && PageCards.foldsReply(cards)
             rows.append(.message(message, bottomPadding: actions || !made.isEmpty ? 6 : bottomPadding, folds: folds))
