@@ -2,7 +2,7 @@ import Foundation
 
 /// How Kip uses the iPhone's shared audio session. iOS starts every app in \`.soloAmbient\`,
 /// which pauses whatever music or podcast is playing as soon as the app plays anything, even
-/// a muted video. Kip's boat clips are silent, so they ask for \`.ambient\` mixed with others,
+/// a muted video. What Kip plays is silent, so it asks for \`.ambient\` mixed with others,
 /// and dictation hands the session back the same way when it ends.
 public enum AudioSessionPolicy: Sendable {
     /// The audio session categories Kip uses, by their \`AVAudioSession.Category\` raw values.
@@ -19,14 +19,14 @@ public enum AudioSessionPolicy: Sendable {
         public static let duckOthers = Options(rawValue: 0x2)
     }
 
-    /// Silent playback, like the looping boat: never interrupts other apps' audio.
+    /// Silent playback: never interrupts other apps' audio.
     public static let silentPlayback: (category: Category, options: Options) = (.ambient, [.mixWithOthers])
 
     /// Dictation: records, and turns other audio down while you speak.
     public static let dictation: (category: Category, options: Options) = (.record, [.duckOthers])
 
     /// Whether Kip may switch the session to \`silentPlayback\` now. Not while dictation holds
-    /// it for recording, so the boat can't take the microphone's session away mid-sentence.
+    /// it for recording, so a clip can't take the microphone's session away mid-sentence.
     public static func mayMixWithOthers(currentCategory: String) -> Bool {
         currentCategory != Category.record.rawValue
             && currentCategory != "AVAudioSessionCategoryPlayAndRecord"

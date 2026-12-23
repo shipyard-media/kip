@@ -233,11 +233,14 @@ public enum Markdown {
                     // How deep this item sits: deeper than an item above it if it's indented past it.
                     while let last = indents.last, item.indent < last { indents.removeLast() }
                     if indents.isEmpty || item.indent > indents.last! { indents.append(item.indent) }
-                    var text = item.text
+                    var text = String(item.text.drop { $0 == " " || $0 == "\t" })
                     var checked: Bool?
-                    for (box, value) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] where text.hasPrefix(box) {
+                    // The Mac counts the same boxes the same way (kip#161): only one with words after it.
+                    for (box, value) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)]
+                    where text.hasPrefix(box) && !text.dropFirst(box.count).allSatisfy(\.isWhitespace) {
                         checked = value
                         text = String(text.dropFirst(box.count))
+                        break
                     }
                     items.append(MarkdownListItem(text: text.trimmingCharacters(in: .whitespaces),
                                                   depth: indents.count - 1, number: item.number, checked: checked))

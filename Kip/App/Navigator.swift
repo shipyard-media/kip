@@ -36,7 +36,19 @@ final class Navigator {
     var deleting: ConversationSummary?
     /// The inspector beside a conversation (a sheet on iPhone): its media, files and links.
     /// Closed until you open it, so a conversation starts calm.
-    var showingInspector = false
+    var showingInspector = false {
+        // One thing beside the conversation at a time (kip#163).
+        didSet { if showingInspector { beside = nil } }
+    }
+    /// The page open beside a conversation, where it changes as you ask, and whose it is.
+    private(set) var beside: (page: AgentPreview, conv: String)?
+
+    func openBeside(_ page: AgentPreview, conv: String) {
+        showingInspector = false
+        beside = (page, conv)
+    }
+
+    func closeBeside() { beside = nil }
     /// Which of the inspector's lists is showing.
     var inspectorTab: InspectorTab = .media
 
@@ -93,6 +105,10 @@ final class Navigator {
             if DemoScreen(environment: environment) == .steer {
                 ComposerDrafts.shared.setText("Skip Sunday if it\u{2019}s blowing onshore", for: "conv_demo_weather")
             }
+        case .page:
+            nav.show(.conversation("conv_demo_page"))
+        case .story:
+            nav.show(.conversation("conv_demo_story"))
         case .inspector, .inspectorLinks:
             nav.show(.conversation("conv_demo_weather"))
             nav.showingInspector = true

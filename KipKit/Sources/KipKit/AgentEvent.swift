@@ -52,6 +52,12 @@ public enum AgentEvent: Sendable, Equatable {
     /// few words ("README.md"), from an agent that sends them. `agent` names the coding agent
     /// doing the work, the way people call it ("Grok Build"), when the tool hands a job to one.
     case tool(conv: String?, run: String?, tc: String? = nil, tool: String, target: String? = nil, state: String, ok: Bool?, summary: String?, agent: String? = nil)
+    /// A step of what the agent is doing started or changed (the whole step).
+    case step(conv: String, WorkStep)
+    /// How long a reply took, once it's over.
+    case runTime(conv: String, RunTime)
+    /// Someone ticked a thing in a list in a reply, on any device.
+    case tick(conv: String, Tick)
     /// Something waiting for you, or an update to it (approved, denied, expired).
     case approval(Approval)
     /// The agent sent you a picture, video or file, with a line about it.
@@ -268,6 +274,18 @@ public enum AgentEvent: Sendable, Equatable {
             return .tool(conv: raw.conv, run: raw.run?.id, tc: raw.tc, tool: tool, target: raw.target,
                          state: raw.state ?? "", ok: raw.ok, summary: raw.summary,
                          agent: agent?.isEmpty == false ? agent : nil)
+        case "step":
+            guard let conv = raw.conv,
+                  let step = (try? JSONDecoder().decode(WorkStep.Row.self, from: Data(data.utf8)))?.step else { return nil }
+            return .step(conv: conv, step)
+        case "run.time":
+            guard let conv = raw.conv,
+                  let time = try? JSONDecoder().decode(RunTime.self, from: Data(data.utf8)) else { return nil }
+            return .runTime(conv: conv, time)
+        case "tick":
+            guard let conv = raw.conv,
+                  let tick = try? JSONDecoder().decode(Tick.self, from: Data(data.utf8)) else { return nil }
+            return .tick(conv: conv, tick)
         case "approval":
             guard let a = raw.approval else { return nil }
             return .approval(a.approval(conv: raw.conv, run: raw.run?.id))
