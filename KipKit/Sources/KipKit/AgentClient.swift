@@ -841,11 +841,11 @@ public struct AgentClient: AgentService {
     }
 
     public func finishReminder(_ id: String) async throws {
-        try await send("POST", "v1/schedule/\(Self.segment(id))/done", body: [String: String]())
+        let _: Ignored = try await send("POST", "v1/schedule/\(Self.segment(id))/done", body: [String: String]())
     }
 
     public func moveReminder(_ id: String, minutes: Int) async throws {
-        try await send("POST", "v1/schedule/\(Self.segment(id))/later", body: ["minutes": minutes])
+        let _: Ignored = try await send("POST", "v1/schedule/\(Self.segment(id))/later", body: ["minutes": minutes])
     }
 
     public func tick(_ tick: Tick, in conv: String) async throws {
