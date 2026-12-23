@@ -33,9 +33,13 @@ struct PreviewCard: View {
                     details
                 }
                 .frame(width: 280, alignment: .leading)
-                .background(Color("IncomingBubble"))
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(.background.secondary)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(.separator)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
             .buttonStyle(.plain)
             .contextMenu { menu }
@@ -52,7 +56,7 @@ struct PreviewCard: View {
             #if os(macOS)
             .help("Open \(displayTitle)")
             #endif
-            Spacer(minLength: 48)
+            Spacer(minLength: 0)
         }
         // Tries again once the Mac is back, so a card shown while offline fills in.
         .task(id: "\(preview.id)|\(preview.hasPicture)|\(store.isConnected)") {
@@ -83,6 +87,22 @@ struct PreviewCard: View {
     }
 
     private var details: some View {
+        HStack(spacing: 8) {
+            words
+            Spacer(minLength: 0)
+            // Looks like a button; the whole card is one.
+            Text("Open")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.fill.tertiary, in: Capsule())
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+    }
+
+    private var words: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(displayTitle)
                 .font(.subheadline.weight(.semibold))
@@ -100,8 +120,6 @@ struct PreviewCard: View {
                     .padding(.top, 2)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
     }
 
     /// "Web Page · demo"

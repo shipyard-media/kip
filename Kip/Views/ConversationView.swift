@@ -35,14 +35,15 @@ struct ConversationView: View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView {
-                    // A short conversation sits at the bottom, as in Messages. The content fills the
+                    // A short conversation starts at the top, like a page. The content fills the
                     // pane, so the scroll view's top edge (and on the Mac, the line drawn there) stays
                     // under the toolbar instead of crossing the pane where the messages start.
                     VStack(spacing: 0) {
-                        Spacer(minLength: 0)
                         LazyVStack(spacing: 0) {
-                            ForEach(rows) { row in
-                                rowView(row)
+                            ForEach(placedRows) { placed in
+                                KipSide(face: placed.face) {
+                                    rowView(placed.row)
+                                }
                             }
                             if let conv {
                                 footer(for: conv)
@@ -53,6 +54,8 @@ struct ConversationView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
+                        .chatColumn()
+                        Spacer(minLength: 0)
                     }
                     .frame(minHeight: geometry.size.height)
                 }
@@ -232,11 +235,12 @@ struct ConversationView: View {
 
     private enum Row: Identifiable {
         case time(Date)
-        /// `actions`: the last thing Kip said for a request, which gets Copy, Try Again and
-        /// the thumbs under it. `latest` when it's the conversation's newest reply.
-        case message(ChatMessage, bottomPadding: CGFloat, actions: Bool, latest: Bool)
-        /// Something the agent made, just before what it said about it.
+        case message(ChatMessage, bottomPadding: CGFloat)
+        /// Something the agent made, just after what it said about it.
         case preview(AgentPreview)
+        /// Under the last thing Kip said for a request: Copy, Try Again and the thumbs.
+        /// `latest` when it's the conversation's newest reply.
+        case actions(ChatMessage, bottomPadding: CGFloat, latest: Bool)
         /// What Kip did for a request, with what you allowed along the way, above its reply.
         /// `run` is nil for an optimistic working indicator before the first run receipt arrives.
         case work(run: String?, records: [Record])
@@ -244,16 +248,41 @@ struct ConversationView: View {
         var id: String {
             switch self {
             case .time(let date): return "time-\(date.timeIntervalSince1970)"
-            case .message(let m, _, _, _): return m.id
+            case .message(let m, _): return m.id
             case .preview(let p): return "preview-\(p.id)"
+            case .actions(let m, _, _): return "actions-\(m.id)"
             case .work(let run, _): return "work-\(run ?? "optimistic")"
+            }
+        }
+
+        /// Whose side it's on, for Kip's boat.
+        var part: KipFace.Part {
+            switch self {
+            case .time: return .time
+            case .work: return .work
+            case .preview, .actions: return .kip
+            case .message(let m, _):
+                if !m.isBubble { return .note }
+                return m.role == .user ? .you : .kip
             }
         }
     }
 
+    /// A row, and whether Kip's boat goes beside it.
+    private struct PlacedRow: Identifiable {
+        let row: Row
+        let face: KipFace
+        var id: String { row.id }
+    }
+
+    private var placedRows: [PlacedRow] {
+        let rows = self.rows
+        return zip(rows, KipFace.places(for: rows.map(\.part))).map(PlacedRow.init)
+    }
+
     /// Messages with a time between any two that are more than 15 minutes apart, as Messages does.
     /// A question still waiting for you shows as its card below, not here. What the agent showed
-    /// in a run comes just before its last reply in that run.
+    /// in a run comes just after its last reply in that run.
     private var rows: [Row] {
         guard let conv, var messages = store.messages[conv] else { return [] }
         let waiting = Set(store.approvals(in: conv).map(\.id))
@@ -315,17 +344,15 @@ struct ConversationView: View {
                     continue
                 }
             }
-            if let run = message.run, lastReply[run] == i {
-                for preview in store.previews(in: conv, run: run) {
-                    rows.append(.preview(preview))
-                }
-            }
             let next = i + 1 < messages.count ? messages[i + 1] : nil
             let grouped = message.isBubble && next?.isBubble == true && next?.role == message.role
             let bottomPadding = ReplySegments.bottomPadding(after: message, next: next, groupedWithNext: grouped)
             let finished = message.run != live && message.status != .streaming
             let actions = finished && message.run.map { lastText[$0] == i } == true
-            rows.append(.message(message, bottomPadding: bottomPadding, actions: actions, latest: newest == i))
+            let made = message.run.map { lastReply[$0] == i ? store.previews(in: conv, run: $0) : [] } ?? []
+            rows.append(.message(message, bottomPadding: actions || !made.isEmpty ? 6 : bottomPadding))
+            rows.append(contentsOf: made.map(Row.preview))
+            if actions { rows.append(.actions(message, bottomPadding: bottomPadding, latest: newest == i)) }
             if deferLiveWorkLine, i == lastSteeredIndex, let live, !worked.contains(live) {
                 worked.insert(live)
                 let records = messages.compactMap { m -> Record? in
@@ -356,7 +383,7 @@ struct ConversationView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 6)
                 .frame(maxWidth: .infinity)
-        case .message(let message, let bottomPadding, let actions, let latest):
+        case .message(let message, let bottomPadding):
             if case .schedule(let item) = message.kind {
                 ScheduleCard(item: item, asks: message.id == newestScheduleCard)
                     .padding(.bottom, 12)
@@ -397,9 +424,6 @@ struct ConversationView: View {
                             Task { await store.cancelQueued(run: run, in: conv) }
                         } : nil
                     )
-                    if actions, let conv, let run = message.run {
-                        ReplyActions(message: message, conv: conv, run: run, alwaysShown: latest)
-                    }
                 }
                 .padding(.bottom, bottomPadding)
                 if message.role == .assistant, message.status == .sent {
@@ -430,7 +454,13 @@ struct ConversationView: View {
             }
         case .preview(let preview):
             PreviewCard(preview: preview)
-                .padding(.bottom, 4)
+                .padding(.bottom, 8)
+        case .actions(let message, let bottomPadding, let latest):
+            if let conv, let run = message.run {
+                ReplyActions(message: message, conv: conv, run: run, alwaysShown: latest)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, bottomPadding)
+            }
         }
     }
 
@@ -724,7 +754,8 @@ struct TimeHeader: View {
 }
 
 /// When a request couldn't be finished: what happened in plain words, a way to try again,
-/// and the agent's own message out of the way under Details.
+/// and the agent's own message out of the way under Details. It's Kip telling you, on its own
+/// side with its boat tipped over a little, so it's no louder than a reply.
 struct RunErrorCard: View {
     @Environment(ChatStore.self) private var store
     let error: String
@@ -733,46 +764,44 @@ struct RunErrorCard: View {
     @State private var showingDetails = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: "exclamationmark.bubble")
-                    .foregroundStyle(Color("Sunset"))
+        HStack(alignment: .top, spacing: ChatColumn.gap) {
+            KipMark(size: ChatColumn.mark, showsTile: false)
+                .rotationEffect(.degrees(-14), anchor: .bottom)
+                .padding(.top, -8)
+            VStack(alignment: .leading, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Kip couldn\u{2019}t finish that")
-                        .font(.subheadline.weight(.semibold))
                     Text("You can send it again, or say it a different way.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-            }
-            HStack(spacing: 12) {
-                if let run = lastRequestRun {
-                    Button("Try Again") {
-                        Task { await store.tryAgain(run: run, in: conv) }
+                .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 12) {
+                    if let run = lastRequestRun {
+                        Button("Try Again", systemImage: "arrow.clockwise") {
+                            Task { await store.tryAgain(run: run, in: conv) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-                Button(showingDetails ? "Hide Details" : "Details") {
-                    withAnimation(.snappy) { showingDetails.toggle() }
-                }
-                .buttonStyle(.borderless)
-                .font(.footnote)
-            }
-            .padding(.leading, 28)
-            if showingDetails {
-                Text(error)
+                    Button(showingDetails ? "Hide Details" : "Details") {
+                        withAnimation(.snappy) { showingDetails.toggle() }
+                    }
+                    .buttonStyle(.borderless)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 28)
-                    #if os(macOS)
-                    .textSelection(.enabled)
-                    #endif
+                }
+                if showingDetails {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        #if os(macOS)
+                        .textSelection(.enabled)
+                        #endif
+                }
             }
+            .padding(.horizontal, 4)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     /// The request the error is about: your newest message that started something.
