@@ -218,7 +218,7 @@ final class LocalServicesController {
             demoStatus = .allRunning
             return
         }
-        guard canRunAgent else { return }
+        guard canRunAgent, !membership.joinedAnotherLogin else { return }
         await startEngineIfStopped()
         await manager.restartAll()
     }
