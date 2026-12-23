@@ -98,9 +98,9 @@ struct SettingsView: View {
             TabView(selection: $navigator.settingsTab) {
                 Form {
                     YourNameSection()
+                    DefaultModelSection()
                     yourMac
                     LocalServicesSection()
-                    DefaultModelSection()
                     PrivateNetworkSection()
                     DictationSection()
                     disconnect
@@ -128,7 +128,6 @@ struct SettingsView: View {
                         .tag(SettingsTab.reminders)
                 }
                 Form {
-                    DefaultModelSection()
                     ConnectionsSection(github: $github, signIn: $gitHubSignIn)
                     AppleConnectionsSection(status: $apple)
                     ConnectorsSection()

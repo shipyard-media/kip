@@ -233,7 +233,11 @@ struct DefaultModelSection: View {
             } header: {
                 Text("Model")
             } footer: {
+                #if os(macOS)
+                Text("New conversations start with this model. To use another model in one conversation, click the model's name in the toolbar.")
+                #else
                 Text("New conversations start with this model. To use another model in one conversation, tap the model's name under its title.")
+                #endif
             }
         }
     }
