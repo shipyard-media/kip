@@ -295,10 +295,10 @@ struct ConversationView: View {
                 rows.append(.time(date))
             }
             if let date = message.date { lastDate = date }
-            // Kip's side of a request starts with one line on what it did (unless deferred
-            // below a mid-run steer that hasn't produced a reply segment yet).
-            if let run = message.run, !worked.contains(run),
-               !(run == live && deferLiveWorkLine),
+            // Kip's side of a finished request starts with one line on what it did. While Kip is
+            // still working, its live line goes after the newest text instead: the footer draws
+            // it at the bottom, or it waits above a queued message or below a steer (kip#147).
+            if let run = message.run, !worked.contains(run), run != live,
                message.role == .assistant || !message.isBubble {
                 worked.insert(run)
                 let records = messages.compactMap { m -> Record? in
@@ -311,7 +311,7 @@ struct ConversationView: View {
             }
             // What you decided along the way is in that line.
             if !message.isBubble, let run = message.run {
-                if run == live && deferLiveWorkLine { continue }
+                if run == live { continue }
                 if worked.contains(run), rows.contains(where: { $0.id == "work-\(run)" }) {
                     continue
                 }
