@@ -9,6 +9,7 @@ struct RootView: View {
     /// The first-launch list of coding agents, once your Mac has said this is the Mac itself.
     @State private var agentPicker: CodingAgentList?
     @Environment(DoctorController.self) private var doctor
+    @Environment(LocalServicesController.self) private var services
     @State private var showingWorkspaceSetup = false
     #endif
     @State private var newName = ""
@@ -34,13 +35,17 @@ struct RootView: View {
         .onChange(of: doctor.setupStep, initial: true) { _, step in
             // Not on a Mac that uses another Mac's agent.
             let local = store.address.map { PrivateNetworkAddress.isLocalAgent($0.url) } ?? true
-            if step != nil, local, WorkspaceSetupSheet.shouldShow, agentPicker == nil { showingWorkspaceSetup = true }
+            if step != nil, local, !services.joinedAnotherLogin, WorkspaceSetupSheet.shouldShow, agentPicker == nil { showingWorkspaceSetup = true }
         }
         .sheet(isPresented: $showingWorkspaceSetup) {
             WorkspaceSetupSheet()
         }
         .task(id: store.isConnected && !showingWorkspaceSetup) {
             guard store.isConnected, !showingWorkspaceSetup, CodingAgentPicker.shouldShow, agentPicker == nil else { return }
+            // A family member's Kip adds no coding agents: they're the Mac owner's to set up.
+            guard !services.joinedAnotherLogin else { return }
+            await store.refreshMe()
+            guard store.isMacOwner else { return }
             // Let the first check say whether the workspace needs setting up, so the two
             // windows don't both open.
             while !doctor.hasChecked, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(300)) }

@@ -99,6 +99,12 @@ final class DoctorController {
 
     func check() async {
         guard let services else { return }
+        // Kip in a family member's Mac login uses the agent another login runs: nothing here
+        // to check, set up or repair.
+        if services.joinedAnotherLogin {
+            setupStep = nil
+            return
+        }
         guard !isChecking else {
             checkAgainAfter = true
             return
