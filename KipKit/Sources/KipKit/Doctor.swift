@@ -19,10 +19,12 @@ public struct DoctorFix: Codable, Equatable, Hashable, Sendable {
         case restartServices = "restart_services"
         /// Connect Kip on the Mac to its own assistant again.
         case connectThisMac = "connect_this_mac"
-        /// Open the container app (Docker Desktop, or Apple's container service).
+        /// Start Apple's container tool.
         case startEngine = "start_engine"
-        /// Open the page to download Docker Desktop.
+        /// Open the page to download Apple's container tool.
         case getEngine = "get_engine"
+        /// Turn on the firewall rule that keeps the workspace in, with the Mac's password.
+        case protectWorkspace = "protect_workspace"
         /// Download and set up the workspace Kip runs code in.
         case buildWorkspace = "build_workspace"
         /// Sign a coding agent in again (on the Mac).
@@ -45,7 +47,7 @@ public struct DoctorFix: Codable, Equatable, Hashable, Sendable {
     }
 
     public var action: Action
-    /// The button's words, like "Restart" or "Open Docker".
+    /// The button's words, like "Restart" or "Turn On".
     public var label: String
     /// The coding agent a sign-in or reinstall is for.
     public var target: String?
@@ -125,9 +127,9 @@ public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// Stable: `assistant`, `memory`, `workspace`, `engine`, `image`, `parts`, `network`,
-    /// `agent.<id>`.
+    /// `protection`, `mac`, `agent.<id>`.
     public var id: String
-    /// What people call it: "Assistant", "Memory", "Workspace", "Docker", "Claude".
+    /// What people call it: "Assistant", "Memory", "Workspace", "Claude".
     public var title: String
     public var status: Status
     /// A few words: "Running", "Isn't running", "Needs you to sign in".
@@ -266,24 +268,23 @@ public struct DoctorSnapshot: Decodable, Equatable, Sendable {
 
 /// What the Mac sees, gathered by Kip on the Mac and turned into a report by `KipDoctor`.
 public struct DoctorInputs: Equatable, Sendable {
-    /// The app that runs the workspace's containers.
+    /// Apple's container tool, which the workspace runs on.
     public enum Engine: Equatable, Sendable {
-        /// Not checked (the workspace helper isn't answering).
+        /// Couldn't be checked.
         case unknown
-        case running(EngineKind)
-        case notRunning(EngineKind)
-        /// Docker Desktop isn't on this Mac.
+        /// This Mac can't run it: it isn't Apple silicon, or its macOS is older than 26.
+        case unsupported
         case notInstalled
-    }
+        case notRunning
+        /// It runs, but the firewall rule that keeps the workspace in is off.
+        case unprotected
+        case running
 
-    public enum EngineKind: String, Equatable, Sendable {
-        case docker
-        case apple
-
-        public var title: String {
+        /// Something here has to be put right before the workspace can start.
+        public var isBlocking: Bool {
             switch self {
-            case .docker: return "Docker"
-            case .apple: return "Apple Containers"
+            case .unknown, .running: return false
+            case .unsupported, .notInstalled, .notRunning, .unprotected: return true
             }
         }
     }
@@ -353,6 +354,8 @@ public struct DoctorInputs: Equatable, Sendable {
     /// Another app answers on the address Kip's assistant needs.
     public var addressInUse: Bool
     public var engine: Engine
+    /// Kip on this Mac uses another Mac's agent.
+    public var usesAnotherMac: Bool
     public var workspaceImage: WorkspaceImage
     public var network: Network
     public var agents: [Agent]
@@ -377,6 +380,7 @@ public struct DoctorInputs: Equatable, Sendable {
         missingParts: Set<DaemonKind> = [],
         addressInUse: Bool = false,
         engine: Engine = .unknown,
+        usesAnotherMac: Bool = false,
         workspaceImage: WorkspaceImage = .unknown,
         network: Network = .notUsed,
         agents: [Agent] = [],
@@ -391,6 +395,7 @@ public struct DoctorInputs: Equatable, Sendable {
         self.missingParts = missingParts
         self.addressInUse = addressInUse
         self.engine = engine
+        self.usesAnotherMac = usesAnotherMac
         self.workspaceImage = workspaceImage
         self.network = network
         self.agents = agents
@@ -435,6 +440,10 @@ public enum KipDoctor {
 
     /// Turns what the Mac sees into the report people read.
     public static func evaluate(_ inputs: DoctorInputs, at date: Date = Date()) -> DoctorReport {
+        // Kip starts none of its services on a Mac that can't run them, so there's one thing to say.
+        if inputs.engine == .unsupported {
+            return DoctorReport(checks: [macCheck(inputs), networkCheck(inputs.network)], checkedAt: date)
+        }
         var checks: [DoctorCheck] = []
 
         if !inputs.missingParts.isEmpty {
@@ -484,6 +493,16 @@ public enum KipDoctor {
         return DoctorReport(checks: checks, checkedAt: date)
     }
 
+    private static func macCheck(_ inputs: DoctorInputs) -> DoctorCheck {
+        if inputs.usesAnotherMac {
+            return DoctorCheck(id: "mac", title: "This Mac", status: .ok, summary: "Uses another Mac")
+        }
+        return DoctorCheck(
+            id: "mac", title: "This Mac", status: .problem, summary: "Needs another Mac",
+            explanation: AgentMac.cannotRunAgent
+        )
+    }
+
     private static func serviceCheck(_ kind: DaemonKind, inputs: DoctorInputs) -> DoctorCheck {
         let id = checkID(for: kind)
         let name = title(for: kind)
@@ -491,6 +510,15 @@ public enum KipDoctor {
         switch inputs.services.state(for: kind) {
         case .failed, .stopped: gaveUpOrOff = true
         default: gaveUpOrOff = false
+        }
+        if kind == .exeat, inputs.engine.isBlocking, !inputs.services.state(for: kind).isRunning {
+            // Restarting can't help until what's under it is ready, so point there instead.
+            return DoctorCheck(
+                id: id, title: name, status: .notice, summary: "Waiting",
+                explanation: inputs.engine == .unprotected
+                    ? "It starts once its protection is on. " + purpose(of: kind)
+                    : "It starts once Apple\u{2019}s container tool is ready. " + purpose(of: kind)
+            )
         }
         if kind == .planloopd, inputs.addressInUse, gaveUpOrOff, !inputs.autoRepairing {
             return DoctorCheck(
@@ -538,33 +566,43 @@ public enum KipDoctor {
 
     private static func workspaceChecks(_ inputs: DoctorInputs) -> [DoctorCheck] {
         var checks: [DoctorCheck] = []
-        var engineReady = false
+        let tool = "Apple\u{2019}s container tool"
         switch inputs.engine {
-        case .unknown:
-            break
-        case .running(let kind):
-            engineReady = true
-            checks.append(DoctorCheck(id: "engine", title: kind.title, status: .ok, summary: "Running"))
-        case .notRunning(let kind):
-            let open = kind == .docker ? "Open Docker" : "Start"
+        case .unknown, .unsupported:
+            return checks
+        case .notInstalled:
             checks.append(DoctorCheck(
-                id: "engine", title: kind.title, status: .problem, summary: "Isn\u{2019}t running",
-                explanation: "Kip\u{2019}s workspace runs code with \(kind.title), so code, browsing and tools wait until it\u{2019}s running.",
+                id: "engine", title: tool, status: .problem, summary: "Not installed",
+                explanation: "Kip\u{2019}s workspace runs on this free tool from Apple. Download its installer package, open it and follow its steps, then check again here.",
+                fix: DoctorFix(action: .getEngine, label: "Download")
+            ))
+            return checks
+        case .notRunning:
+            checks.append(DoctorCheck(
+                id: "engine", title: tool, status: .problem, summary: "Isn\u{2019}t running",
+                explanation: "Kip\u{2019}s workspace runs on it, so code, browsing and tools wait until it\u{2019}s running.",
                 fix: DoctorFix(
-                    action: .startEngine, label: open, needsApproval: true,
-                    approvalMessage: "Kip will start \(kind.title) on your Mac so its workspace can run code.",
+                    action: .startEngine, label: "Start", needsApproval: true,
+                    approvalMessage: "Kip will start Apple\u{2019}s container tool on your Mac. The first time, the tool also downloads the Linux it runs.",
                     remote: true
                 )
             ))
-        case .notInstalled:
+            return checks
+        case .unprotected:
+            checks.append(DoctorCheck(id: "engine", title: tool, status: .ok, summary: "Running"))
             checks.append(DoctorCheck(
-                id: "engine", title: "Docker", status: .problem, summary: "Not installed",
-                explanation: "Kip\u{2019}s workspace runs code with Docker Desktop. Install it, open it once, and Kip takes it from there.",
-                fix: DoctorFix(action: .getEngine, label: "Get Docker")
+                id: "protection", title: "Workspace protection", status: .problem, summary: "Off",
+                explanation: "A firewall rule keeps Kip\u{2019}s workspace from reaching your Mac and your network except through Kip. The workspace doesn\u{2019}t run without it.",
+                fix: DoctorFix(
+                    action: .protectWorkspace, label: "Turn On", needsApproval: true,
+                    approvalMessage: WorkspaceSetupStep.protection.explanation
+                )
             ))
+            return checks
+        case .running:
+            checks.append(DoctorCheck(id: "engine", title: tool, status: .ok, summary: "Running"))
         }
 
-        guard engineReady else { return checks }
         switch inputs.workspaceImage {
         case .unknown, .present:
             break

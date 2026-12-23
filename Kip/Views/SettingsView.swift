@@ -106,7 +106,7 @@ struct SettingsView: View {
                     yourMac
                     // A family member's Kip uses the agent the owner's login runs: nothing to
                     // start or stop here.
-                    if store.isMacOwner && !services.joinedAnotherLogin {
+                    if services.canRunAgent && store.isMacOwner && !services.joinedAnotherLogin {
                         LocalServicesSection()
                     }
                     PrivateNetworkSection()
@@ -165,10 +165,15 @@ struct SettingsView: View {
             .frame(width: 520, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
         } else {
             Form {
-                ConnectThisMacSection()
-                pairing
-                JoinThisMacSection()
-                LocalServicesSection()
+                if services.canRunAgent {
+                    ConnectThisMacSection()
+                    pairing
+                    JoinThisMacSection()
+                    LocalServicesSection()
+                } else {
+                    pairing
+                    JoinThisMacSection()
+                }
                 PrivateNetworkSection()
                 DictationSection()
             }
