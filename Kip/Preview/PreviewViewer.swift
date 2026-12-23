@@ -13,9 +13,19 @@ struct PreviewViewer: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     #endif
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     let preview: AgentPreview
+    /// The conversation it was opened from. On iPhone and iPad its message field is under the
+    /// page, so you can ask for a change and watch it happen.
+    var conv: String?
+    /// Set when it's beside the conversation instead of in a window of its own.
+    var onClose: (() -> Void)?
 
     @State private var reload = 0
+    @State private var check = 0
     @State private var isLoading = true
     @State private var problem: String?
     @State private var pageTitle: String?
@@ -39,16 +49,81 @@ struct PreviewViewer: View {
         return (conv, attID, projectPath)
     }
 
-    var body: some View {
-        content
-            .navigationTitle(displayTitle)
-            #if os(macOS)
-            .navigationSubtitle(preview.path)
-            .frame(minWidth: 480, minHeight: 360)
-            #else
-            .navigationBarTitleDisplayMode(.inline)
+    /// Changes when Kip shows the page again or finishes something in its conversation. A page
+    /// is only loaded again when its files really changed; when Kip couldn't finish, it stays.
+    private var changes: String {
+        guard preview.kind == .page, let owner = conv ?? preview.conv else { return "" }
+        let newest = PageCards.newest(of: preview, in: store.previews[owner] ?? []).id
+        let failed = store.runErrors[owner] != nil
+        return "\(newest)|\(failed || store.isWorking(in: owner) ? "" : store.messages[owner]?.last?.id ?? "")"
+    }
+
+    @ViewBuilder
+    private var placed: some View {
+        if let onClose {
+            VStack(spacing: 0) {
+                besideBar(close: onClose)
+                Divider()
+                content
+            }
+        } else {
+            content
+                .navigationTitle(displayTitle)
+                #if os(macOS)
+                .navigationSubtitle(preview.path)
+                .frame(minWidth: 480, minHeight: 360)
+                #else
+                .navigationBarTitleDisplayMode(.inline)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if preview.kind == .page, let conv {
+                        PageComposer(conv: conv) { dismiss() }
+                    }
+                }
+                #endif
+                .toolbar { toolbar }
+        }
+    }
+
+    /// The page's own bar, when it's beside the conversation.
+    private func besideBar(close: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            Text(displayTitle)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            Group {
+                Button("Reload", systemImage: "arrow.clockwise") { reload += 1 }
+                    .help("Reload")
+                #if os(macOS)
+                Button("Open in New Window", systemImage: "macwindow.on.rectangle") {
+                    openWindow(value: preview)
+                    close()
+                }
+                .help("Open in New Window")
+                #else
+                ShareLink(item: HTMLPageExport(preview: preview, store: store),
+                          preview: SharePreview(displayTitle, icon: Image(systemName: "safari")))
+                #endif
+                Button("Close", systemImage: "xmark", action: close)
+                    .help("Close")
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            #if os(iOS)
+            .frame(minWidth: 44, minHeight: 44)
             #endif
-            .toolbar { toolbar }
+        }
+        .padding(.horizontal, 12)
+        #if os(macOS)
+        .padding(.vertical, 8)
+        #endif
+        .background(.bar)
+    }
+
+    var body: some View {
+        placed
+            .onChange(of: changes) { check += 1 }
             .alert(actionAlertTitle, isPresented: actionAlertPresented) {
                 Button("OK", role: .cancel) { actionProblem = nil }
             } message: {
@@ -96,6 +171,8 @@ struct PreviewViewer: View {
                 store: store,
                 attachmentFallback: attachmentFallback,
                 reload: reload,
+                check: check,
+                still: reduceMotion,
                 isLoading: $isLoading,
                 problem: $problem,
                 pageTitle: $pageTitle,

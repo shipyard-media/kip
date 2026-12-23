@@ -36,6 +36,22 @@ final class ProjectFileSchemeHandler: NSObject, WKURLSchemeHandler {
     /// Called when the page itself (not a picture or script in it) couldn't open, with why.
     var onProblem: ((String) -> Void)?
     private var running: [ObjectIdentifier: Task<Void, Never>] = [:]
+    /// What the page is made of, to tell whether Kip has changed it since.
+    private var served = ServedFiles()
+
+    /// Whether any file the page uses is different on your Mac now. False when it can't be asked.
+    func hasChanged() async -> Bool {
+        guard let entryURL, case .project(_, let conv) = PreviewURL.route(of: entryURL) else { return false }
+        let before = served
+        for path in before.paths {
+            guard let file = try? await store.projectFile(path, in: conv, range: nil) else { return false }
+            if before.isChanged(path, file.problem == nil ? file.data : nil) { return true }
+        }
+        return false
+    }
+
+    /// The page loads anew.
+    func forgetServed() { served.forget() }
 
     init(store: ChatStore) {
         self.store = store
@@ -88,6 +104,7 @@ final class ProjectFileSchemeHandler: NSObject, WKURLSchemeHandler {
                 if case .success(let file) = result, file.problem == nil || file.status == 416 {
                     // WebKit raises if a stopped task hears anything more.
                     guard running.removeValue(forKey: key) != nil else { return }
+                    if range == nil, file.problem == nil { served.add(path, file.data) }
                     respond(task, url: url, status: file.status, headers: file.headers, body: file.data, includeBody: includeBody)
                     return
                 }
@@ -328,6 +345,11 @@ struct ProjectWebView {
     var attachmentFallback: (conversationID: String, attachmentID: String, projectPath: String)? = nil
     /// Change it to load the page again.
     var reload: Int
+    /// Change it to look whether Kip changed the page. Then it loads again in place: it keeps its
+    /// scroll position, and what's new is outlined for a moment.
+    var check = 0
+    /// Reduce Motion: the outline doesn't pulse.
+    var still = false
     @Binding var isLoading: Bool
     @Binding var problem: String?
     @Binding var pageTitle: String?
@@ -341,12 +363,17 @@ struct ProjectWebView {
         var webView: WKWebView?
         private var preparing = false
         var reload: Int
+        private var check: Int
+        private var checking = false
+        /// How the page looked before it loads again in place, until it has.
+        private var seen: [String: Any]?
         var loaded: URL?
         private var downloads: [ObjectIdentifier: URL] = [:]
 
         init(_ parent: ProjectWebView) {
             self.parent = parent
             reload = parent.reload
+            check = parent.check
             handler = ProjectFileSchemeHandler(store: parent.store)
             handler.entryURL = parent.url
             handler.attachmentFallback = parent.attachmentFallback
@@ -390,12 +417,50 @@ struct ProjectWebView {
             parent.problem = nil
             parent.isLoading = true
             loaded = parent.url
+            seen = nil
+            handler.forgetServed()
             webView.load(URLRequest(url: parent.url))
+        }
+
+        /// Loads the page again where it is, if Kip changed it.
+        private func refresh() async {
+            guard !checking, !parent.isLoading, parent.problem == nil, let webView else { return }
+            checking = true
+            let asked = check
+            let changed = await handler.hasChanged()
+            // A page that went somewhere else, or is loading by itself, is left alone.
+            if changed, !parent.isLoading, webView.url == loaded {
+                seen = try? await webView.callAsyncJavaScript(PageChanges.before, contentWorld: .defaultClient) as? [String: Any]
+                parent.dialogs?.cancelAll()
+                handler.forgetServed()
+                webView.reload()
+            }
+            checking = false
+            // Something changed again while it looked.
+            if asked != check { await refresh() }
+        }
+
+        /// The page is back: its scroll position, and the outline.
+        private func showChanges(in webView: WKWebView) {
+            guard let seen else { return }
+            self.seen = nil
+            Task {
+                // Pages that draw themselves with a script need a moment.
+                try? await Task.sleep(for: .milliseconds(250))
+                let arguments = PageChanges.arguments(seen: seen, still: parent.still, color: "#FF9500")
+                let result = try? await webView.callAsyncJavaScript(PageChanges.after, arguments: arguments,
+                                                                    contentWorld: .defaultClient)
+                AccessibilityNotification.Announcement(PageChanges.spoken(result as? [String: Any])).post()
+            }
         }
 
         func update(_ next: ProjectWebView, in container: WebContainer) {
             parent = next
             handler.attachmentFallback = next.attachmentFallback
+            if next.check != check {
+                check = next.check
+                Task { @MainActor in await refresh() }
+            }
             if next.reload != reload || (webView != nil && loaded != next.url) {
                 reload = next.reload
                 // Not while SwiftUI is updating the view.
@@ -559,6 +624,7 @@ struct ProjectWebView {
             parent.isLoading = false
             let title = webView.title?.trimmingCharacters(in: .whitespacesAndNewlines)
             parent.pageTitle = (title?.isEmpty ?? true) ? nil : title
+            showChanges(in: webView)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

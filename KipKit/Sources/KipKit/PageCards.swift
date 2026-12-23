@@ -35,7 +35,12 @@ public enum PageCards {
         return !pages.isEmpty && pages.allSatisfy { $0.checkSummary == nil }
     }
 
-    static func isSamePage(_ a: AgentPreview, _ b: AgentPreview) -> Bool {
+    /// The newest card of a page, out of everything shown in the conversation, oldest first.
+    public static func newest(of page: AgentPreview, in all: [AgentPreview]) -> AgentPreview {
+        all.last { isSamePage($0, page) } ?? page
+    }
+
+    public static func isSamePage(_ a: AgentPreview, _ b: AgentPreview) -> Bool {
         a.kind == .page && b.kind == .page && a.path == b.path && a.conv == b.conv && a.source == b.source
     }
 }

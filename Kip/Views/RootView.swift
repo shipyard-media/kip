@@ -126,8 +126,10 @@ struct RootView: View {
             case .approvals:
                 ApprovalsView()
             case .conversation(let id):
-                ConversationView(conv: id)
-                    .id(store.viewIdentity(for: id))
+                SideBySide(conv: id) {
+                    ConversationView(conv: id)
+                        .id(store.viewIdentity(for: id))
+                }
             case .newMessage:
                 ConversationView(conv: nil)
             case nil:

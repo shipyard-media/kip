@@ -16,6 +16,7 @@ struct PreviewCard: View {
     @Environment(\.openWindow) private var openWindow
     #endif
     @Environment(\.shortPane) private var shortPane
+    @Environment(\.openBeside) private var openBeside
     let preview: AgentPreview
     /// A page Kip changed: there was a card of it before.
     var isUpdate = false
@@ -231,6 +232,11 @@ struct PreviewCard: View {
     @ViewBuilder
     private var menu: some View {
         Button("Open", systemImage: "arrow.up.forward.app") { open() }
+        #if os(macOS)
+        if preview.kind == .page, openBeside != nil {
+            Button("Open in New Window", systemImage: "macwindow.on.rectangle") { openWindow(value: preview) }
+        }
+        #endif
         if isPostcard {
             Button("Turn Over", systemImage: "arrow.triangle.2.circlepath") { turned.toggle() }
         }
@@ -248,13 +254,21 @@ struct PreviewCard: View {
             Button("Turn over") { turned.toggle() }
         }
         #if os(macOS)
+        if preview.kind == .page, openBeside != nil {
+            Button("Open in New Window") { openWindow(value: preview) }
+        }
         if preview.kind == .page, preview.isProjectBacked, store.canShareLinks {
             Button("Share Link…") { opener.share(preview) }
         }
         #endif
     }
 
+    /// Beside the conversation where there's room, so you see it change as you ask.
     private func open() {
+        if preview.kind == .page, let openBeside {
+            openBeside(preview)
+            return
+        }
         #if os(macOS)
         openWindow(value: preview)
         #else

@@ -189,7 +189,7 @@ struct ConversationView: View {
         #if os(iOS)
         .fullScreenCover(item: $opener.presented) { preview in
             NavigationStack {
-                PreviewViewer(preview: preview)
+                PreviewViewer(preview: preview, conv: conv)
             }
             .environment(store)
         }
