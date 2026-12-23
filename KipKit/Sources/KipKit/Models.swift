@@ -682,8 +682,12 @@ public struct Approval: Identifiable, Hashable, Sendable {
     public var pullRequest: PullRequestProposal?
     /// For an `.install` ask: what kind of software, which packages and why.
     public var install: InstallAsk?
+    /// A question's choices, shown as buttons (kip#154). Empty when it has none: then only the
+    /// answer field.
+    public var options: [String] = []
 
-    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil) {
+    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = []) {
+        self.options = options
         self.id = id
         self.kind = kind
         self.title = title
@@ -820,6 +824,7 @@ struct PlanloopApproval: Decodable {
     var created: String?
     var state: String?
     var timeout_secs: Int?
+    var options: Lenient<[String]>?
 
     var approval: Approval {
         let isQuestion = kind == "question"
@@ -843,7 +848,11 @@ struct PlanloopApproval: Decodable {
             run: run,
             created: Timestamp.date(created),
             state: state ?? "pending",
-            timeoutSecs: timeout_secs
+            timeoutSecs: timeout_secs,
+            options: isQuestion
+                ? (options?.value ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }.prefix(6).map { $0 }
+                : []
         )
     }
 }
@@ -946,6 +955,7 @@ struct EventApproval: Decodable {
     var site: String?
     var pull_request: PullRequestProposal?
     var install: InstallAsk?
+    var options: Lenient<[String]>?
 
     var isExeat: Bool { id.hasPrefix("ap_") }
 
@@ -954,7 +964,7 @@ struct EventApproval: Decodable {
         if isExeat {
             a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires, site: site, pull_request: pull_request, install: install).approval
         } else {
-            a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs).approval
+            a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs, options: options).approval
         }
         if a.conv == nil { a.conv = eventConv }
         if a.run == nil { a.run = eventRun }
