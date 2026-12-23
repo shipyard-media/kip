@@ -26,7 +26,19 @@ struct PairedDevicesSection: View {
             Section {
                 ForEach(devices) { device in
                     HStack {
-                        Label(device.displayName, systemImage: symbol(for: device))
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(device.displayName)
+                                // Something to tell two devices with the same name apart (kip#151).
+                                if let when = Self.when(device) {
+                                    Text(when)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        } icon: {
+                            Image(systemName: symbol(for: device))
+                        }
                         Spacer()
                         if device.current == true {
                             // Not twice when the Mac is already named "This Mac".
@@ -74,6 +86,19 @@ struct PairedDevicesSection: View {
             let (aHere, bHere) = (a.current == true, b.current == true)
             return aHere != bHere ? aHere : (a.created ?? .distantPast) < (b.created ?? .distantPast)
         }
+    }
+
+    /// "Paired Dec 22 · Last connected 5 minutes ago", or what of it is known.
+    static func when(_ device: PairedDevice, now: Date = Date()) -> String? {
+        var parts: [String] = []
+        if let created = device.created {
+            parts.append(String(localized: "Paired \(created.formatted(.dateTime.month(.abbreviated).day()))"))
+        }
+        if let seen = device.lastSeen {
+            let ago = seen.formatted(.relative(presentation: .named, unitsStyle: .wide))
+            parts.append(String(localized: "Last connected \(ago)"))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func symbol(for device: PairedDevice) -> String {

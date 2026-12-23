@@ -424,13 +424,17 @@ public struct PairedDevice: Decodable, Identifiable, Hashable, Sendable {
     public var created: Date?
     /// Whether this is the device asking: the Mac you're using. nil from an agent too old to say.
     public var current: Bool?
+    /// When it last reached your Mac, to the nearest few minutes (kip#151). nil when it hasn't
+    /// since, or from an agent too old to say.
+    public var lastSeen: Date?
 
-    enum CodingKeys: String, CodingKey { case id, name, admin, created, current }
+    enum CodingKeys: String, CodingKey { case id, name, admin, created, current, lastSeen = "last_seen" }
 
     /// The token everything shared before each device got its own.
     static let fromBeforeDevicesID = "dev_legacy"
 
-    public init(id: String, name: String, admin: Bool = false, created: Date? = nil, current: Bool? = nil) {
+    public init(id: String, name: String, admin: Bool = false, created: Date? = nil, current: Bool? = nil, lastSeen: Date? = nil) {
+        self.lastSeen = lastSeen
         self.id = id
         self.name = name
         self.admin = admin
@@ -445,6 +449,7 @@ public struct PairedDevice: Decodable, Identifiable, Hashable, Sendable {
         admin = try c.decodeIfPresent(Bool.self, forKey: .admin) ?? false
         created = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .created))
         current = try c.decodeIfPresent(Bool.self, forKey: .current)
+        lastSeen = Timestamp.date(try? c.decodeIfPresent(String.self, forKey: .lastSeen))
     }
 
     /// A device paired with a link before each device had its own token.
@@ -1185,13 +1190,24 @@ public struct AgentClient: AgentService {
     /// Trades a one-time code from your Mac's QR code for this device's own token, and returns
     /// the address to keep. Needs no token itself.
     public static func pair(_ invite: PairingInvite, name: String, session: URLSession? = nil, network: (any PrivateNetwork)? = nil) async throws -> AgentAddress {
-        struct Body: Encodable { var code: String; var name: String }
+        // `install`: this install's own id, so pairing again replaces its old entry on the Mac
+        // instead of adding another one with the same name (kip#151). An older Mac ignores it.
+        struct Body: Encodable { var code: String; var name: String; var install: String }
         struct Paired: Decodable { var token: String }
         guard !PrivateNetworkAddress.isLoopback(invite.url) else { throw AgentError.unreachableLink }
         let client = AgentClient(address: AgentAddress(url: invite.url, token: ""), session: session, network: network)
-        let paired: Paired = try await client.send("POST", "v1/pair", body: Body(code: invite.code, name: name))
+        let paired: Paired = try await client.send("POST", "v1/pair", body: Body(code: invite.code, name: name, install: Self.installID()))
         guard !paired.token.isEmpty else { throw AgentError.badResponse }
         return AgentAddress(url: invite.url, token: paired.token)
+    }
+
+    /// An id this install of Kip made for itself the first time it paired, and keeps.
+    static func installID(defaults: UserDefaults = .standard) -> String {
+        let key = "KipInstallID"
+        if let id = defaults.string(forKey: key), !id.isEmpty { return id }
+        let id = UUID().uuidString
+        defaults.set(id, forKey: key)
+        return id
     }
 
     // MARK: What the agent made
