@@ -731,6 +731,8 @@ struct RunErrorCard: View {
     let error: String
     let conv: String
 
+    private var retryHelps: Bool { AgentWords.canRetry(error) }
+
     @State private var showingDetails = false
 
     var body: some View {
@@ -741,27 +743,30 @@ struct RunErrorCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Kip couldn\u{2019}t finish that")
                         .font(.subheadline.weight(.semibold))
-                    Text("You can send it again, or say it a different way.")
+                    // What happened and what to do, when sending it again wouldn't help (kip#146).
+                    Text(retryHelps ? String(localized: "You can send it again, or say it a different way.") : error)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
             HStack(spacing: 12) {
-                if let run = lastRequestRun {
+                if retryHelps, let run = lastRequestRun {
                     Button("Try Again") {
                         Task { await store.tryAgain(run: run, in: conv) }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
+                if retryHelps {
                 Button(showingDetails ? "Hide Details" : "Details") {
                     withAnimation(.snappy) { showingDetails.toggle() }
                 }
                 .buttonStyle(.borderless)
                 .font(.footnote)
+                }
             }
             .padding(.leading, 28)
-            if showingDetails {
+            if showingDetails && retryHelps {
                 Text(error)
                     .font(.footnote)
                     .foregroundStyle(.secondary)

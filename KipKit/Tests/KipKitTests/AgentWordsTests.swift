@@ -73,4 +73,39 @@ final class AgentWordsTests: XCTestCase {
         let e = AgentError.server(503, "planloopd is shutting down")
         XCTAssertEqual(e.errorDescription, AgentWords.error("planloopd is shutting down"))
     }
+
+    // kip#146: a model service's raw reply never reaches the card, and the card only suggests
+    // sending again when that could work.
+    func testAServicesRawReplyIsNeverShown() {
+        let services: [(String, String, String)] = [
+            ("Anthropic", "anthropic", #"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#),
+            ("OpenAI", "openai", #"{"error":{"message":"Incorrect API key provided: sk-...","type":"invalid_request_error","code":"invalid_api_key"}}"#),
+            ("xAI", "xai", #"{"code":"invalid-argument","error":"Incorrect API key provided. You can obtain an API key from https://console.x.ai."}"#),
+            ("Google Gemini", "gemini", #"{"error":{"code":400,"message":"API key not valid.","status":"INVALID_ARGUMENT"}}"#),
+            ("OpenRouter", "openrouter", #"{"error":{"message":"No auth credentials found","code":401}}"#),
+        ]
+        for (name, hint, body) in services {
+            for code in [400, 401, 403, 429, 500] {
+                let raw = "model server answered \(code) from \(hint): \(body)"
+                let shown = AgentWords.error(raw)
+                XCTAssertFalse(shown.contains("{"), "\(name) \(code): \(shown)")
+                XCTAssertFalse(shown.contains("http"), "\(name) \(code): \(shown)")
+                XCTAssertFalse(shown.contains("\(code)"), "\(name) \(code): \(shown)")
+                XCTAssertTrue(shown.contains(name), "\(name) \(code): \(shown)")
+                XCTAssertEqual(AgentWords.canRetry(shown), code == 500, "\(name) \(code): \(shown)")
+            }
+        }
+    }
+
+    func testARefusedKeySaysWhichServiceAndWhatToDo() {
+        let shown = AgentWords.error(#"model server answered 400: {"code":"invalid-argument","error":"Incorrect API key provided. You can obtain an API key from https://console.x.ai."}"#)
+        XCTAssertTrue(shown.contains("xAI"), shown)
+        XCTAssertTrue(shown.contains("key"), shown)
+        XCTAssertFalse(AgentWords.canRetry(shown))
+    }
+
+    func testADroppedConnectionStillSuggestsSendingAgain() {
+        XCTAssertTrue(AgentWords.canRetry(AgentWords.error("connection refused")))
+        XCTAssertTrue(AgentWords.canRetry(AgentWords.error("The answer was cut off.")))
+    }
 }
