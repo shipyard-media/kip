@@ -41,7 +41,21 @@ final class LocalServicesController {
         return false
     }
 
+    /// Whether this Mac can run Kip's agent. On one that can't, Kip starts no services and
+    /// offers to link to another Mac.
+    let canRunAgent: Bool
+
+    /// Apple's container tool has run on this Mac, so starting it again downloads nothing and
+    /// Kip does it without asking.
+    var engineRanBefore: Bool { UserDefaults.standard.bool(forKey: Self.engineRanKey) }
+    private static let engineRanKey = "workspaceEngineRan"
+
+    func noteEngineRan() {
+        if !engineRanBefore { UserDefaults.standard.set(true, forKey: Self.engineRanKey) }
+    }
+
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        self.canRunAgent = environment["KIP_DEMO"] == "1" || AgentMac.thisMacCanRunAgent
         let demo = environment["KIP_DEMO"] == "1"
         self.isDemo = demo
         if demo {
@@ -112,8 +126,18 @@ final class LocalServicesController {
     }
 
     func start() async {
-        guard !isDemo, let manager else { return }
+        guard !isDemo, canRunAgent, let manager else { return }
+        await startEngineIfStopped()
         await manager.startAll()
+    }
+
+    /// Apple's container tool stops when the Mac restarts, and the workspace can't start
+    /// without it. If it has run here before, Kip starts it again.
+    private func startEngineIfStopped() async {
+        guard engineRanBefore, let configuration, let helper = locate(.exeat) else { return }
+        let probe = DoctorMacProbe(configuration: configuration)
+        guard await probe.engineReport(helper: helper)?.engine == .notRunning else { return }
+        _ = await probe.startEngine(firstTime: false)
     }
 
     /// Pairs Mac Kip with the local agent it supervises when this Mac has no agent paired yet,
@@ -170,6 +194,8 @@ final class LocalServicesController {
             demoStatus = .allRunning
             return
         }
+        guard canRunAgent else { return }
+        await startEngineIfStopped()
         await manager.restartAll()
     }
 

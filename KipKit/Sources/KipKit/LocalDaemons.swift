@@ -426,7 +426,9 @@ public struct DaemonConfiguration: Sendable {
     public func launchArguments(for kind: DaemonKind, exeatPolicies: [URL]) -> [String] {
         switch kind {
         case .exeat:
-            var args = ["daemon", "--state", exeatStateDir.path]
+            // Always Apple's container tool: when it can't be used, the sandbox says so and the
+            // Doctor offers the fix. Kip never runs on anything else.
+            var args = ["daemon", "--state", exeatStateDir.path, "--backend", "apple"]
             for policy in exeatPolicies {
                 args += ["--policy", policy.path]
             }

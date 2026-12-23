@@ -14,6 +14,9 @@ struct SettingsView: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
+    @Environment(LocalServicesController.self) private var services
+    #endif
 
     /// A link waiting for you to tap Pair. Kip never pairs from a link by itself, so a link
     /// on a web page can't point Kip at someone else's computer.
@@ -100,7 +103,7 @@ struct SettingsView: View {
                     YourNameSection()
                     DefaultModelSection()
                     yourMac
-                    LocalServicesSection()
+                    if services.canRunAgent { LocalServicesSection() }
                     PrivateNetworkSection()
                     DictationSection()
                     disconnect
@@ -146,9 +149,13 @@ struct SettingsView: View {
             .frame(width: 520, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
         } else {
             Form {
-                ConnectThisMacSection()
-                pairing
-                LocalServicesSection()
+                if services.canRunAgent {
+                    ConnectThisMacSection()
+                    pairing
+                    LocalServicesSection()
+                } else {
+                    pairing
+                }
                 PrivateNetworkSection()
                 DictationSection()
             }
