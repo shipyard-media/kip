@@ -39,6 +39,9 @@ final class Notifications: NSObject {
 
     /// The most notifications one device keeps waiting; iOS keeps at most 64 for an app.
     private static let declinedKey = "kip.notifications.notNow"
+    fileprivate static let reminderCategory = "reminder"
+    fileprivate static let doneAction = "done"
+    fileprivate static let laterAction = "later"
 
     @ObservationIgnored private var showing: (String) -> Bool = { _ in false }
     @ObservationIgnored private var open: (String) -> Void = { _ in }
@@ -53,6 +56,13 @@ final class Notifications: NSObject {
         // Here, not in a view's task: a tap on a reminder that launches Kip from closed
         // arrives as soon as the app starts.
         UNUserNotificationCenter.current().delegate = self
+        // The same two answers as on the card, without opening Kip.
+        UNUserNotificationCenter.current().setNotificationCategories([
+            UNNotificationCategory(identifier: Self.reminderCategory, actions: [
+                UNNotificationAction(identifier: Self.doneAction, title: String(localized: "Done")),
+                UNNotificationAction(identifier: Self.laterAction, title: String(localized: "In 10 Minutes")),
+            ], intentIdentifiers: []),
+        ])
     }
 
     /// Takes over the notification center's delegate: a reminder for the conversation you're
@@ -137,6 +147,38 @@ final class Notifications: NSObject {
         guard permission == .allowed, store.scheduleLoaded else { return }
         let items = store.scheduled
         Task { await syncer.sync(items) }
+        // Done on another device: it leaves this one's list of notifications too.
+        let done = Set(items.filter { $0.checked != nil }.map(\.id))
+        guard !done.isEmpty else { return }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let old = await center.deliveredNotifications().filter {
+                ($0.request.content.userInfo["id"] as? String).map(done.contains) ?? false
+            }
+            center.removeDeliveredNotifications(withIdentifiers: old.map(\.request.identifier))
+        }
+    }
+
+    /// Done or In 10 Minutes, pressed on the notification itself. With your Mac out of reach,
+    /// ten more minutes still rings here, from this device's own clock.
+    private func answer(_ action: String, id: String, conv: String?, text: String) async {
+        guard let store else { return }
+        // Kip may have been closed, and only just started to answer this.
+        for _ in 0..<20 where store.connection != .connected {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        if action == Self.doneAction {
+            await store.finish(reminder: id)
+        } else if !(await store.remindAgain(id)) {
+            let content = UNMutableNotificationContent()
+            content.title = text
+            content.sound = .default
+            content.categoryIdentifier = Self.reminderCategory
+            content.userInfo = ["conv": conv ?? "", "id": id]
+            let again = UNNotificationRequest(identifier: "kip.later.\(id)", content: content,
+                                              trigger: Self.trigger(at: .now.addingTimeInterval(10 * 60)))
+            try? await UNUserNotificationCenter.current().add(again)
+        }
     }
 
     fileprivate static func content(for item: ScheduledItem) -> UNMutableNotificationContent {
@@ -144,6 +186,7 @@ final class Notifications: NSObject {
         switch item.kind {
         case .reminder:
             content.title = item.text
+            content.categoryIdentifier = reminderCategory
         case .task:
             content.title = item.text
             content.body = String(localized: "Kip is on it. Open Kip to see how it went.")
@@ -176,9 +219,17 @@ extension Notifications: UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
-        let conv = response.notification.request.content.userInfo["conv"] as? String
+        let content = response.notification.request.content
+        let conv = content.userInfo["conv"] as? String
+        let id = content.userInfo["id"] as? String
+        let action = response.actionIdentifier
+        let text = content.title
         Task { @MainActor in
-            if let conv { self.open(conv) }
+            if action == Self.doneAction || action == Self.laterAction {
+                if let id { await self.answer(action, id: id, conv: conv, text: text) }
+            } else if action == UNNotificationDefaultActionIdentifier, let conv {
+                self.open(conv)
+            }
             completionHandler()
         }
     }

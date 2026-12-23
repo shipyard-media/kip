@@ -125,8 +125,8 @@ final class Microphone: @unchecked Sendable {
     func stop() {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        // Lets other apps' audio resume, and leaves the session mixing with it, so the boat
-        // playing afterwards doesn't pause it again.
+        // Lets other apps' audio resume, and leaves the session mixing with it, so a clip
+        // played afterwards doesn't pause it again.
         AudioSessionSetup.restoreAfterDictation()
     }
 

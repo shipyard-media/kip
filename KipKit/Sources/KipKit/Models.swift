@@ -104,6 +104,8 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
     public var renamed: Bool
     public var runs: Int
     public var lastRun: String?
+    /// How the last run went: "success", "error", "cancelled" or "running". nil from an older Mac.
+    public var lastState: String?
     public var updated: Date?
     public var activeRun: String?
     /// How many user messages are waiting behind the active run.
@@ -114,17 +116,19 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, title, renamed, runs, updated, alias
         case lastRun = "last_run"
+        case lastState = "last_state"
         case activeRun = "active_run"
         case queuedCount = "queued_count"
     }
 
-    public init(id: String, title: String?, renamed: Bool = false, runs: Int = 0, lastRun: String? = nil, updated: Date? = nil, activeRun: String? = nil, queuedCount: Int = 0, alias: String? = nil) {
+    public init(id: String, title: String?, renamed: Bool = false, runs: Int = 0, lastRun: String? = nil, lastState: String? = nil, updated: Date? = nil, activeRun: String? = nil, queuedCount: Int = 0, alias: String? = nil) {
         self.alias = alias
         self.id = id
         self.title = title
         self.renamed = renamed
         self.runs = runs
         self.lastRun = lastRun
+        self.lastState = lastState
         self.updated = updated
         self.activeRun = activeRun
         self.queuedCount = queuedCount
@@ -137,6 +141,7 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
         renamed = try c.decodeIfPresent(Bool.self, forKey: .renamed) ?? false
         runs = try c.decodeIfPresent(Int.self, forKey: .runs) ?? 0
         lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)
+        lastState = try c.decodeIfPresent(String.self, forKey: .lastState)
         updated = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .updated))
         activeRun = try c.decodeIfPresent(String.self, forKey: .activeRun)
         queuedCount = try c.decodeIfPresent(Int.self, forKey: .queuedCount) ?? 0
@@ -268,8 +273,14 @@ public struct Record: Hashable, Sendable {
     public var title: String?
     /// What it was about, when there's one thing: "README.md".
     public var target: String?
+    /// What it was, when Kip has better words for it than the title ("Added … to Reminders").
+    public var deed: Deed?
+    /// Once you allowed it: whether it was done. Nil until Kip knows.
+    public var worked: Bool?
 
-    public init(outcome: Outcome, title: String? = nil, target: String? = nil) {
+    public init(outcome: Outcome, title: String? = nil, target: String? = nil, deed: Deed? = nil, worked: Bool? = nil) {
+        self.deed = deed
+        self.worked = worked
         self.outcome = outcome
         self.title = title
         self.target = target
@@ -289,6 +300,10 @@ public struct ConversationHistory: Decodable, Sendable {
     public var previews: [AgentPreview]
     /// What the agent did for each reply, oldest first. Empty from an agent that doesn't say.
     public var work: [WorkStep] = []
+    /// How long each finished reply took. Empty from an agent that doesn't say.
+    public var runTimes: [RunTime] = []
+    /// What you ticked in the lists in the replies.
+    public var ticks: [Tick] = []
 
     /// A row of the history. Notes the agent sent mid-run, questions you answered and
     /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
@@ -344,7 +359,8 @@ public struct ConversationHistory: Decodable, Sendable {
                 // their label alone says what it was.
                 let sandbox = id?.hasPrefix("ap_") ?? false
                 let plain = ToolLabel.approval(tool: sandbox ? nil : tool, label: ToolLabel.isPlaceholder(label) ? nil : label)
-                kind = .record(Record(outcome: outcome, title: plain.title, target: plain.target))
+                kind = .record(Record(outcome: outcome, title: plain.title, target: plain.target,
+                                      deed: sandbox ? nil : Deed(tool: tool, name: plain.target ?? Deed.name(in: label))))
             case "schedule":
                 guard let item = schedule?.value else { return nil }
                 kind = .schedule(item)
@@ -416,7 +432,7 @@ public struct ConversationHistory: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, messages, queued, previews, work
+        case id, messages, queued, previews, work, steps, runs, ticks
         case activeRun = "active_run"
         case plan
     }
@@ -433,7 +449,11 @@ public struct ConversationHistory: Decodable, Sendable {
         // One card the app can't read shouldn't hide the conversation.
         previews = (try? c.decodeIfPresent([Lenient<AgentPreview>].self, forKey: .previews))?.compactMap(\.value) ?? []
         let lines = (try? c.decodeIfPresent([Lenient<WorkStep.Line>].self, forKey: .work))?.compactMap(\.value) ?? []
-        work = lines.enumerated().map { $0.element.step(at: $0.offset) }
+        // `steps` says the same and more. An agent that doesn't send it still sends `work`.
+        let steps = (try? c.decodeIfPresent([Lenient<WorkStep.Row>].self, forKey: .steps))?.compactMap(\.value?.step) ?? []
+        work = steps.isEmpty ? lines.enumerated().map { $0.element.step(at: $0.offset) } : steps
+        runTimes = (try? c.decodeIfPresent([Lenient<RunTime>].self, forKey: .runs))?.compactMap(\.value) ?? []
+        ticks = (try? c.decodeIfPresent([Lenient<Tick>].self, forKey: .ticks))?.compactMap(\.value) ?? []
     }
 }
 
@@ -685,8 +705,13 @@ public struct Approval: Identifiable, Hashable, Sendable {
     /// A question's choices, shown as buttons (kip#154). Empty when it has none: then only the
     /// answer field.
     public var options: [String] = []
+    /// What you're saying yes to, drawn as what it is, when Kip knows how (kip#158).
+    public var thing: AskedThing?
+    public var deed: Deed?
 
-    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = []) {
+    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = [], thing: AskedThing? = nil, deed: Deed? = nil) {
+        self.thing = thing
+        self.deed = deed
         self.options = options
         self.id = id
         self.kind = kind
@@ -837,6 +862,7 @@ struct PlanloopApproval: Decodable {
             detail = ask.details.isEmpty ? nil : ask.details.joined(separator: "\n")
         }
         let title = isQuestion ? (question ?? label ?? plain.title) : plain.title
+        let thing = isQuestion ? nil : AskedThing.make(tool: tool, args: args)
         return Approval(
             id: id,
             kind: isQuestion ? .question : .tool,
@@ -852,7 +878,9 @@ struct PlanloopApproval: Decodable {
             options: isQuestion
                 ? (options?.value ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }.prefix(6).map { $0 }
-                : []
+                : [],
+            thing: thing,
+            deed: isQuestion ? nil : Deed(tool: tool, name: plain.target ?? thing?.title ?? Deed.name(in: label))
         )
     }
 }

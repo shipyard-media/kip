@@ -13,13 +13,26 @@ struct PreviewViewer: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     #endif
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     let preview: AgentPreview
+    /// The conversation it was opened from. On iPhone and iPad its message field is under the
+    /// page, so you can ask for a change and watch it happen.
+    var conv: String?
+    /// Set when it's beside the conversation instead of in a window of its own.
+    var onClose: (() -> Void)?
 
     @State private var reload = 0
+    @State private var check = 0
     @State private var isLoading = true
+    @State private var loads = 0
     @State private var problem: String?
     @State private var pageTitle: String?
     @State private var sharing = false
+    /// The page as a file, ready before you press Share. Always the page that's on screen.
+    @State private var sharedCopy: URL?
     @State private var dialogs = WebDialogController()
     @State private var presentedDialogID: UUID?
     @State private var actionProblem: String?
@@ -39,16 +52,106 @@ struct PreviewViewer: View {
         return (conv, attID, projectPath)
     }
 
-    var body: some View {
-        content
-            .navigationTitle(displayTitle)
-            #if os(macOS)
-            .navigationSubtitle(preview.path)
-            .frame(minWidth: 480, minHeight: 360)
-            #else
-            .navigationBarTitleDisplayMode(.inline)
+    /// Changes when Kip shows the page again or finishes something in its conversation. A page
+    /// is only loaded again when its files really changed; when Kip couldn't finish, it stays.
+    private var changes: String {
+        guard preview.kind == .page, let owner = conv ?? preview.conv else { return "" }
+        let newest = PageCards.newest(of: preview, in: store.previews[owner] ?? []).id
+        let failed = store.runErrors[owner] != nil
+        return "\(newest)|\(failed || store.isWorking(in: owner) ? "" : store.messages[owner]?.last?.id ?? "")"
+    }
+
+    @ViewBuilder
+    private var placed: some View {
+        if let onClose {
+            VStack(spacing: 0) {
+                besideBar(close: onClose)
+                Divider()
+                content
+            }
+        } else {
+            content
+                .navigationTitle(displayTitle)
+                #if os(macOS)
+                .navigationSubtitle(preview.path)
+                .frame(minWidth: 480, minHeight: 360)
+                #else
+                .navigationBarTitleDisplayMode(.inline)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if preview.kind == .page, let conv {
+                        PageComposer(conv: conv) { dismiss() }
+                    }
+                }
+                #endif
+                .toolbar { toolbar }
+        }
+    }
+
+    /// Hands over the file itself. An export made on request is offered as HTML, which counts as
+    /// text, so apps such as Messages pasted the page's code; and it kept the sheet waiting.
+    @ViewBuilder
+    private var shareButton: some View {
+        if let sharedCopy {
+            ShareLink(item: sharedCopy)
+        } else {
+            Button("Share\u{2026}", systemImage: "square.and.arrow.up") {}
+                .disabled(true)
+        }
+    }
+
+    /// Makes the copy as the page opens, and again each time it has loaded: a page Kip changed
+    /// loads again in place.
+    private func prepareSharedCopy() async {
+        guard preview.kind == .page, problem == nil, store.isConnected else { return }
+        do {
+            // The same place each time, replaced in one step, so an open share sheet stays open.
+            sharedCopy = try await store.localHTMLCopy(for: preview)
+        } catch {
+            // The copy from before may be an older page.
+            if !Task.isCancelled { sharedCopy = nil }
+        }
+    }
+
+    /// The page's own bar, when it's beside the conversation.
+    private func besideBar(close: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            Text(displayTitle)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            Group {
+                Button("Reload", systemImage: "arrow.clockwise") { reload += 1 }
+                    .help("Reload")
+                #if os(macOS)
+                Button("Open in New Window", systemImage: "macwindow.on.rectangle") {
+                    openWindow(value: preview)
+                    close()
+                }
+                .help("Open in New Window")
+                #else
+                shareButton
+                #endif
+                Button("Close", systemImage: "xmark", action: close)
+                    .help("Close")
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            #if os(iOS)
+            .frame(minWidth: 44, minHeight: 44)
             #endif
-            .toolbar { toolbar }
+        }
+        .padding(.horizontal, 12)
+        #if os(macOS)
+        .padding(.vertical, 8)
+        #endif
+        .background(.bar)
+    }
+
+    var body: some View {
+        placed
+            .onChange(of: changes) { check += 1 }
+            .task(id: "\(preview.id)|\(loads)|\(store.isConnected)") { await prepareSharedCopy() }
             .alert(actionAlertTitle, isPresented: actionAlertPresented) {
                 Button("OK", role: .cancel) { actionProblem = nil }
             } message: {
@@ -96,7 +199,10 @@ struct PreviewViewer: View {
                 store: store,
                 attachmentFallback: attachmentFallback,
                 reload: reload,
+                check: check,
+                still: reduceMotion,
                 isLoading: $isLoading,
+                loads: $loads,
                 problem: $problem,
                 pageTitle: $pageTitle,
                 dialogs: dialogs,
@@ -169,10 +275,7 @@ struct PreviewViewer: View {
         }
         if preview.kind == .page {
             ToolbarItem(placement: .primaryAction) {
-                ShareLink(
-                    item: HTMLPageExport(preview: preview, store: store),
-                    preview: SharePreview(displayTitle, icon: Image(systemName: "safari"))
-                )
+                shareButton
             }
         }
         if preview.kind != .file {
@@ -199,11 +302,8 @@ struct PreviewViewer: View {
         }
         if preview.kind == .page {
             ToolbarItem(placement: .primaryAction) {
-                ShareLink(
-                    item: HTMLPageExport(preview: preview, store: store),
-                    preview: SharePreview(displayTitle, icon: Image(systemName: "safari"))
-                )
-                .help("Share this HTML page")
+                shareButton
+                    .help("Share this HTML page")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button("Save…", systemImage: "square.and.arrow.down") { saveHTML() }
@@ -306,18 +406,6 @@ struct PreviewViewer: View {
         }
     }
     #endif
-}
-
-private struct HTMLPageExport: Transferable {
-    let preview: AgentPreview
-    let store: ChatStore
-
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(exportedContentType: .html) { item in
-            let url = try await item.store.localHTMLCopy(for: item.preview)
-            return SentTransferredFile(url)
-        }
-    }
 }
 
 #if os(iOS)
