@@ -21,6 +21,11 @@
 			</dict>
 		</dict>
 	</dict>
+	<!-- On iPhone, a story Kip reads aloud goes on with the screen locked. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

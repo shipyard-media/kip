@@ -209,6 +209,15 @@ public protocol AgentService: Sendable {
     /// Cancels one that's still waiting. Gone already: no error.
     func cancelScheduled(_ id: String) async throws
 
+    /// Ticks a thing in a list in one of the replies, or takes the tick off.
+    func tick(_ tick: Tick, in conv: String) async throws
+    /// What the agent made in every conversation, newest first. `before` is an earlier page's `next`.
+    func made(before: String?) async throws -> MadePage
+    /// When you last looked at Kip on any device. nil: never said.
+    func lastLooked() async throws -> Date?
+    /// You looked just now.
+    func look() async throws
+
     // What the agent made (see `AgentPreview`).
 
     /// A file from the project folder on your Mac. `range` is an HTTP Range value
@@ -381,6 +390,10 @@ public extension AgentService {
     func finishReminder(_ id: String) async throws { throw AgentError.needsUpdate }
     func moveReminder(_ id: String, minutes: Int) async throws { throw AgentError.needsUpdate }
     func cancelScheduled(_ id: String) async throws { throw AgentError.needsUpdate }
+    func tick(_ tick: Tick, in conv: String) async throws { throw AgentError.needsUpdate }
+    func made(before: String?) async throws -> MadePage { throw AgentError.needsUpdate }
+    func lastLooked() async throws -> Date? { throw AgentError.needsUpdate }
+    func look() async throws { throw AgentError.needsUpdate }
     func models() async throws -> ModelList { ModelList(models: [], defaultAlias: nil) }
     func setDefaultModel(_ alias: String?) async throws { throw AgentError.notAllowed }
     func setModel(_ alias: String?, for conv: String) async throws { throw AgentError.notAllowed }
@@ -833,6 +846,33 @@ public struct AgentClient: AgentService {
 
     public func moveReminder(_ id: String, minutes: Int) async throws {
         try await send("POST", "v1/schedule/\(Self.segment(id))/later", body: ["minutes": minutes])
+    }
+
+    public func tick(_ tick: Tick, in conv: String) async throws {
+        let _: Tick = try await send("PUT", "v1/conversations/\(Self.segment(conv))/ticks", body: tick)
+    }
+
+    public func made(before: String?) async throws -> MadePage {
+        var request = makeRequest("GET", "v1/made")
+        if let before, let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            // It holds a time zone, whose "+" a query reads as a space.
+            let safe = before.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? before
+            parts.percentEncodedQuery = "before=\(safe)"
+            request.url = parts.url
+        }
+        return try await perform(request)
+    }
+
+    private struct Looked: Decodable { var at: String? }
+
+    public func lastLooked() async throws -> Date? {
+        // Kip waits for this before it shows what came back, so not for long.
+        let looked: Looked = try await perform(makeRequest("GET", "v1/looked", timeout: 5))
+        return Timestamp.date(looked.at)
+    }
+
+    public func look() async throws {
+        try await sendWithoutBody("PUT", "v1/looked")
     }
 
     public func cancelScheduled(_ id: String) async throws {

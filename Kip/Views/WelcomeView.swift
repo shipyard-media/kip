@@ -8,6 +8,11 @@ struct WelcomeView: View {
     /// Called with the words of the suggestion you tapped.
     var onSuggestion: (String) -> Void
 
+    @Environment(ChatStore.self) private var store
+    @Environment(AwayWatch.self) private var watch
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     @ScaledMetric(relativeTo: .largeTitle) private var markSize: CGFloat = 104
 
     var body: some View {
@@ -18,13 +23,18 @@ struct WelcomeView: View {
                     .padding(.top, 8)
 
                 VStack(spacing: 6) {
-                    Text(greeting)
+                    Text(Greeting.now)
                         .font(.title2.weight(.semibold))
                     Text("What should we work on?")
                         .font(.title3)
                         .foregroundStyle(.secondary)
                 }
                 .multilineTextAlignment(.center)
+
+                if let away {
+                    AwayCard(news: away, greets: false)
+                        .frame(maxWidth: 440)
+                }
 
                 VStack(spacing: 8) {
                     ForEach(Suggestion.all) { suggestion in
@@ -64,14 +74,12 @@ struct WelcomeView: View {
         }
     }
 
-    private var greeting: String {
-        let hour = Calendar.current.component(.hour, from: Date())
-        switch hour {
-        case 5..<12: return String(localized: "Good morning")
-        case 12..<17: return String(localized: "Good afternoon")
-        case 17..<22: return String(localized: "Good evening")
-        default: return String(localized: "Hello")
-        }
+    /// On iPhone the card is above the list instead.
+    private var away: AwayNews? {
+        #if os(iOS)
+        if sizeClass == .compact { return nil }
+        #endif
+        return store.awayNews(watch)
     }
 }
 

@@ -104,6 +104,8 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
     public var renamed: Bool
     public var runs: Int
     public var lastRun: String?
+    /// How the last run went: "success", "error", "cancelled" or "running". nil from an older Mac.
+    public var lastState: String?
     public var updated: Date?
     public var activeRun: String?
     /// How many user messages are waiting behind the active run.
@@ -114,17 +116,19 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, title, renamed, runs, updated, alias
         case lastRun = "last_run"
+        case lastState = "last_state"
         case activeRun = "active_run"
         case queuedCount = "queued_count"
     }
 
-    public init(id: String, title: String?, renamed: Bool = false, runs: Int = 0, lastRun: String? = nil, updated: Date? = nil, activeRun: String? = nil, queuedCount: Int = 0, alias: String? = nil) {
+    public init(id: String, title: String?, renamed: Bool = false, runs: Int = 0, lastRun: String? = nil, lastState: String? = nil, updated: Date? = nil, activeRun: String? = nil, queuedCount: Int = 0, alias: String? = nil) {
         self.alias = alias
         self.id = id
         self.title = title
         self.renamed = renamed
         self.runs = runs
         self.lastRun = lastRun
+        self.lastState = lastState
         self.updated = updated
         self.activeRun = activeRun
         self.queuedCount = queuedCount
@@ -137,6 +141,7 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
         renamed = try c.decodeIfPresent(Bool.self, forKey: .renamed) ?? false
         runs = try c.decodeIfPresent(Int.self, forKey: .runs) ?? 0
         lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)
+        lastState = try c.decodeIfPresent(String.self, forKey: .lastState)
         updated = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .updated))
         activeRun = try c.decodeIfPresent(String.self, forKey: .activeRun)
         queuedCount = try c.decodeIfPresent(Int.self, forKey: .queuedCount) ?? 0
@@ -297,6 +302,8 @@ public struct ConversationHistory: Decodable, Sendable {
     public var work: [WorkStep] = []
     /// How long each finished reply took. Empty from an agent that doesn't say.
     public var runTimes: [RunTime] = []
+    /// What you ticked in the lists in the replies.
+    public var ticks: [Tick] = []
 
     /// A row of the history. Notes the agent sent mid-run, questions you answered and
     /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
@@ -425,7 +432,7 @@ public struct ConversationHistory: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, messages, queued, previews, work, steps, runs
+        case id, messages, queued, previews, work, steps, runs, ticks
         case activeRun = "active_run"
         case plan
     }
@@ -446,6 +453,7 @@ public struct ConversationHistory: Decodable, Sendable {
         let steps = (try? c.decodeIfPresent([Lenient<WorkStep.Row>].self, forKey: .steps))?.compactMap(\.value?.step) ?? []
         work = steps.isEmpty ? lines.enumerated().map { $0.element.step(at: $0.offset) } : steps
         runTimes = (try? c.decodeIfPresent([Lenient<RunTime>].self, forKey: .runs))?.compactMap(\.value) ?? []
+        ticks = (try? c.decodeIfPresent([Lenient<Tick>].self, forKey: .ticks))?.compactMap(\.value) ?? []
     }
 }
 

@@ -88,13 +88,14 @@ public struct DemoAgent: AgentService {
     private static let brew = "conv_demo_brew"
     private static let dentist = "conv_demo_dentist"
     private static let page = "conv_demo_page"
+    private static let story = "conv_demo_story"
 
     public func health() async throws -> AgentHealth {
         AgentHealth(
             name: "planloop",
             version: "0.1.0",
             apiVersion: 1,
-            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "schedule_later", "fast_submit", "mid_run_steer", "create_and_send", "doctor"]
+            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "schedule_later", "fast_submit", "mid_run_steer", "create_and_send", "doctor", "ticks", "made", "looked"]
         )
     }
 
@@ -220,6 +221,7 @@ public struct DemoAgent: AgentService {
             ConversationSummary(id: Self.brew, title: "Update everything on the Studio", runs: 1, updated: Self.ago(38), alias: "opus"),
             ConversationSummary(id: Self.page, title: "Green title for my page", runs: 4, updated: Self.ago(17)),
             ConversationSummary(id: Self.dentist, title: "Find a time for the dentist next week", runs: 1, updated: Self.ago(60 * 5)),
+            ConversationSummary(id: Self.story, title: "A bedtime story about a lighthouse", runs: 1, updated: Self.ago(60 * 22)),
             ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26)),
         ]
     }
@@ -281,10 +283,45 @@ public struct DemoAgent: AgentService {
                 (.user, "run_demo_think", "Would a serif font suit it better?", 17),
                 (.assistant, "run_demo_think", "I'd keep it as it is. The page is mostly numbers, and those line up better in the font it has.", 16.8),
             ]
+        case Self.story:
+            lines = [
+                (.user, "run_demo_story", "A bedtime story about a lighthouse", 60 * 22 + 1),
+                (.assistant, "run_demo_story", """
+                # \u{1F4D6} The lighthouse that was afraid of the dark
+
+                On a small rock in a wide sea stood a lighthouse named Pip. Every evening the sun went down, and every evening Pip held its breath.
+
+                ---
+
+                "It's very big, the dark," Pip told the gulls. "And I'm only one light."
+
+                The gulls tucked in their heads. They had heard this before.
+
+                ---
+
+                Then a little red boat came by, turning this way and that. "There you are," it called. "I've been looking for you all night."
+
+                Pip shone a little brighter. The dark, it turned out, was where a light was most welcome.
+                """, 60 * 22),
+            ]
         default:
             lines = [
                 (.user, "run_demo_0", "Pack list for the camping trip", 60 * 26 + 10),
-                (.assistant, "run_demo_0", "Here's a start: tent, sleeping bags, headlamps, a water filter, the camp stove, and layers for the cold nights.", 60 * 26),
+                (.assistant, "run_demo_0", """
+                Here's a start.
+
+                ## Camping trip
+
+                ### Sleep
+                - [x] Tent
+                - [ ] Sleeping bags
+                - [ ] Headlamps
+
+                ### Kitchen
+                - [ ] Water filter
+                - [ ] Camp stove
+                - [ ] Layers for the cold nights
+                """, 60 * 26),
             ]
         }
         var messages = lines.enumerated().map { i, line in
@@ -687,6 +724,16 @@ public struct DemoAgent: AgentService {
     public func schedule() async throws -> [ScheduledItem] { Self.demoSchedule }
 
     public func cancelScheduled(_ id: String) async throws {}
+    public func tick(_ tick: Tick, in conv: String) async throws {}
+    public func lastLooked() async throws -> Date? { nil }
+    public func look() async throws {}
+    public func made(before: String?) async throws -> MadePage {
+        MadePage(items: [
+            MadeThing(conv: Self.page, conversationTitle: "Green title for my page", date: Self.ago(17), content: .preview(
+                AgentPreview(id: "prev_run_demo_page", run: "run_demo_page", path: "prices/index.html", conv: Self.page, title: "Prices", kind: .page, checked: true, loaded: true))),
+        ])
+    }
+
     public func finishReminder(_ id: String) async throws {}
     public func moveReminder(_ id: String, minutes: Int) async throws {}
 

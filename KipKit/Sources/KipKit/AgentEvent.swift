@@ -56,6 +56,8 @@ public enum AgentEvent: Sendable, Equatable {
     case step(conv: String, WorkStep)
     /// How long a reply took, once it's over.
     case runTime(conv: String, RunTime)
+    /// Someone ticked a thing in a list in a reply, on any device.
+    case tick(conv: String, Tick)
     /// Something waiting for you, or an update to it (approved, denied, expired).
     case approval(Approval)
     /// The agent sent you a picture, video or file, with a line about it.
@@ -280,6 +282,10 @@ public enum AgentEvent: Sendable, Equatable {
             guard let conv = raw.conv,
                   let time = try? JSONDecoder().decode(RunTime.self, from: Data(data.utf8)) else { return nil }
             return .runTime(conv: conv, time)
+        case "tick":
+            guard let conv = raw.conv,
+                  let tick = try? JSONDecoder().decode(Tick.self, from: Data(data.utf8)) else { return nil }
+            return .tick(conv: conv, tick)
         case "approval":
             guard let a = raw.approval else { return nil }
             return .approval(a.approval(conv: raw.conv, run: raw.run?.id))

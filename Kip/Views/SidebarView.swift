@@ -11,6 +11,8 @@ struct SidebarView: View {
     #else
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
+    @Environment(AwayWatch.self) private var watch
+    @State private var tab = SidebarTab.chats
     @State private var search = ""
     /// Kept on this device; the agent on your Mac doesn't know about pins yet (#103).
     @AppStorage("pinnedConversations") private var pinned = PinnedConversations()
@@ -18,11 +20,68 @@ struct SidebarView: View {
     @State private var openStacks: Set<String> = []
 
     var body: some View {
-        @Bindable var navigator = navigator
         // The list and the profile bar share the sidebar as two separate rows, so the list
         // ends where the bar begins and conversations never scroll behind it.
         VStack(spacing: 0) {
-            List(selection: $navigator.selection) {
+            if showsTabs {
+                Picker("Show", selection: $tab) {
+                    Text("Chats").tag(SidebarTab.chats)
+                    Text("Made").tag(SidebarTab.made)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+            }
+            Group {
+                if showsTabs, tab == .made {
+                    MadeShelf(words: trimmedSearch)
+                } else {
+                    chats
+                }
+            }
+            #if os(iOS)
+            .navigationTitle(listTitle)
+            .navigationBarTitleDisplayMode(sizeClass == .compact ? .inline : .automatic)
+            #else
+            .navigationTitle("Kip")
+            #endif
+            .searchable(text: $search, prompt: "Search")
+            Divider()
+            ProfileFooter()
+        }
+        .toolbar {
+            #if os(iOS)
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Settings", systemImage: "gearshape") { navigator.showingSettings = true }
+            }
+            if !store.conversations.isEmpty, !showsTabs || tab == .chats {
+                // Edit shows the handles for putting pinned conversations in your own order.
+                ToolbarItem(placement: .topBarLeading) {
+                    EditButton()
+                }
+            }
+            #endif
+            ToolbarItem(placement: .primaryAction) {
+                Button("New Message", systemImage: "square.and.pencil") { navigator.newMessage() }
+                    .disabled(!store.isSetUp)
+            }
+        }
+        .refreshable { await store.refresh() }
+    }
+
+    /// The conversations.
+    private var chats: some View {
+        @Bindable var navigator = navigator
+        return List(selection: $navigator.selection) {
+                #if os(iOS)
+                if sizeClass == .compact, !isSearching, let away = store.awayNews(watch) {
+                    AwayCard(news: away)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+                #endif
                 if showsApprovals {
                     Section {
                         NavigationLink(value: SidebarItem.approvals) {
@@ -92,13 +151,6 @@ struct SidebarView: View {
             #else
             .listStyle(.plain)
             #endif
-            #if os(iOS)
-            .navigationTitle(listTitle)
-            .navigationBarTitleDisplayMode(sizeClass == .compact ? .inline : .automatic)
-            #else
-            .navigationTitle("Kip")
-            #endif
-            .searchable(text: $search, prompt: "Search")
             .overlay {
                 #if os(iOS)
                 // On iPhone the list is all you see, so it asks you to pair. Where the detail column
@@ -116,27 +168,6 @@ struct SidebarView: View {
                     }
                 }
             }
-            Divider()
-            ProfileFooter()
-        }
-        .toolbar {
-            #if os(iOS)
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Settings", systemImage: "gearshape") { navigator.showingSettings = true }
-            }
-            if !store.conversations.isEmpty {
-                // Edit shows the handles for putting pinned conversations in your own order.
-                ToolbarItem(placement: .topBarLeading) {
-                    EditButton()
-                }
-            }
-            #endif
-            ToolbarItem(placement: .primaryAction) {
-                Button("New Message", systemImage: "square.and.pencil") { navigator.newMessage() }
-                    .disabled(!store.isSetUp)
-            }
-        }
-        .refreshable { await store.refresh() }
     }
 
     #if os(iOS)
@@ -149,6 +180,9 @@ struct SidebarView: View {
         }
     }
     #endif
+
+    /// With nothing made yet, there's nothing to switch to.
+    private var showsTabs: Bool { store.isSetUp && !store.made.isEmpty }
 
     // MARK: Rows
 

@@ -23,6 +23,7 @@ struct MessageBubble: View {
     var onSendNow: (() -> Void)? = nil
     var onCancelQueued: (() -> Void)? = nil
 
+    @Environment(ChatStore.self) private var store
     @State private var unfolded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -122,11 +123,46 @@ struct MessageBubble: View {
         }
     }
 
-    /// Kip's side: no bubble, full Markdown.
+    /// Kip's side: no bubble, full Markdown, with a list to tick or a story as a card of its own.
     @ViewBuilder
     private var reply: some View {
+        let parts = parts
+        if ReplyPart.isWords(parts) {
+            plainReply
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                    switch part {
+                    case .words(let blocks): words(RichText(blocks: blocks))
+                    case .ticks(let list): tickCard(list)
+                    case .story(let story): StoryCard(story: story, isWriting: message.status == .streaming)
+                    }
+                }
+            }
+        }
+    }
+
+    /// An older Mac keeps no ticks: then its lists stay text.
+    private var parts: [ReplyPart] {
+        let first = message.text.contains("[") ? conv.map { store.firstItem(of: message, in: $0) } ?? 0 : 0
+        return ReplyPart.parts(of: message.text, firstItem: first, ticks: store.canTick)
+    }
+
+    private func tickCard(_ list: TickList) -> some View {
+        let run = message.run
+        // Until it's all written, the Mac has nothing to tick.
+        let isReady = message.status == .sent && !(conv.map { store.isWorking(in: $0) && store.activeRuns[$0] == run } ?? true)
+        return TickCard(list: list, ticks: conv.flatMap { conv in run.map { store.ticks(run: $0, in: conv) } } ?? [:],
+                        onTick: isReady ? { item, done in
+                            guard let conv, let run else { return }
+                            Task { await store.tick(item, run: run, done: done, in: conv) }
+                        } : nil)
+    }
+
+    @ViewBuilder
+    private var plainReply: some View {
         let lead = folds ? ReplyFold.shown(of: message.text) : nil
-        words(unfolded ? message.text : lead ?? message.text)
+        words(RichText(text: unfolded ? message.text : lead ?? message.text))
         if lead != nil {
             Button(unfolded ? "Less" : "More") {
                 withAnimation(reduceMotion ? nil : .snappy) { unfolded.toggle() }
@@ -145,8 +181,8 @@ struct MessageBubble: View {
         }
     }
 
-    private func words(_ text: String) -> some View {
-        RichText(text: text)
+    private func words(_ text: RichText) -> some View {
+        text
             .font(.body)
             .tint(Color.accentColor)
             #if os(macOS)

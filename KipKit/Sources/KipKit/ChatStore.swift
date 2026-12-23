@@ -181,6 +181,17 @@ public final class ChatStore {
     private var files: [String: URL] = [:]
     private var loadingPreviews: Set<String> = []
 
+    /// What you ticked in the lists in each request's replies: conversation, run, then the
+    /// thing's number.
+    private var ticked: [String: [String: [Int: Bool]]] = [:]
+    @ObservationIgnored private var unsentTicks = UnsentTicks(defaults: nil)
+    @ObservationIgnored private var sendingTicks = false
+
+    /// What Kip made in every conversation, newest first, as far as it's been read.
+    public private(set) var made: [MadeThing] = []
+    @ObservationIgnored private var madeNext: String?
+    @ObservationIgnored private var loadingMade = false
+
     /// A store with no agent and nothing saved: for previews and tests.
     public init(service: (any AgentService)? = nil, address: AgentAddress? = nil) {
         self.service = service
@@ -191,6 +202,7 @@ public final class ChatStore {
 
     private init(saved: AddressStore) {
         self.saved = saved
+        unsentTicks = UnsentTicks(defaults: .standard)
         if let address = saved.load() {
             self.address = address
             service = AgentClient(address: address)
@@ -318,6 +330,7 @@ public final class ChatStore {
         limitHits = [:]
         work = [:]
         runTimes = [:]
+        forgetTicksAndMade()
         stepTexts = [:]
         plans = [:]
         modelOffers = [:]
@@ -581,6 +594,7 @@ public final class ChatStore {
         limitHits = [:]
         work = [:]
         runTimes = [:]
+        forgetTicksAndMade()
         stepTexts = [:]
         plans = [:]
         modelOffers = [:]
@@ -626,9 +640,123 @@ public final class ChatStore {
             // After the conversations are shown: a slow answer here doesn't hold up the chat.
             await refreshProfile()
             await refreshSchedule()
+            await sendTicks()
+            await refreshMade()
         } catch {
             note(error)
         }
+    }
+
+    // MARK: Lists to tick
+
+    /// Whether this Mac keeps ticks. An older one doesn't, and its lists stay text.
+    public var canTick: Bool { agent?.capabilities.contains("ticks") == true }
+
+    /// What you changed in the lists in a request's replies.
+    public func ticks(run: String, in conv: String) -> [Int: Bool] {
+        ticked[resolvedConversationID(conv)]?[run] ?? [:]
+    }
+
+    /// How many things there are to tick in the request's replies before this one. The Mac numbers
+    /// them over all of its replies.
+    public func firstItem(of message: ChatMessage, in conv: String) -> Int {
+        guard let run = message.run, let list = messages[resolvedConversationID(conv)] else { return 0 }
+        return list.prefix { $0.id != message.id }
+            .filter { $0.run == run && $0.role == .assistant && $0.kind == .message }
+            .reduce(0) { $0 + ReplyPart.itemCount(in: $1.text) }
+    }
+
+    /// Ticks a thing, or takes the tick off. It shows at once; if the Mac is out of reach it's
+    /// kept on this device and sent later.
+    public func tick(_ item: Int, run: String, done: Bool, in conv: String) async {
+        let conv = resolvedConversationID(conv)
+        ticked[conv, default: [:]][run, default: [:]][item] = done
+        unsentTicks.keep(Tick(run: run, item: item, done: done), in: conv)
+        await sendTicks()
+    }
+
+    private func sendTicks() async {
+        guard let service, canTick, !sendingTicks else { return }
+        sendingTicks = true
+        defer { sendingTicks = false }
+        let mac = pairing
+        while mac == pairing, let (conv, ticks) = unsentTicks.ticks.first, let tick = ticks.first {
+            do {
+                try await service.tick(tick, in: conv)
+            } catch AgentError.server(400 ..< 500, _) {
+                // The conversation or its list is gone.
+                guard mac == pairing else { return }
+                ticked[conv]?[tick.run]?[tick.item] = nil
+            } catch {
+                return
+            }
+            guard mac == pairing else { return }
+            unsentTicks.sent(tick, in: conv)
+        }
+    }
+
+    /// The Mac's ticks for a conversation, under those it hasn't heard of yet.
+    private func show(_ ticks: [Tick], in conv: String) {
+        var shown: [String: [Int: Bool]] = [:]
+        for tick in ticks + (unsentTicks.ticks[conv] ?? []) { shown[tick.run, default: [:]][tick.item] = tick.done }
+        if ticked[conv] ?? [:] != shown { ticked[conv] = shown }
+    }
+
+    private func forgetTicksAndMade() {
+        ticked = [:]
+        unsentTicks.forgetAll()
+        made = []
+        madeNext = nil
+    }
+
+    // MARK: What Kip made
+
+    public var canListMade: Bool { agent?.capabilities.contains("made") == true }
+
+    /// Reads the newest things again, keeping the older ones already here.
+    public func refreshMade() async {
+        guard let service, canListMade else { return }
+        let mac = pairing
+        guard let page = try? await service.made(before: nil), mac == pairing else { return }
+        let ids = Set(page.items.map(\.id))
+        let oldest = page.items.last?.date ?? .distantPast
+        let older = page.next == nil ? [] : made.filter { !ids.contains($0.id) && ($0.date ?? .distantPast) < oldest }
+        // With nothing older here, the next page is the one after this.
+        if older.isEmpty { madeNext = page.next }
+        let now = Self.once(page.items + older)
+        if made != now { made = now }
+    }
+
+    /// Reads the page after the last thing here, when the list has scrolled to it.
+    public func loadMoreMade() async {
+        guard let service, let next = madeNext, !loadingMade else { return }
+        loadingMade = true
+        defer { loadingMade = false }
+        let mac = pairing
+        guard let page = try? await service.made(before: next), mac == pairing else { return }
+        madeNext = page.next
+        made = Self.once(made + page.items)
+    }
+
+    /// Each thing once, the first time it's there.
+    private static func once(_ things: [MadeThing]) -> [MadeThing] {
+        var seen = Set<String>()
+        return things.filter { seen.insert($0.id).inserted }
+    }
+
+    // MARK: When you last looked
+
+    private var keepsLooks: Bool { agent?.capabilities.contains("looked") == true }
+
+    /// When you last looked at Kip on any device, as the Mac has it. nil: it can't say.
+    public func lastLookedAnywhere() async -> Date? {
+        guard let service, agent == nil || keepsLooks else { return nil }
+        return try? await service.lastLooked()
+    }
+
+    public func look() async {
+        guard let service, keepsLooks else { return }
+        try? await service.look()
     }
 
     // MARK: Models
@@ -1287,6 +1415,7 @@ public final class ChatStore {
                 work[conv] = done + (work[conv] ?? []).filter { step in !done.contains { $0.id == step.id } }
             }
             for time in history.runTimes { runTimes[time.run] = time }
+            show(history.ticks, in: conv)
         } catch {
             note(error)
         }
@@ -2297,6 +2426,9 @@ public final class ChatStore {
         timedOut.removeAll { $0.conv == conv }
         plans[conv] = nil
         previews[conv] = nil
+        ticked[conv] = nil
+        unsentTicks.forget(conv)
+        made.removeAll { $0.conv == conv }
         modelOffers[conv] = nil
         settingsOffers[conv] = nil
         work[conv] = nil
@@ -2982,6 +3114,10 @@ public final class ChatStore {
             receive(step, in: conv)
         case .runTime(_, let time):
             runTimes[time.run] = time
+        case .tick(let conv, let tick):
+            // One of yours that's still on its way is newer.
+            let waits = unsentTicks.ticks[conv]?.contains { $0.run == tick.run && $0.item == tick.item } == true
+            if !waits { ticked[conv, default: [:]][tick.run, default: [:]][tick.item] = tick.done }
         case .approval(let approval):
             let known = approvals.first { $0.id == approval.id }
             approvals.removeAll { $0.id == approval.id }
@@ -3003,6 +3139,7 @@ public final class ChatStore {
             }
         case .file(let conv, let run, let tc, let text, let attachments):
             receiveFile(conv: conv, run: run, tc: tc, text: text, attachments: attachments)
+            Task { await refreshMade() }
         case .notify(let conv, let run, let text):
             guard let conv else { return }
             var list = messages[conv] ?? []
@@ -3017,6 +3154,7 @@ public final class ChatStore {
                 list.append(preview)
             }
             previews[conv] = list
+            Task { await refreshMade() }
         case .lagged:
             Task { await refresh() }
         case .plan(let conv, _, let plan):
