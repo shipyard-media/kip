@@ -98,9 +98,9 @@ struct SettingsView: View {
             TabView(selection: $navigator.settingsTab) {
                 Form {
                     YourNameSection()
+                    DefaultModelSection()
                     yourMac
                     LocalServicesSection()
-                    DefaultModelSection()
                     PrivateNetworkSection()
                     DictationSection()
                     disconnect
@@ -128,7 +128,6 @@ struct SettingsView: View {
                         .tag(SettingsTab.reminders)
                 }
                 Form {
-                    DefaultModelSection()
                     ConnectionsSection(github: $github, signIn: $gitHubSignIn)
                     AppleConnectionsSection(status: $apple)
                     ConnectorsSection()
@@ -255,7 +254,13 @@ struct SettingsView: View {
     private var yourMac: some View {
         if let current = store.address {
             Section {
-                LabeledContent("Address", value: current.displayHost)
+                // The Mac that runs Kip is reached on its own port, which nobody can use for
+                // anything: it is just "This Mac" (#144). A paired Mac's address helps.
+                if PrivateNetworkAddress.isLoopback(current.url) {
+                    LabeledContent("Address", value: String(localized: "This Mac"))
+                } else {
+                    LabeledContent("Address", value: current.displayHost)
+                }
                 LabeledContent("Status") {
                     StatusText(connection: store.connection)
                 }

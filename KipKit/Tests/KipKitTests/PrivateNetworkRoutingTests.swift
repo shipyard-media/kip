@@ -56,6 +56,10 @@ final class PrivateNetworkRoutingTests: XCTestCase {
     }
 
     func testReasonsInPlainWords() {
+        // Another test's helpers may be starting; these are the words when nothing is.
+        let was = LocalServicesActivity.comingUp
+        LocalServicesActivity.comingUp = false
+        defer { LocalServicesActivity.comingUp = was }
         XCTAssertEqual(AgentError.reason(for: .notConnectedToInternet, onThisMac: false),
                        "This device is offline. Check Wi-Fi or cellular data, then try again.")
         XCTAssertEqual(AgentError.reason(for: .timedOut, onThisMac: false),
@@ -64,6 +68,12 @@ final class PrivateNetworkRoutingTests: XCTestCase {
                        "Kip's agent on this Mac isn't answering. Quit Kip and open it again.")
         let loopback = AgentError.couldNotReach(URLError(.cannotConnectToHost), at: URL(string: "http://127.0.0.1:7878")!)
         XCTAssertEqual(loopback, .unreachable("Kip's agent on this Mac isn't answering. Quit Kip and open it again."))
+        // While Kip starts or restarts its own services, it's reconnecting: no advice to quit (kip#150).
+        LocalServicesActivity.comingUp = true
+        XCTAssertEqual(AgentError.reason(for: .cannotConnectToHost, onThisMac: true),
+                       "Kip is restarting its services on this Mac and reconnects by itself in a moment.")
+        XCTAssertEqual(AgentError.reason(for: .timedOut, onThisMac: false),
+                       "Make sure your Mac is on, awake and connected to the internet, then try again.")
     }
 }
 

@@ -415,7 +415,7 @@ struct FileCopyView: View {
             return
         }
         do {
-            let file = try await store.projectFile(preview.path)
+            let file = try await store.projectFile(preview.path, in: preview.conv)
             if let why = file.problem {
                 problem = why
                 return

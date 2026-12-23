@@ -14,6 +14,8 @@ struct SignInSheet: View {
 
     let agent: CodingAgent
     var preferredMethod: String?
+    /// The agent just turned its saved sign-in down, so this sheet mustn't call it good.
+    var refused = false
     var onSignedIn: (() -> Void)?
     /// Called when the sheet closes, so the list can show the new state.
     let done: () -> Void
@@ -38,11 +40,13 @@ struct SignInSheet: View {
     init(
         agent: CodingAgent,
         preferredMethod: String? = nil,
+        refused: Bool = false,
         onSignedIn: (() -> Void)? = nil,
         done: @escaping () -> Void = {}
     ) {
         self.agent = agent
         self.preferredMethod = preferredMethod
+        self.refused = refused
         self.onSignedIn = onSignedIn
         self.done = done
     }
@@ -51,6 +55,7 @@ struct SignInSheet: View {
         agentID: String,
         agentName: String? = nil,
         preferredMethod: String? = nil,
+        refused: Bool = false,
         onSignedIn: (() -> Void)? = nil,
         done: @escaping () -> Void = {}
     ) {
@@ -60,6 +65,7 @@ struct SignInSheet: View {
                 name: agentName ?? SubscriptionSignInRequirement.agentDisplayName(for: agentID)
             ),
             preferredMethod: preferredMethod,
+            refused: refused,
             onSignedIn: onSignedIn,
             done: done
         )
@@ -214,8 +220,13 @@ struct SignInSheet: View {
         }
         if signedIn {
             HStack {
-                Label("Signed in", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                if refused, method.kind == .subscription {
+                    Label("Needs a new sign-in", systemImage: "exclamationmark.circle.fill")
+                        .foregroundStyle(.orange)
+                } else {
+                    Label("Signed in", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                }
                 Spacer()
                 Button("Sign Out", role: .destructive) { signOut(method) }
                     .disabled(working)
@@ -293,7 +304,7 @@ struct SignInSheet: View {
             }
         } else {
             if account?.state == .failed, let why = account?.problem, !why.isEmpty {
-                Text(AgentWords.error(why)).foregroundStyle(.red)
+                Text(AgentWords.signInError(why)).foregroundStyle(.red)
             }
             if !signedIn || method.kind == .subscription || onSignedIn != nil {
                 HStack {
@@ -366,13 +377,17 @@ struct SignInSheet: View {
         startedWhileSignedIn = false
         activeBrowserMethodID = nil
         message = String(localized: "Signed in.")
+        if let onSignedIn {
+            // Before anything slow: closing this sheet while the models load must not leave a
+            // message that waited for this sign-in unsent. Whoever waits reloads the models.
+            notifyDoneOnce()
+            onSignedIn()
+            dismiss()
+            return
+        }
         await store.refreshModels()
         guard !isDismissed, !Task.isCancelled else { return }
         notifyDoneOnce()
-        onSignedIn?()
-        if onSignedIn != nil {
-            dismiss()
-        }
     }
 
     // MARK: Actions
@@ -476,6 +491,9 @@ struct SignInSheet: View {
                 guard !Task.isCancelled, !isDismissed else { return }
                 status = fresh
                 authCode = ""
+                if fresh.account?.needsCode == true {
+                    problem = String(localized: "That wasn't the whole code. Copy all of it and paste it again.")
+                }
                 if isCompleted(fresh, for: method) {
                     await handleSignInCompleted()
                 }
@@ -572,7 +590,8 @@ struct SignInSheet: View {
     }
 
     private func words(for error: Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        if case AgentError.server(_, let raw) = error { return AgentWords.signInError(raw) }
+        return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 }
 #endif

@@ -95,10 +95,26 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
         case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .callIsActive:
             return "This device is offline. Check Wi-Fi or cellular data, then try again."
         default:
+            if onThisMac && LocalServicesActivity.comingUp {
+                return "Kip is restarting its services on this Mac and reconnects by itself in a moment."
+            }
             return onThisMac
                 ? "Kip's agent on this Mac isn't answering. Quit Kip and open it again."
                 : "Make sure your Mac is on, awake and connected to the internet, then try again."
         }
+    }
+}
+
+/// Whether Kip on this Mac is starting or restarting its own helpers right now, so a request
+/// to its agent that goes unanswered meanwhile isn't a reason to quit Kip (kip#150). Set by
+/// `LocalDaemonManager`; read wherever an error is worded.
+public enum LocalServicesActivity {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var value = false
+
+    public static var comingUp: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return value }
+        set { lock.lock(); value = newValue; lock.unlock() }
     }
 }
 
@@ -190,13 +206,14 @@ public protocol AgentService: Sendable {
 
     /// A file from the project folder on your Mac. `range` is an HTTP Range value
     /// (`bytes=0-`), for video. A refusal comes back as a `ProjectFile` with its status, so the
-    /// viewer can say why in its own words.
-    func projectFile(_ path: String, range: String?) async throws -> ProjectFile
+    /// viewer can say why in its own words. `conv` is the conversation whose folder it's in; nil
+    /// for the shared folder.
+    func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile
     /// The picture your Mac took of a page it checked.
     func previewPicture(_ id: String) async throws -> Data
     /// A 24-hour link to a page's folder that a browser on your other devices can open. Only
-    /// the Mac itself may ask.
-    func share(_ path: String) async throws -> SharedLink
+    /// the Mac itself may ask. `conv` as in `projectFile`.
+    func share(_ path: String, in conv: String?) async throws -> SharedLink
     func stopSharing(_ id: String) async throws
     /// The next page the agent wants Kip on the Mac to look at, or nil when none came in a
     /// while. Only the Mac itself may ask.
@@ -359,9 +376,9 @@ public extension AgentService {
     func devices() async throws -> [PairedDevice] { throw AgentError.notAllowed }
     func newPairingCode() async throws -> PairingOffer { throw AgentError.notAllowed }
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
-    func projectFile(_ path: String, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
+    func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
     func previewPicture(_ id: String) async throws -> Data { throw AgentError.needsUpdate }
-    func share(_ path: String) async throws -> SharedLink { throw AgentError.notAllowed }
+    func share(_ path: String, in conv: String?) async throws -> SharedLink { throw AgentError.notAllowed }
     func stopSharing(_ id: String) async throws { throw AgentError.notAllowed }
     func nextPageCheck() async throws -> PageCheckRequest? { throw AgentError.notAllowed }
     func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws { throw AgentError.notAllowed }
@@ -407,13 +424,17 @@ public struct PairedDevice: Decodable, Identifiable, Hashable, Sendable {
     public var created: Date?
     /// Whether this is the device asking: the Mac you're using. nil from an agent too old to say.
     public var current: Bool?
+    /// When it last reached your Mac, to the nearest few minutes (kip#151). nil when it hasn't
+    /// since, or from an agent too old to say.
+    public var lastSeen: Date?
 
-    enum CodingKeys: String, CodingKey { case id, name, admin, created, current }
+    enum CodingKeys: String, CodingKey { case id, name, admin, created, current, lastSeen = "last_seen" }
 
     /// The token everything shared before each device got its own.
     static let fromBeforeDevicesID = "dev_legacy"
 
-    public init(id: String, name: String, admin: Bool = false, created: Date? = nil, current: Bool? = nil) {
+    public init(id: String, name: String, admin: Bool = false, created: Date? = nil, current: Bool? = nil, lastSeen: Date? = nil) {
+        self.lastSeen = lastSeen
         self.id = id
         self.name = name
         self.admin = admin
@@ -428,6 +449,7 @@ public struct PairedDevice: Decodable, Identifiable, Hashable, Sendable {
         admin = try c.decodeIfPresent(Bool.self, forKey: .admin) ?? false
         created = Timestamp.date(try c.decodeIfPresent(String.self, forKey: .created))
         current = try c.decodeIfPresent(Bool.self, forKey: .current)
+        lastSeen = Timestamp.date(try? c.decodeIfPresent(String.self, forKey: .lastSeen))
     }
 
     /// A device paired with a link before each device had its own token.
@@ -1168,20 +1190,41 @@ public struct AgentClient: AgentService {
     /// Trades a one-time code from your Mac's QR code for this device's own token, and returns
     /// the address to keep. Needs no token itself.
     public static func pair(_ invite: PairingInvite, name: String, session: URLSession? = nil, network: (any PrivateNetwork)? = nil) async throws -> AgentAddress {
-        struct Body: Encodable { var code: String; var name: String }
+        // `install`: this install's own id, so pairing again replaces its old entry on the Mac
+        // instead of adding another one with the same name (kip#151). An older Mac ignores it.
+        struct Body: Encodable { var code: String; var name: String; var install: String }
         struct Paired: Decodable { var token: String }
         guard !PrivateNetworkAddress.isLoopback(invite.url) else { throw AgentError.unreachableLink }
         let client = AgentClient(address: AgentAddress(url: invite.url, token: ""), session: session, network: network)
-        let paired: Paired = try await client.send("POST", "v1/pair", body: Body(code: invite.code, name: name))
+        let paired: Paired = try await client.send("POST", "v1/pair", body: Body(code: invite.code, name: name, install: Self.installID()))
         guard !paired.token.isEmpty else { throw AgentError.badResponse }
         return AgentAddress(url: invite.url, token: paired.token)
     }
 
+    /// An id this install of Kip made for itself the first time it paired, and keeps.
+    static func installID(defaults: UserDefaults = .standard) -> String {
+        let key = "KipInstallID"
+        if let id = defaults.string(forKey: key), !id.isEmpty { return id }
+        let id = UUID().uuidString
+        defaults.set(id, forKey: key)
+        return id
+    }
+
     // MARK: What the agent made
 
-    public func projectFile(_ path: String, range: String?) async throws -> ProjectFile {
+    public func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile {
+        guard let conv else { return try await file(path, under: "v1/files/", range: range) }
+        let own = try await file(path, under: "v1/conversations/\(Self.segment(conv))/files/", range: range)
+        // A Mac from before conversations had their own folders doesn't know the address, and its
+        // 404 has no code. One that does know it says so, and its answer stands: another
+        // conversation's file of the same name must never open instead.
+        guard own.status == 404, !own.hasProblemCode else { return own }
+        return try await file(path, under: "v1/files/", range: range)
+    }
+
+    private func file(_ path: String, under prefix: String, range: String?) async throws -> ProjectFile {
         guard let encoded = Self.filePath(path),
-              let url = Self.url(on: address.url, percentEncodedPath: "v1/files/" + encoded) else {
+              let url = Self.url(on: address.url, percentEncodedPath: prefix + encoded) else {
             return ProjectFile(data: Data(#"{"code":"bad_path"}"#.utf8), status: 400, headers: [:])
         }
         var request = makeRequest("GET", "", accept: "*/*", timeout: 120)
@@ -1217,8 +1260,9 @@ public struct AgentClient: AgentService {
         return data
     }
 
-    public func share(_ path: String) async throws -> SharedLink {
-        try await send("POST", "v1/shares", body: ["path": path])
+    public func share(_ path: String, in conv: String?) async throws -> SharedLink {
+        struct Body: Encodable { var path: String; var conv: String? }
+        return try await send("POST", "v1/shares", body: Body(path: path, conv: conv))
     }
 
     public func stopSharing(_ id: String) async throws {

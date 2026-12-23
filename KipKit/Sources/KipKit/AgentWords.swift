@@ -11,11 +11,17 @@ public enum AgentWords {
         let l = t.lowercased()
         guard leaks(l) else { return t }
 
+        if let refusal = serviceRefusal(t, l) {
+            return refusal
+        }
         if l.contains("shutting down") || l.contains("stopped before this") {
             return String(localized: "Kip on your Mac was restarting. Try again in a moment.")
         }
         if l.contains("already has a running run") {
             return String(localized: "Kip is still working on your last message. Wait for it to finish, or stop it.")
+        }
+        if workspaceTrouble(l) {
+            return String(localized: "Kip's workspace on your Mac couldn't start. The Doctor in Kip on your Mac shows what it needs.")
         }
         if l.contains("subscription agent") || l.contains("exeat login") || l.contains("not signed in") {
             return String(localized: "Sign in on your Mac to use this model.")
@@ -42,10 +48,88 @@ public enum AgentWords {
         if l.contains("unproven") || l.contains("plan step") || l.contains("run stopped") {
             return String(localized: "Kip stopped before it could finish every step. You can ask it to try again.")
         }
-        if l.contains("policy") || l.contains("proxy") || l.contains("403") {
+        if siteRefused(l) {
             return String(localized: "That site isn't allowed yet, so Kip couldn't open it.")
         }
         return String(localized: "Something went wrong on your Mac. Try again.")
+    }
+
+    /// A model service turned the request down ("model server answered 401: {…}"): say which
+    /// service and what to do, never its raw reply (kip#146).
+    private static func serviceRefusal(_ text: String, _ l: String) -> String? {
+        guard let match = l.range(of: #"answered\s+([1-5][0-9]{2})"#, options: .regularExpression) else { return nil }
+        let code = Int(l[match].filter(\.isNumber)) ?? 0
+        let service = serviceName(l)
+        // A 400 can also mean a bad key (xAI and Gemini answer a wrong key that way); a busy or
+        // failing service is never a key problem, whatever its reply mentions.
+        let keyProblem = code == 401 || code == 403
+            || code == 400 && ["api key", "api_key", "apikey", "authentication", "unauthorized", "permission denied", "invalid x-api-key"].contains(where: l.contains)
+        if keyProblem {
+            return String(localized: "\(service) didn't accept the key Kip has for it. Check that key in Kip on your Mac, or pick another model.")
+        }
+        switch code {
+        case 429:
+            return String(localized: "\(service) says its usage limit was reached. Try again later, or pick another model.")
+        case 500...599:
+            return String(localized: "\(service) had a problem on its side. Try again in a moment.")
+        case 402:
+            return String(localized: "\(service) needs credit on its account before it answers. Add it there, or pick another model.")
+        default:
+            return String(localized: "\(service) turned this request down. Pick another model, or say it a different way.")
+        }
+    }
+
+    /// The model service named in an error, in the words its users know.
+    private static func serviceName(_ l: String) -> String {
+        if l.contains("openrouter") { return "OpenRouter" }
+        if l.contains("anthropic") || l.contains("claude") { return "Anthropic" }
+        if l.contains("x.ai") || l.contains("xai") || l.contains("grok") { return "xAI" }
+        if l.contains("openai") || l.contains("gpt") { return "OpenAI" }
+        if l.contains("gemini") || l.contains("googleapis") || l.contains("google") { return "Google Gemini" }
+        return String(localized: "The model service")
+    }
+
+    /// Whether sending the same message again could work after this error, as shown. A refused
+    /// key, a sign-in, a limit or a request the service turned down fails the same way again.
+    public static func canRetry(_ shown: String) -> Bool {
+        let l = shown.lowercased()
+        let noUse = ["didn't accept the key", "sign in", "usage limit", "turned this request down", "needs credit",
+                     "isn't set up", "need attention", "needs attention", "isn't allowed", "add it in kip"]
+        return !noUse.contains(where: l.contains)
+    }
+
+    /// What to say when signing a coding agent in fails. A site is never the reason: the page
+    /// opens in your own browser.
+    public static func signInError(_ text: String) -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let l = t.lowercased()
+        if workspaceTrouble(l) {
+            return String(localized: "The sign-in couldn't start because Kip's workspace isn't ready. The Doctor in Kip's Settings shows what it needs.")
+        }
+        if l.contains("shutting down") {
+            return error(t)
+        }
+        if l.contains("didn't finish") {
+            return String(localized: "The sign-in didn't finish. Try again.")
+        }
+        if t.isEmpty || leaks(l) || l.contains("sign-in cli") || l.contains("sign-in couldn't start") || l.contains("sign-in couldn't be set up") {
+            return String(localized: "The sign-in couldn't start on this Mac. Try again in a moment.")
+        }
+        return t
+    }
+
+    /// The workspace, or the container tool under it, couldn't start.
+    private static func workspaceTrouble(_ lowercased: String) -> Bool {
+        ["container run ", "container refused", "container network", "no container backend",
+         "network is not prepared", "setup-firewall", "docker run", "coding agents aren't available"].contains(where: lowercased.contains)
+    }
+
+    /// A site was really refused, rather than an error that only mentions the way out.
+    private static func siteRefused(_ lowercased: String) -> Bool {
+        if lowercased.contains("403") { return true }
+        guard lowercased.contains("policy") || lowercased.contains("proxy") else { return false }
+        return ["denied", "denies", "refused", "blocked", "forbidden", "not allowed", "doesn't allow", "does not allow"]
+            .contains(where: lowercased.contains)
     }
 
     /// Does the text name a part Kip is built from, or internal plumbing?
@@ -53,7 +137,11 @@ public enum AgentWords {
         let words = ["planloop", "exeat", "musterbook", "hashmark", "sandbox", "proxy", "policy",
                      "config.yaml", "alias", "egress", "mcp server", "socket", "unproven",
                      "cannot reach", "connection refused", "model error", "subscription agent"]
-        if words.contains(where: lowercased.contains) { return true }
+        if words.contains(where: lowercased.contains) || workspaceTrouble(lowercased) { return true }
+        // A service's raw reply: "answered 400", a web address, or JSON (kip#146).
+        if lowercased.range(of: #"answered\s+[1-5][0-9]{2}"#, options: .regularExpression) != nil { return true }
+        if lowercased.contains("http://") || lowercased.contains("https://") { return true }
+        if lowercased.range(of: #"\{\s*"[a-z_]+"\s*:"#, options: .regularExpression) != nil { return true }
         // Internal ids: tc_…, sbx_…, ap_…, run_…, conv_….
         if lowercased.range(of: #"\b(tc|sbx|ap|run|conv)_[0-9a-z]{6,}"#, options: .regularExpression) != nil {
             return true

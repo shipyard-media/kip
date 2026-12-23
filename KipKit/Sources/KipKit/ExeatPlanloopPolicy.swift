@@ -198,13 +198,37 @@ public enum ExeatPlanloopPolicy {
     /// which PR #50 added alongside repeatable `--policy`. Older exeat binaries silently keep
     /// only the last `--policy` flag and exit 0, so `policy check` alone is not reliable.
     public static func supportsMultiPolicy(executable: URL, timeout: TimeInterval = 5) -> Bool {
+        // The answer only changes with the binary, so it's asked once per build of exeat (kip#115).
+        let key = multiPolicyCacheKey(executable)
+        if let key, let known = multiPolicyCache.value(for: key) { return known }
+        var supported = false
         for args in [["daemon", "--help"], ["--help"]] {
             if let output = runOutput(executable: executable, arguments: args, timeout: timeout),
                output.contains("--policy-dir") {
-                return true
+                supported = true
+                break
             }
         }
-        return false
+        if let key { multiPolicyCache.set(supported, for: key) }
+        return supported
+    }
+
+    /// The binary's path, size and date: a new build of exeat at the same path is asked again.
+    private static func multiPolicyCacheKey(_ executable: URL) -> String? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: executable.path),
+              let size = attrs[.size] as? NSNumber,
+              let date = attrs[.modificationDate] as? Date
+        else { return nil }
+        return "\(executable.standardizedFileURL.path)|\(size)|\(date.timeIntervalSince1970)"
+    }
+
+    private static let multiPolicyCache = AnswerCache()
+
+    private final class AnswerCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var answers: [String: Bool] = [:]
+        func value(for key: String) -> Bool? { lock.lock(); defer { lock.unlock() }; return answers[key] }
+        func set(_ value: Bool, for key: String) { lock.lock(); answers[key] = value; lock.unlock() }
     }
 
     /// Runs the sandbox's own policy check on a file: exeat policy check --policy <file>.

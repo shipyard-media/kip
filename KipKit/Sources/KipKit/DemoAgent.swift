@@ -438,7 +438,7 @@ public struct DemoAgent: AgentService {
         return data
     }
 
-    public func projectFile(_ path: String, range: String?) async throws -> ProjectFile {
+    public func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile {
         let text = path == "forecast/weekend-forecast.html" ? Self.demoPage : Self.demoProjectFiles[path]
         guard let text else {
             return ProjectFile(data: Data(#"{"code":"not_found"}"#.utf8), status: 404, headers: [:])
