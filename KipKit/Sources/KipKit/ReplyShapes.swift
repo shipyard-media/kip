@@ -95,7 +95,7 @@ public struct Story: Hashable, Sendable {
         return title.isEmpty ? nil : title
     }
 
-    /// Without the Markdown, for Copy and for reading aloud.
+    /// Without the Markdown, for Copy.
     public var plainText: String {
         ([title] + pages.map(Self.plain)).joined(separator: "\n\n")
     }

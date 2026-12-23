@@ -4,22 +4,16 @@ import SwiftUI
 import UIKit
 #endif
 
-/// A story in the conversation: its cover, Read and Listen (kip#164).
+/// A story in the conversation: its cover and Read (kip#164).
 struct StoryCard: View {
     let story: Story
     var isWriting = false
 
-    /// What the book opens doing. nil: closed.
-    @State private var opening: Opening?
-
-    private enum Opening: Identifiable {
-        case reading, listening
-        var id: Self { self }
-    }
+    @State private var isOpen = false
 
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
-            Button { opening = .reading } label: {
+            Button { isOpen = true } label: {
                 StoryCover(story: story)
                     .frame(width: 108, height: 144)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -41,13 +35,11 @@ struct StoryCard: View {
                     Text(story.pages.count == 1 ? "1 page" : "\(story.pages.count) pages")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    HStack(spacing: 8) {
-                        Button("Read", systemImage: "book") { opening = .reading }
-                            .buttonStyle(.borderedProminent)
-                        Button("Listen", systemImage: "speaker.wave.2") { opening = .listening }
-                            .buttonStyle(.bordered)
-                    }
-                    .buttonBorderShape(.capsule)
+                    Button("Read", systemImage: "book") { isOpen = true }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .lineLimit(1)
+                        .fixedSize()
                     #if os(iOS)
                     .controlSize(.regular)
                     #endif
@@ -68,12 +60,12 @@ struct StoryCard: View {
         }
         .accessibilityElement(children: .contain)
         #if os(iOS)
-        .fullScreenCover(item: $opening) { how in
-            StoryBook(story: story, listens: how == .listening)
+        .fullScreenCover(isPresented: $isOpen) {
+            StoryBook(story: story)
         }
         #else
-        .sheet(item: $opening) { how in
-            StoryBook(story: story, listens: how == .listening)
+        .sheet(isPresented: $isOpen) {
+            StoryBook(story: story)
                 .frame(minWidth: 620, idealWidth: 760, minHeight: 520, idealHeight: 640)
         }
         #endif
@@ -127,13 +119,10 @@ struct StoryBook: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     let story: Story
-    /// Opened with Listen, so it starts reading aloud.
-    var listens = false
 
     /// 0 is the cover.
     @State private var page = 0
     @State private var goesForward = true
-    @State private var voice = StoryVoice()
     @FocusState private var focused: Bool
 
     /// Dark in the evening too, for reading in bed.
@@ -155,10 +144,6 @@ struct StoryBook: View {
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(voice.isSpeaking ? "Pause" : "Listen",
-                       systemImage: voice.isSpeaking ? "pause.fill" : "speaker.wave.2.fill") {
-                    voice.isSpeaking ? voice.pause() : listen()
-                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
@@ -201,18 +186,13 @@ struct StoryBook: View {
         .onKeyPress(.leftArrow) { turn(by: -1); return .handled }
         .onAppear {
             focused = true
-            voice.onPage = { show($0) }
-            if listens { listen() }
             #if os(iOS)
             UIApplication.shared.isIdleTimerDisabled = true
             #endif
         }
-        .onDisappear {
-            voice.stop()
-            #if os(iOS)
-            UIApplication.shared.isIdleTimerDisabled = false
-            #endif
-        }
+        #if os(iOS)
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        #endif
     }
 
     private var cover: some View {
@@ -236,8 +216,6 @@ struct StoryBook: View {
                 .padding(.horizontal, 28)
                 .padding(.vertical, 24)
                 .frame(maxWidth: .infinity)
-                // While Kip's voice reads, VoiceOver doesn't read over it.
-                .accessibilityHidden(voice.isSpeaking)
         }
         .scrollBounceBehavior(.basedOnSize)
         .defaultScrollAnchor(.top)
@@ -258,21 +236,10 @@ struct StoryBook: View {
         .accessibilityLabel(Text(name))
     }
 
-    /// Turning a page yourself while Kip reads aloud takes the reading there too.
     private func turn(by step: Int) {
         let target = page + step
         guard (0...story.pages.count).contains(target) else { return }
-        show(target)
-        if voice.isSpeaking { listen() }
-    }
-
-    private func show(_ target: Int) {
-        guard target != page else { return }
         goesForward = target > page
         withAnimation(.easeInOut(duration: reduceMotion ? 0.2 : 0.35)) { page = target }
-    }
-
-    private func listen() {
-        voice.read(story, from: page)
     }
 }
