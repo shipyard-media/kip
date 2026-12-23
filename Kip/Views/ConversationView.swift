@@ -638,7 +638,8 @@ private struct TrackBottom: ViewModifier {
     let jumped: Bool
     /// You put a finger on it, or scrolled.
     let onTouch: () -> Void
-    /// It rests past its last message, where there's nothing to see.
+    /// It rests past its last message, where there's nothing to see, or it was at the end and
+    /// drifted away from it without you: back to the end.
     let onPastEnd: () -> Void
 
     @State private var userScrolling = false
@@ -648,11 +649,15 @@ private struct TrackBottom: ViewModifier {
 
     /// How close to the end still counts as reading the latest messages.
     private static let slack: CGFloat = 60
+    /// How far the end may slip out of view, while you're at it, before it goes back there.
+    private static let drift: CGFloat = 8
 
     private struct Edge: Equatable {
         var paneHeight: CGFloat
         var distanceFromEnd: CGFloat
         var pastEnd: Bool
+        /// How far above its true end it rests: the bar under it is part of the end.
+        var aboveEnd: CGFloat
     }
 
     func body(content: Content) -> some View {
@@ -662,11 +667,20 @@ private struct TrackBottom: ViewModifier {
                     let distance = geometry.contentSize.height - geometry.visibleRect.maxY
                     // Well past what the bars at the top and bottom can account for.
                     let bars = geometry.contentInsets.top + geometry.contentInsets.bottom
-                    return Edge(paneHeight: geometry.containerSize.height, distanceFromEnd: distance, pastEnd: distance < -(bars + 40))
+                    return Edge(paneHeight: geometry.containerSize.height, distanceFromEnd: distance, pastEnd: distance < -(bars + 40),
+                                aboveEnd: distance + geometry.contentInsets.bottom)
                 }) { old, new in
                     distanceFromEnd = new.distanceFromEnd
                     pastEnd = new.pastEnd
-                    if pastEnd, resting { onPastEnd() }
+                    if pastEnd, resting {
+                        onPastEnd()
+                    } else if atBottom, resting, !userScrolling, !jumped, old.paneHeight == new.paneHeight,
+                              new.aboveEnd > Self.drift {
+                        // At the end, and the rows change height under it with nothing of yours
+                        // moving it: when the iPhone lays the app out again for the app switcher,
+                        // or after turning it. Back to the end, as before.
+                        onPastEnd()
+                    }
                     // A change of the pane's height is the keyboard or the field, not you.
                     if old.paneHeight == new.paneHeight, userScrolling {
                         atBottom = distanceFromEnd <= Self.slack
