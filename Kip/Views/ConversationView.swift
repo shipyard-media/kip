@@ -399,6 +399,12 @@ struct ConversationView: View {
         return rows
     }
 
+    /// Whether this is the last time its reminder went off.
+    private func isNewestRing(_ message: ChatMessage) -> Bool {
+        guard let conv else { return false }
+        return store.messages[conv]?.last { $0.isReminder && $0.about == message.about }?.id == message.id
+    }
+
     /// The newest reminder card here: the one that asks for notifications, the first time.
     private var newestScheduleCard: String? {
         guard let conv else { return nil }
@@ -418,7 +424,7 @@ struct ConversationView: View {
                 ScheduleCard(item: item, asks: message.id == newestScheduleCard)
                     .padding(.bottom, 12)
             } else if message.isReminder {
-                ReminderLine(message: message)
+                ReminderLine(message: message, isNewest: isNewestRing(message))
                     .padding(.bottom, 16)
             } else if message.kind == .stopped {
                 StoppedLine()

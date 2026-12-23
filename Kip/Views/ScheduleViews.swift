@@ -65,10 +65,16 @@ struct ScheduleCard: View {
                 Divider()
                 NotificationOffer(offer: offer)
             }
+            if current.isActive {
+                SailStrip(item: current)
+                    .padding(.horizontal, -14)
+                    .padding(.bottom, -14)
+            }
         }
         .padding(14)
         .frame(maxWidth: 560, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(.background.secondary)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(.separator.opacity(0.6))
@@ -94,6 +100,10 @@ struct ScheduleCard: View {
         case .cancelled:
             return String(localized: "\(what) \u{00B7} Cancelled")
         case .done:
+            // Yours to say, for a reminder; a task is done once Kip has done it.
+            if current.kind == .reminder, current.checked == nil, current.lastFired != nil {
+                return String(localized: "\(what) \u{00B7} Went off")
+            }
             return String(localized: "\(what) \u{00B7} Done")
         }
     }
@@ -148,22 +158,210 @@ private struct NotificationOffer: View {
     }
 }
 
-/// A reminder going off, in the conversation: a bell and its words, from Kip.
+/// The water at the foot of a reminder's card: Kip sails toward a flag as the time gets close.
+/// In the last hour it counts down; before that it's still, with nothing to redraw.
+struct SailStrip: View {
+    let item: ScheduledItem
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Changes when the last hour begins, so a card left open starts to count.
+    @State private var now = Date.now
+
+    static let height: CGFloat = 50
+
+    var body: some View {
+        Group {
+            switch ReminderSail.phase(of: item, now: now) {
+            case .sailing(let end):
+                TimelineView(.periodic(from: .now, by: reduceMotion ? 60 : 1)) { context in
+                    water(at: ReminderSail.progress(of: item, now: context.date), rung: false) {
+                        // Past its time, until the news of it comes: no count of zero.
+                        if end > context.date {
+                            Text("in \(Text(timerInterval: context.date...end, countsDown: true))")
+                        }
+                    }
+                }
+            case .rung:
+                water(at: 1, rung: true) { EmptyView() }
+            case .waiting, .over:
+                water(at: 0, rung: false) { EmptyView() }
+            }
+        }
+        .task(id: item.next) {
+            now = .now
+            guard let next = item.next else { return }
+            let wait = next.addingTimeInterval(-ReminderSail.lastStretch).timeIntervalSinceNow
+            guard wait > 0 else { return }
+            try? await Task.sleep(for: .seconds(wait + 0.5))
+            if !Task.isCancelled { now = .now }
+        }
+    }
+
+    private func water<Words: View>(at progress: Double, rung: Bool, @ViewBuilder words: () -> Words) -> some View {
+        let words = words()
+        return GeometryReader { geometry in
+            let width = geometry.size.width
+            let x = width * (0.1 + 0.72 * progress)
+            ZStack(alignment: .bottomLeading) {
+                Rectangle()
+                    .fill(Color.accentColor.opacity(0.18))
+                    .frame(height: 17)
+                Flag(waves: rung && !reduceMotion)
+                    .offset(x: width * 0.92 - 4, y: -12)
+                words
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    // On the side of the boat with more room.
+                    .frame(width: max(0, progress < 0.5 ? width * 0.86 - x - 26 : x - 38), alignment: progress < 0.5 ? .leading : .trailing)
+                    .offset(x: progress < 0.5 ? x + 26 : 12, y: -20)
+                KipMark(size: 40, showsTile: false)
+                    .offset(x: x - 20, y: -6)
+                    .animation(reduceMotion ? nil : .linear(duration: 1), value: progress)
+            }
+            .frame(width: width, height: geometry.size.height, alignment: .bottomLeading)
+        }
+        .frame(height: Self.height)
+    }
+}
+
+/// Where the boat is going. It waves a few times when it's time.
+private struct Flag: View {
+    let waves: Bool
+
+    @State private var angle: Double = 0
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            Triangle()
+                .fill(Color.red)
+                .frame(width: 14, height: 11)
+            Capsule()
+                .fill(.secondary)
+                .frame(width: 2.5, height: 30)
+        }
+        .rotationEffect(.degrees(angle), anchor: .bottomTrailing)
+        .task(id: waves) {
+            guard waves else { return }
+            for _ in 0..<5 {
+                withAnimation(.easeInOut(duration: 0.2)) { angle = -9 }
+                try? await Task.sleep(for: .milliseconds(200))
+                withAnimation(.easeInOut(duration: 0.2)) { angle = 6 }
+                try? await Task.sleep(for: .milliseconds(200))
+                if Task.isCancelled { break }
+            }
+            withAnimation(.easeOut(duration: 0.2)) { angle = 0 }
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// Points left, from the pole.
+    private struct Triangle: Shape {
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.midY))
+            path.closeSubpath()
+            return path
+        }
+    }
+}
+
+/// A reminder going off, in the conversation. The newest one waits for you: Done, or ten more
+/// minutes. After that, and for older ones, it's a bell and its words.
 struct ReminderLine: View {
+    @Environment(ChatStore.self) private var store
     let message: ChatMessage
+    /// The last time this reminder went off, so what you say is about this one.
+    var isNewest = false
+
+    @State private var working = false
+
+    private var item: ScheduledItem? {
+        guard isNewest, let id = message.about else { return nil }
+        return store.scheduledItem(id)
+    }
+
+    var body: some View {
+        if let item, item.rang != nil, store.canAnswerReminders {
+            card(item)
+        } else {
+            line
+        }
+    }
+
+    private func card(_ item: ScheduledItem) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(late ? "It\u{2019}s time, a little late" : "It\u{2019}s time")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(message.text)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { buttons(item) }
+                VStack(spacing: 8) { buttons(item) }
+            }
+            .controlSize(.large)
+            .disabled(working)
+            SailStrip(item: item)
+                .padding(.horizontal, -14)
+                .padding(.bottom, -14)
+        }
+        .padding(14)
+        .frame(maxWidth: 560, alignment: .leading)
+        .background(.background.secondary)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.separator.opacity(0.6))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func buttons(_ item: ScheduledItem) -> some View {
+        Button { answer { await store.remindAgain(item.id) } } label: {
+            Text("In 10 Minutes").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        Button { answer { await store.finish(reminder: item.id) } } label: {
+            Text("Done").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+    }
+
+    private func answer(_ tell: @escaping () async -> Bool) {
+        working = true
+        Task {
+            _ = await tell()
+            working = false
+        }
+    }
+
+    /// What became of it, on the newest one.
+    private var outcome: String? {
+        guard let item else { return nil }
+        if item.checked != nil { return String(localized: "Done") }
+        if item.isActive, !item.isRepeating, let when = item.when { return String(localized: "Moved to \(when)") }
+        return nil
+    }
 
     private var late: Bool {
         if case .reminder(let late) = message.kind { return late }
         return false
     }
 
-    var body: some View {
+    private var line: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "bell.fill")
+            Image(systemName: item?.checked != nil ? "checkmark.circle.fill" : "bell.fill")
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
-                Text(late ? "Reminder, a little late" : "Reminder")
+                Text(outcome ?? (late ? String(localized: "Reminder, a little late") : String(localized: "Reminder")))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text(message.text)

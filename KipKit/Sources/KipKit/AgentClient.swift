@@ -202,6 +202,10 @@ public protocol AgentService: Sendable {
     func removeConnector(_ name: String) async throws -> [Connector]
     /// Reminders and scheduled tasks: those waiting, and those that ended this week.
     func schedule() async throws -> [ScheduledItem]
+    /// You're done with a reminder that went off, on every device.
+    func finishReminder(_ id: String) async throws
+    /// A reminder that went off goes off again in a while.
+    func moveReminder(_ id: String, minutes: Int) async throws
     /// Cancels one that's still waiting. Gone already: no error.
     func cancelScheduled(_ id: String) async throws
 
@@ -374,6 +378,8 @@ public extension AgentService {
     func removeConnector(_ name: String) async throws -> [Connector] { throw AgentError.needsUpdate }
     // A test double or a Mac too old to keep reminders.
     func schedule() async throws -> [ScheduledItem] { throw AgentError.needsUpdate }
+    func finishReminder(_ id: String) async throws { throw AgentError.needsUpdate }
+    func moveReminder(_ id: String, minutes: Int) async throws { throw AgentError.needsUpdate }
     func cancelScheduled(_ id: String) async throws { throw AgentError.needsUpdate }
     func models() async throws -> ModelList { ModelList(models: [], defaultAlias: nil) }
     func setDefaultModel(_ alias: String?) async throws { throw AgentError.notAllowed }
@@ -819,6 +825,14 @@ public struct AgentClient: AgentService {
             request.url = parts.url ?? url
         }
         return try await (perform(request) as List).items.compactMap(\.value)
+    }
+
+    public func finishReminder(_ id: String) async throws {
+        try await send("POST", "v1/schedule/\(Self.segment(id))/done", body: [String: String]())
+    }
+
+    public func moveReminder(_ id: String, minutes: Int) async throws {
+        try await send("POST", "v1/schedule/\(Self.segment(id))/later", body: ["minutes": minutes])
     }
 
     public func cancelScheduled(_ id: String) async throws {

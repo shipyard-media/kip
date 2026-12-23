@@ -1056,6 +1056,40 @@ public final class ChatStore {
         }
     }
 
+    /// Whether this Mac takes Done and In 10 Minutes for a reminder that went off.
+    public var canAnswerReminders: Bool {
+        agent?.capabilities.contains("schedule_later") == true
+    }
+
+    /// Done, for a reminder that went off. False when your Mac couldn't be told.
+    @discardableResult
+    public func finish(reminder id: String) async -> Bool {
+        await answer(reminder: id) { try await $0.finishReminder(id) }
+    }
+
+    /// The same reminder again in a while. False when your Mac couldn't be told.
+    @discardableResult
+    public func remindAgain(_ id: String, in minutes: Int = 10) async -> Bool {
+        await answer(reminder: id) { try await $0.moveReminder(id, minutes: minutes) }
+    }
+
+    private func answer(reminder id: String, _ tell: (any AgentService) async throws -> Void) async -> Bool {
+        guard let service else { return false }
+        let mac = pairing
+        do {
+            try await tell(service)
+        } catch AgentError.server(409, _) {
+            // Answered on another device first: the list says how.
+        } catch AgentError.server(404, _) {
+            // Gone since.
+        } catch {
+            if mac == pairing { alert = message(for: error) }
+            return false
+        }
+        if mac == pairing { await refreshSchedule() }
+        return true
+    }
+
     /// Waiting ones first, soonest first; then the rest, as they were.
     static func ordered(_ items: [ScheduledItem]) -> [ScheduledItem] {
         let waiting = items.filter(\.isActive).sorted { ($0.next ?? .distantFuture) < ($1.next ?? .distantFuture) }

@@ -94,7 +94,7 @@ public struct DemoAgent: AgentService {
             name: "planloop",
             version: "0.1.0",
             apiVersion: 1,
-            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "fast_submit", "mid_run_steer", "create_and_send", "doctor"]
+            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "schedule_later", "fast_submit", "mid_run_steer", "create_and_send", "doctor"]
         )
     }
 
@@ -676,7 +676,8 @@ public struct DemoAgent: AgentService {
                           when: "Friday at 9:00 AM", next: friday, upcoming: [friday]),
             ScheduledItem(id: "sch_demo_stretch", conv: weather, kind: .reminder, text: "Stand up and stretch",
                           when: "Tomorrow at 8:30 AM", repeats: "Every weekday at 8:30 AM", next: at(8, 30),
-                          upcoming: [at(8, 30), at(8, 30, days: 1), at(8, 30, days: 2)]),
+                          upcoming: [at(8, 30), at(8, 30, days: 1), at(8, 30, days: 2)],
+                          created: ago(60 * 24), lastFired: ago(2), rang: ago(2)),
             ScheduledItem(id: "sch_demo_forecast", conv: weather, kind: .task, text: "Check the weekend forecast",
                           when: "Tomorrow at 7:00 AM", repeats: "Every morning at 7:00 AM", next: at(7),
                           upcoming: [at(7), at(7, days: 1)]),
@@ -686,6 +687,8 @@ public struct DemoAgent: AgentService {
     public func schedule() async throws -> [ScheduledItem] { Self.demoSchedule }
 
     public func cancelScheduled(_ id: String) async throws {}
+    public func finishReminder(_ id: String) async throws {}
+    public func moveReminder(_ id: String, minutes: Int) async throws {}
 
     public func codingAgents() async throws -> CodingAgentList {
         let claudeSubSignedIn = !(Self.showsSubscriptionSignIn || Self.showsReauthPrompt)
