@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copies Kip's own kip-connections helper, and local helper binaries (exeat, musterbook,
+# Copies Kip's own kip-connections helper and Kip Messages.app, and local helper binaries (exeat, musterbook,
 # planloopd) when present in KIP_BUNDLE_DAEMONS_DIR or Vendor/Helpers, into
 # Kip.app/Contents/Helpers on macOS builds. Does nothing for iPhone and iPad builds, and exits
 # cleanly when the prebuilt helpers are absent so builds without them still succeed. A
@@ -23,6 +23,42 @@ if [ -f "$connections" ]; then
   mkdir -p "$dest_dir"
   ditto "$connections" "$dest_dir/kip-connections"
   echo "Bundled helper: kip-connections -> $dest_dir/kip-connections"
+fi
+
+# Kip Messages.app, the one part of Kip that macOS may let read the Messages history, and the
+# file that has launchd start it when Kip asks something. Both names come from this app's own
+# id, so a test copy of Kip with another id has a reader of its own. MessagesReading's
+# ReaderService.swift works out the same name.
+reader="${BUILT_PRODUCTS_DIR:-$TARGET_BUILD_DIR}/Kip Messages.app"
+host_id="${PRODUCT_BUNDLE_IDENTIFIER:-com.toddw.Kip}"
+if [ -d "$reader" ]; then
+  mkdir -p "$dest_dir"
+  rm -rf "$dest_dir/Kip Messages.app"
+  ditto "$reader" "$dest_dir/Kip Messages.app"
+  agents="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Library/LaunchAgents"
+  mkdir -p "$agents"
+  cat > "$agents/$host_id.Messages.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>$host_id.Messages</string>
+	<key>BundleProgram</key>
+	<string>Contents/Helpers/Kip Messages.app/Contents/MacOS/Kip Messages</string>
+	<key>MachServices</key>
+	<dict>
+		<key>$host_id.Messages</key>
+		<true/>
+	</dict>
+	<key>AssociatedBundleIdentifiers</key>
+	<string>$host_id</string>
+	<key>ThrottleInterval</key>
+	<integer>1</integer>
+</dict>
+</plist>
+PLIST
+  echo "Bundled helper: Kip Messages.app -> $dest_dir/Kip Messages.app"
 fi
 
 if [ ! -d "$src_dir" ]; then

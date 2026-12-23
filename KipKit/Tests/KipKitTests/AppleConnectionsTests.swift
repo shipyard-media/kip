@@ -255,10 +255,11 @@ final class AppleConnectionsTests: XCTestCase {
         let json = #"{"available":true,"connections":[{"id":"reminders","enabled":true,"access":"granted"},{"id":"photos","enabled":true},{"id":"notes","access":"not_determined"}]}"#
         let status = try JSONDecoder().decode(AppleConnections.self, from: Data(json.utf8))
         XCTAssertTrue(status.available)
-        XCTAssertEqual(status.connections.map(\.kind), [.contacts, .notes, .reminders])
+        XCTAssertEqual(status.connections.map(\.kind), [.contacts, .notes, .reminders, .messages])
         XCTAssertEqual(status.connection(.reminders), .init(kind: .reminders, enabled: true, access: .granted))
         XCTAssertEqual(status.connection(.notes).access, .notDetermined)
         XCTAssertEqual(status.connection(.contacts), .init(kind: .contacts, enabled: false, access: .unknown))
+        XCTAssertFalse(status.connection(.messages).enabled, "off until someone turns it on")
 
         // The Mac's own answer wins, except that "can't say" doesn't hide what the agent heard.
         let local = status.updatingAccess { $0 == .contacts ? .denied : .unknown }

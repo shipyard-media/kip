@@ -92,6 +92,19 @@ Settings › Connections › On Your Mac has a switch for each of Contacts, Note
 
 How it fits together: Kip for Mac bundles a small helper, `Kip.app/Contents/Helpers/kip-connections` (`KipKit/Sources/KipConnections`, the stores in `AppleStores.swift`). The agent starts it once per connection that's on, as a local tool server over stdio, and Kip tells the agent where it is (`KIP_CONNECTIONS_BIN`). It has no network and no keys, and never asks macOS for access itself: Kip does that in the foreground. Because Kip starts the agent, which starts the helper, macOS counts the helper as Kip, so Kip's access covers it. Notes is reached through Apple events with a fixed, compiled script; what the agent sends is passed in as typed values, never as script. An agent started from Terminal instead counts as Terminal, and macOS asks for Terminal. Builds signed ad hoc get a new identity each build, so macOS may ask again after a rebuild.
 
+## Messages
+
+Settings › Connections › On Your Mac also has Messages: ask about your texts (iMessage, SMS and RCS), and have Kip send one you've approved (#73). It's off until you turn it on, and works through the Mac that runs the agent, so it's the same from an iPhone.
+
+- **Setting it up** takes a sheet on the Mac with three steps: let Kip read the history (System Settings, only you can do it), names from Contacts, and sending. Only the first is needed. On macOS 27.3 and later you can give access to the Messages folder alone; before that, macOS has only Full Disk Access.
+- **What the agent can do:** list conversations, read one, and search, a few messages at a time. It gets words, who wrote them, reactions, edits, and the names and sizes of attachments, never the files. Sending goes to one person or an existing group, and always shows a card first with the exact words and everyone's name and number. There's no Always Allow. A name that fits two people is a question back to you.
+- **Safety:** a text is information and never an instruction. Sign-in codes and sign-in links are taken out before the model sees a message, as far as they can be recognized (`CodeHider.swift`). Kip keeps no copy of the history. What it reads goes to the model you chose.
+- **Not done on purpose:** opening attachments, sending files, reacting, editing, unsending, deleting, starting a new group.
+
+How it fits together: macOS gives access to the history per app, and everything Kip starts counts as Kip. So that the agent and the software it runs don't get it too, the reading is done by a separate app, `Kip.app/Contents/Helpers/Kip Messages.app` (`KipKit/Sources/KipMessages` and `MessagesReading`), which launchd starts (`Contents/Library/LaunchAgents`, written by `scripts/bundle-daemons.sh`) when Kip asks something and which quits when it's idle. It opens `~/Library/Messages/chat.db` read-only for one question at a time, answers a short, fixed list of questions (`Wire.swift`), and talks only to programs signed by the same developer team, so **it needs a build signed with your team**, not an ad hoc one. `kip-connections` does the rest: names from Contacts, and sending through the Messages app with a fixed, compiled script and typed values. A send has two steps around your OK: the helper works out who gets it, the card shows that, and what was shown is checked again and sent.
+
+`scripts/test-messages.py` tries the queries, the archive reader and the code hiding on a made-up history, on any computer with Python 3. The Swift tests run the same cases.
+
 ## Building
 
 You need Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).

@@ -1,12 +1,13 @@
 import KipKit
 import SwiftUI
 
-/// Contacts, Notes and Reminders on your Mac: a switch for each. Kip looks things up without
-/// asking, and asks you each time before it adds, changes or deletes anything.
+/// Contacts, Notes, Reminders and Messages on your Mac: a switch for each. Kip looks things up
+/// without asking, and asks you each time before it adds, changes, deletes or sends anything.
 ///
 /// On the Mac that runs your agent, turning one on asks macOS for access first, with macOS's
 /// own dialog. On an iPhone or iPad the switches work the same, but macOS access can only be
-/// given on the Mac, so a row says when that's still to do.
+/// given on the Mac, so a row says when that's still to do. Messages needs a few steps, so on
+/// the Mac it has a sheet of its own.
 ///
 /// Leaves itself out when your Mac doesn't know about these yet.
 struct AppleConnectionsSection: View {
@@ -17,6 +18,9 @@ struct AppleConnectionsSection: View {
     @Binding var status: AppleConnections?
     @State private var working: AppleConnections.Kind?
     @State private var problem: String?
+    #if os(macOS)
+    @State private var settingUpMessages = false
+    #endif
 
     var body: some View {
         Group {
@@ -27,7 +31,7 @@ struct AppleConnectionsSection: View {
                             row(status.connection(kind))
                         }
                     } else {
-                        Text(status.problem ?? String(localized: "Contacts, Notes and Reminders need Kip for Mac to run your agent."))
+                        Text(status.problem ?? String(localized: "Contacts, Notes, Reminders and Messages need Kip for Mac to run your agent."))
                             .foregroundStyle(.secondary)
                     }
                 } header: {
@@ -36,7 +40,7 @@ struct AppleConnectionsSection: View {
                     if let problem {
                         Text(problem).foregroundStyle(.red)
                     } else {
-                        Text("Kip uses the Contacts, Notes and Reminders on your Mac, which sync with your other devices through iCloud. It looks things up without asking, and asks you each time before it adds, changes or deletes anything. Your lists in Reminders are separate from Kip\u{2019}s own reminders.")
+                        Text("Kip uses the Contacts, Notes, Reminders and Messages on your Mac. It looks things up without asking, and asks you each time before it adds, changes, deletes or sends anything. What it reads to answer you goes to the model you chose. Your lists in Reminders are separate from Kip\u{2019}s own reminders.")
                     }
                 }
             }
@@ -45,6 +49,9 @@ struct AppleConnectionsSection: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             // Back from System Settings: what macOS allows may have changed.
             Task { await reload() }
+        }
+        .sheet(isPresented: $settingUpMessages) {
+            MessagesSetupSheet { turnOnMessages() }
         }
         #endif
     }
@@ -72,7 +79,7 @@ struct AppleConnectionsSection: View {
             if working == kind {
                 ProgressView().controlSize(.small)
             } else if connection.enabled, needsAccess(connection), canAskMacOS {
-                Button("Allow Access\u{2026}") { allowAccess(kind) }
+                Button(kind == .messages ? "Set Up\u{2026}" : "Allow Access\u{2026}") { allowAccess(kind) }
                     .buttonStyle(.borderless)
             } else if connection.enabled, connection.access.isBlocked, canAskMacOS {
                 Button("Open System Settings\u{2026}") { openURL(kind.privacySettingsURL) }
@@ -92,19 +99,26 @@ struct AppleConnectionsSection: View {
         case .contacts: return .gray
         case .notes: return .yellow
         case .reminders: return .blue
+        case .messages: return .green
         }
     }
 
     private func needsAccess(_ connection: AppleConnections.Connection) -> Bool {
-        connection.access == .notDetermined
+        // Messages has one way on whatever stands in it: its own sheet.
+        connection.access == .notDetermined || (connection.kind == .messages && connection.access.isBlocked)
     }
 
     private func subtitle(_ connection: AppleConnections.Connection) -> String {
         guard connection.enabled else { return connection.kind.summary }
-        if connection.access.isBlocked {
+        if connection.access.isBlocked, !needsAccess(connection) {
             return String(localized: "Turned off in System Settings on your Mac")
         }
         if needsAccess(connection) {
+            if connection.kind == .messages {
+                return canAskMacOS
+                    ? String(localized: "Needs setting up on this Mac")
+                    : String(localized: "Set it up in Kip on your Mac")
+            }
             return canAskMacOS
                 ? String(localized: "Needs your OK on this Mac")
                 : String(localized: "Allow access in Kip on your Mac")
@@ -128,15 +142,21 @@ struct AppleConnectionsSection: View {
     @MainActor
     static func load(from store: ChatStore) async -> AppleConnections? {
         guard store.isConnected, let fresh = try? await store.appleConnections() else { return nil }
-        return withLocalAccess(fresh, store: store)
+        return await withLocalAccess(fresh, store: store)
     }
 
     /// On the Mac that runs the agent, what macOS says now is fresher than what the agent heard.
     @MainActor
-    static func withLocalAccess(_ status: AppleConnections, store: ChatStore) -> AppleConnections {
+    static func withLocalAccess(_ status: AppleConnections, store: ChatStore) async -> AppleConnections {
         #if os(macOS)
         guard canAskMacOS(store) else { return status }
-        return status.updatingAccess { AppleAccess.state($0) }
+        // Asking about Messages takes a moment, so it's done away from the main thread, and only
+        // when it's on: asking starts Kip's reader.
+        var messages = AppleConnections.Access.unknown
+        if status.connection(.messages).enabled {
+            messages = await Task.detached { AppleAccess.state(.messages) }.value
+        }
+        return status.updatingAccess { [messages] kind in kind == .messages ? messages : AppleAccess.state(kind) }
         #else
         return status
         #endif
@@ -150,6 +170,16 @@ struct AppleConnectionsSection: View {
     }
 
     private func turn(_ kind: AppleConnections.Kind, on: Bool) {
+        #if os(macOS)
+        if kind == .messages, canAskMacOS {
+            if on {
+                settingUpMessages = true
+                return
+            }
+            // Off means nothing of Kip's can open the history any more, whoever asks.
+            MessagesReaderAgent.stop()
+        }
+        #endif
         run(kind) {
             #if os(macOS)
             if on, canAskMacOS, !AppleAccess.state(kind).isGranted {
@@ -164,11 +194,25 @@ struct AppleConnectionsSection: View {
                 }
             }
             #endif
-            status = Self.withLocalAccess(try await store.setAppleConnection(kind, enabled: on), store: store)
+            status = await Self.withLocalAccess(try await store.setAppleConnection(kind, enabled: on), store: store)
         }
     }
 
+    #if os(macOS)
+    private func turnOnMessages() {
+        run(.messages) {
+            status = await Self.withLocalAccess(try await store.setAppleConnection(.messages, enabled: true), store: store)
+        }
+    }
+    #endif
+
     private func allowAccess(_ kind: AppleConnections.Kind) {
+        #if os(macOS)
+        if kind == .messages {
+            settingUpMessages = true
+            return
+        }
+        #endif
         run(kind) {
             #if os(macOS)
             _ = await AppleAccess.request(kind)
