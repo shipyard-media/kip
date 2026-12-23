@@ -427,7 +427,7 @@ public extension AgentService {
     func removePerson(_ id: String) async throws { throw AgentError.needsUpdate }
     func newPairingCode(forPerson id: String) async throws -> PairingOffer { throw AgentError.needsUpdate }
     func newOwnLoginCode() async throws -> PairingOffer { throw AgentError.needsUpdate }
-        func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
+    func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
     func previewPicture(_ id: String) async throws -> Data { throw AgentError.needsUpdate }
     func share(_ path: String, in conv: String?) async throws -> SharedLink { throw AgentError.notAllowed }
     func stopSharing(_ id: String) async throws { throw AgentError.notAllowed }
