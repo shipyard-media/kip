@@ -3166,6 +3166,10 @@ public final class ChatStore {
                 conversations[i].title = title
                 conversations[i].renamed = renamed
             }
+        case .conversationSymbol(let conv, let symbol):
+            if let i = conversations.firstIndex(where: { $0.id == conv }) {
+                conversations[i].symbol = symbol
+            }
         case .conversationDeleted(let conv):
             forget(conv)
         case .conversationsReordered(let order):

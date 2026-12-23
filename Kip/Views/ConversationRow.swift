@@ -28,7 +28,7 @@ struct ConversationRow: View {
                     .frame(width: RowMetrics.tile, height: RowMetrics.tile)
                     .accessibilityHidden(true)
             } else {
-                ConversationIcon(conversation: conversation.id)
+                ConversationIcon(conversation: conversation.id, symbol: conversation.symbol)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(store.title(of: conversation.id))
@@ -118,17 +118,19 @@ struct StackRow: View {
 }
 
 /// A small picture of what a conversation is about: the page or photo Kip made in it, or a
-/// symbol for a reminder, work on files or just talk.
+/// symbol for a reminder, work on files or the subject of a plain chat.
 private struct ConversationIcon: View {
     @Environment(ChatStore.self) private var store
     let conversation: String
+    let symbol: String?
 
     @State private var picture: Image?
 
     var body: some View {
         let kind = ConversationKind.of(messages: store.messages[conversation] ?? [],
                                        previews: store.previews[conversation] ?? [],
-                                       work: store.work[conversation] ?? [])
+                                       work: store.work[conversation] ?? [],
+                                       symbol: symbol)
         RowTile {
             if case .made = kind, let picture {
                 picture
