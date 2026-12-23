@@ -10,9 +10,18 @@ struct StoryCard: View {
     var isWriting = false
 
     @State private var isOpen = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// Beside the cover; at the accessibility text sizes the title and Read go under it, where
+    /// they have the card's whole width (kip#171).
+    private var layout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 16))
+    }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 16) {
+        layout {
             Button { isOpen = true } label: {
                 StoryCover(story: story)
                     .frame(width: 108, height: 144)
