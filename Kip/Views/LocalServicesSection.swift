@@ -60,7 +60,7 @@ struct LocalServicesSection: View {
                 Text("Kip couldn\u{2019}t change Start at Login. Try again, or change it in System Settings \u{203A} General \u{203A} Login Items.")
                     .foregroundStyle(.red)
             } else if doctor.report.hasProblem, !status.hasProblem {
-                // The services run, but something they need doesn't (Docker, the workspace).
+                // The services run, but something they need doesn't (Apple's container tool, its protection).
                 Text("\(doctor.report.headline). Open Doctor to see what\u{2019}s wrong.")
                     .foregroundStyle(.red)
             } else {
