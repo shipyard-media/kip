@@ -33,7 +33,9 @@ public enum ToolLabel {
         }
         if name.hasPrefix("memory") || name.contains("musterbook") || verb.hasPrefix("memory") {
             switch true {
-            case verb.contains("write"), verb.contains("append"), verb.contains("save"), verb.contains("forget"):
+            case verb.contains("delete"), verb.contains("remove"), verb.contains("forget"):
+                return String(localized: "Forgetting something")
+            case verb.contains("write"), verb.contains("append"), verb.contains("save"):
                 return String(localized: "Saving to memory")
             default:
                 return String(localized: "Checking its memory")
