@@ -19,7 +19,8 @@ final class OpeningChatUITests: XCTestCase {
     }
 
     private func open(_ title: String, in app: XCUIApplication) {
-        let row = app.staticTexts[title].firstMatch
+        // A long title is cut short in the list, and its label with it.
+        let row = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", String(title.prefix(24)))).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "\(title) is in the list")
         row.tap()
     }
