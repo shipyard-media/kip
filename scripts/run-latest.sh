@@ -256,12 +256,14 @@ cargo_build() {
   install -m 755 "$ROOT/$repo/target/release/$bin" "$ROOT/helpers/$bin"
 }
 
-# What the tools image is built from, and nothing else. Kip carries the same files
-# (scripts/bundle-daemons.sh), so its Doctor can build the image too.
+# What the tools image is built from, and nothing else: its Dockerfile and every file that
+# copies in. Kip carries the same files (scripts/bundle-daemons.sh), so its Doctor can build
+# the image too.
 stage_workspace_image() {
   local stage="$ROOT/helpers/WorkspaceImage" file
   rm -rf "$ROOT/helpers/WorkspaceImage"
-  for file in images/Dockerfile.tools images/chromium-policy.json demo/entrypoint.sh; do
+  for file in images/Dockerfile.tools \
+    $(sed -n 's/^COPY \([^- ][^ ]*\) .*/\1/p' "$ROOT/exeat/images/Dockerfile.tools"); do
     mkdir -p "$stage/$(dirname "$file")"
     cp "$ROOT/exeat/$file" "$stage/$file"
   done
