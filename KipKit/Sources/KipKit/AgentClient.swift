@@ -95,10 +95,26 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
         case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .callIsActive:
             return "This device is offline. Check Wi-Fi or cellular data, then try again."
         default:
+            if onThisMac && LocalServicesActivity.comingUp {
+                return "Kip is restarting its services on this Mac and reconnects by itself in a moment."
+            }
             return onThisMac
                 ? "Kip's agent on this Mac isn't answering. Quit Kip and open it again."
                 : "Make sure your Mac is on, awake and connected to the internet, then try again."
         }
+    }
+}
+
+/// Whether Kip on this Mac is starting or restarting its own helpers right now, so a request
+/// to its agent that goes unanswered meanwhile isn't a reason to quit Kip (kip#150). Set by
+/// `LocalDaemonManager`; read wherever an error is worded.
+public enum LocalServicesActivity {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var value = false
+
+    public static var comingUp: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return value }
+        set { lock.lock(); value = newValue; lock.unlock() }
     }
 }
 
