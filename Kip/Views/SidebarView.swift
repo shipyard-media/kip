@@ -33,6 +33,22 @@ struct SidebarView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
             }
+            #if os(macOS)
+            // On the Mac, New Message shows above the list, not as a section inserted into it:
+            // inserting one moved every row below it, and a row that changed while it moved
+            // (a reply arriving) could be left behind as a ghost (kip#170).
+            if navigator.selection == .newMessage, !(showsTabs && tab == .made) {
+                Label("New Message", systemImage: "square.and.pencil")
+                    .fontWeight(.medium)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .padding(.horizontal, 10)
+                    .padding(.top, 6)
+                    .accessibilityAddTraits(.isSelected)
+            }
+            #endif
             Group {
                 if showsTabs, tab == .made {
                     MadeShelf(words: trimmedSearch)
@@ -103,6 +119,7 @@ struct SidebarView: View {
                     }
                 }
 
+                #if os(iOS)
                 if navigator.selection == .newMessage {
                     Section {
                         NavigationLink(value: SidebarItem.newMessage) {
@@ -111,6 +128,7 @@ struct SidebarView: View {
                         }
                     }
                 }
+                #endif
 
                 if isSearching {
                     Section {
@@ -121,8 +139,10 @@ struct SidebarView: View {
                 } else {
                     ForEach(sections) { section in
                         Section {
-                            ForEach(section.entries) { entry in
-                                entryView(entry)
+                            // A row belongs to its section: a conversation that moves to another
+                            // section is taken out and put in, never slid across (kip#170).
+                            ForEach(section.entries.map { (key: "\(section.id)/\($0.id)", entry: $0) }, id: \.key) { item in
+                                entryView(item.entry)
                             }
                             // Your own order for what you pinned: drag one to move it. The other
                             // sections sort themselves.
@@ -235,7 +255,12 @@ struct SidebarView: View {
     private func pinButton(_ conversation: ConversationSummary) -> some View {
         let isPinned = pinned.contains(conversation.id)
         return Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
+            #if os(macOS)
+            // No animation on the Mac, where an animated move can leave a ghost row (kip#170).
+            pinned.toggle(conversation.id)
+            #else
             withAnimation(.snappy) { pinned.toggle(conversation.id) }
+            #endif
         }
     }
 
