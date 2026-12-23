@@ -20,18 +20,26 @@ struct ConnectorsSection: View {
     @State private var removing: Connector?
     /// A sign-in started from a row here.
     @State private var signIn = ConnectorSignIn()
+    /// The first load has answered. Until then the section shows, so its task runs at all: with
+    /// nothing in it, the section never appears and its `.task` never starts.
+    @State private var checked = false
 
     var body: some View {
         Group {
             // Connectors are the Mac owner's; the Mac refuses family members' devices.
-            if store.isMacOwner, let list {
+            if store.isMacOwner, list != nil || !checked {
                 Section {
-                    if list.servers.isEmpty {
-                        Text("None yet")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(list.servers) { connector in
-                        row(for: connector)
+                    if let list {
+                        if list.servers.isEmpty {
+                            Text("None yet")
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(list.servers) { connector in
+                            row(for: connector)
+                        }
+                    } else {
+                        ProgressView()
+                            .controlSize(.small)
                     }
                     if canAdd {
                         #if os(macOS)
@@ -146,6 +154,7 @@ struct ConnectorsSection: View {
         // Losing the Mac for a moment, say while you look up a sign-in code in Mail, keeps what
         // was shown: taking the section away would close the page you're signing in from.
         guard store.isConnected, store.isMacOwner else { return }
+        defer { if !Task.isCancelled { checked = true } }
         do {
             list = try await store.connectors()
             problem = nil
