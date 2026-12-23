@@ -392,6 +392,26 @@ public struct DemoAgent: AgentService {
         return history
     }
 
+    /// `KIP_DEMO_WORK=1`: a coding job goes by its stages in "Green title for my page", to see the
+    /// boat cross the water without a real job.
+    private static var showsWork: Bool { ProcessInfo.processInfo.environment["KIP_DEMO_WORK"] == "1" }
+
+    private static var workedExample: [(Double, AgentEvent)] {
+        let run = "run_demo_work"
+        var events: [(Double, AgentEvent)] = [(4, .run(RunInfo(id: run, conv: page, state: "running")))]
+        for (i, stage) in [WorkStage.plan, .code, .verify, .review].enumerated() {
+            var step = WorkStep(id: "st_work_\(i)", run: run, tool: "", role: .stage(stage))
+            events.append((i == 0 ? 2 : 0.2, .step(conv: page, step)))
+            step.finished = true
+            step.ok = true
+            events.append((4, .step(conv: page, step)))
+        }
+        events.append((0.5, .message(conv: page, run: run, delta: nil, content: "Done. The title is a deeper green now.")))
+        events.append((0.1, .runTime(conv: page, RunTime(run: run, state: "success", seconds: 19))))
+        events.append((0.1, .run(RunInfo(id: run, conv: page, state: "done"))))
+        return events
+    }
+
     private static var pageSteps: [WorkStep] {
         let run = "run_demo_page"
         func stage(_ id: String, _ stage: WorkStage) -> WorkStep {
@@ -771,6 +791,15 @@ public struct DemoAgent: AgentService {
                 continuation.yield(.event(.settingsOffer(SettingsOffer(
                     conv: Self.weather, run: "run_demo_settings", id: "tc_demo_settings",
                     changes: Self.demoSettingsChanges))))
+            }
+            if Self.showsWork {
+                let work = Task {
+                    for (wait, event) in Self.workedExample {
+                        try await Task.sleep(for: .seconds(wait))
+                        continuation.yield(.event(event))
+                    }
+                }
+                continuation.onTermination = { _ in work.cancel() }
             }
             if Self.showsReauthPrompt {
                 continuation.yield(.event(.run(RunInfo(

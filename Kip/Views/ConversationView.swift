@@ -29,9 +29,14 @@ struct ConversationView: View {
     @State private var found: String?
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.verticalSizeClass) private var heightClass
+    @Environment(\.dynamicTypeSize) private var textSize
     private var narrow: Bool { sizeClass == .compact }
+    /// The water is one line of text tall while you type, so it never takes your typing room.
+    private var lowWater: Bool { composing || heightClass == .compact || textSize.isAccessibilitySize }
     #else
     private let narrow = false
+    private let lowWater = false
     #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Counts replies Kip finished while you watched, for the tap on iPhone.
@@ -109,19 +114,23 @@ struct ConversationView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Composer(text: draftBinding, fieldKey: composerInstance, draftKey: draftKey, attachments: $attachments, canAttach: store.canAttach,
-                     isWorking: conv.map(store.isWorking(in:)) ?? false,
-                     isCancelling: conv.map(store.isCancelling(in:)) ?? false,
-                     focus: $composing) {
-                send()
-            } onStop: {
-                guard let conv else { return }
-                Task { await store.stopRun(in: conv) }
-            } onAttach: { items in
-                attach(items)
+            VStack(spacing: 0) {
+                WaterlineView(conv: conv, isStrip: lowWater, onShow: atBottom ? nil : showWaiting)
+                Composer(text: draftBinding, fieldKey: composerInstance, draftKey: draftKey, attachments: $attachments, canAttach: store.canAttach,
+                         isWorking: conv.map(store.isWorking(in:)) ?? false,
+                         isCancelling: conv.map(store.isCancelling(in:)) ?? false,
+                         focus: $composing) {
+                    send()
+                } onStop: {
+                    guard let conv else { return }
+                    Task { await store.stopRun(in: conv) }
+                } onAttach: { items in
+                    attach(items)
+                }
+                .environment(\.dictationOwner, conv ?? "new")
+                .disabled(!store.isSetUp)
             }
-            .environment(\.dictationOwner, conv ?? "new")
-            .disabled(!store.isSetUp)
+            .modifier(SeaBackground())
         }
         // Drop photos and files anywhere in the conversation to add them to your message.
         .onDrop(of: [.fileURL, .image, .movie], isTargeted: $dropping) { providers in
@@ -138,13 +147,6 @@ struct ConversationView: View {
             }
         }
         .modifier(ConversationNaming(conv: conv))
-        // The steps the agent is working through, pinned under the title so you can always
-        // see where it is, however far you scroll.
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if let conv {
-                PlanBar(conv: conv)
-            }
-        }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -263,8 +265,7 @@ struct ConversationView: View {
         /// `latest` when it's the conversation's newest reply.
         case actions(ChatMessage, bottomPadding: CGFloat, latest: Bool)
         /// What Kip did for a request, with what you allowed along the way, above its reply.
-        /// `run` is nil for an optimistic working indicator before the first run receipt arrives.
-        case work(run: String?, records: [DatedRecord])
+        case work(run: String, records: [DatedRecord])
 
         var id: String {
             switch self {
@@ -272,7 +273,7 @@ struct ConversationView: View {
             case .message(let m, _, _): return m.id
             case .preview(let card): return "preview-\(card.preview.id)"
             case .actions(let m, _, _): return "actions-\(m.id)"
-            case .work(let run, _): return "work-\(run ?? "optimistic")"
+            case .work(let run, _): return "work-\(run)"
             }
         }
 
@@ -315,14 +316,9 @@ struct ConversationView: View {
 
     private var placedRows: [PlacedRow] {
         let rows = self.rows
-        let live = conv.flatMap { store.activeRuns[$0] }
         return zip(rows, KipFace.places(for: rows.map(\.part))).map { row, face -> PlacedRow in
-            // While Kip works its boat is at the live line, below the newest text (#147). One
-            // boat at a time: what it has said so far lines up under where the boat will be.
-            var face = face == .shown && live != nil && row.run == live ? .indented : face
             // An iPhone has no width to spare: a page goes under the boat too.
-            if narrow, row.isPage, face == .indented { face = .none }
-            return PlacedRow(row: row, face: face)
+            PlacedRow(row: row, face: narrow && row.isPage && face == .indented ? .none : face)
         }
     }
 
@@ -342,36 +338,16 @@ struct ConversationView: View {
         }
         let newest = lastText.values.max()
         let live = store.activeRuns[conv]
-        let lastSteeredIndex: Int? = live.flatMap { active in
-            messages.lastIndex { $0.run == active && $0.role == .user && ($0.disposition == .steered || $0.steerState != nil) }
-        }
-        let hasAssistantAfterSteer: Bool = {
-            guard let live, let s = lastSteeredIndex, s + 1 < messages.count else { return false }
-            return messages[(s + 1)...].contains { $0.run == live && $0.role == .assistant && $0.isBubble }
-        }()
-        let deferLiveWorkLine = (live != nil && lastSteeredIndex != nil && !hasAssistantAfterSteer)
         var rows: [Row] = []
         var lastDate: Date?
         var worked = Set<String>()
         for (i, message) in messages.enumerated() {
-            // If Kip is actively working on an earlier run that hasn't written anything yet,
-            // keep its live work line ahead of queued follow-up messages.
-            if let live, !worked.contains(live),
-               store.isWaitingFollowUp(message, behind: live, in: messages) {
-                worked.insert(live)
-                let records = messages.compactMap { m -> DatedRecord? in
-                    guard m.run == live, case .record(let record) = m.kind else { return nil }
-                    return DatedRecord(record, date: m.date)
-                }
-                rows.append(.work(run: live, records: records))
-            }
             if let date = message.date, lastDate.map({ date.timeIntervalSince($0) > 15 * 60 }) ?? true {
                 rows.append(.time(date))
             }
             if let date = message.date { lastDate = date }
             // Kip's side of a finished request starts with one line on what it did. While Kip is
-            // still working, its live line goes after the newest text instead: the footer draws
-            // it at the bottom, or it waits above a queued message or below a steer (kip#147).
+            // still working, the water above the message field says it instead.
             if let run = message.run, !worked.contains(run), run != live,
                message.role == .assistant || !message.isBubble {
                 worked.insert(run)
@@ -407,14 +383,6 @@ struct ConversationView: View {
             rows.append(.message(message, bottomPadding: actions || !made.isEmpty ? 6 : bottomPadding, folds: folds))
             rows.append(contentsOf: made.map(Row.preview))
             if actions { rows.append(.actions(message, bottomPadding: bottomPadding, latest: newest == i)) }
-            if deferLiveWorkLine, i == lastSteeredIndex, let live, !worked.contains(live) {
-                worked.insert(live)
-                let records = messages.compactMap { m -> DatedRecord? in
-                    guard m.run == live, case .record(let record) = m.kind else { return nil }
-                    return DatedRecord(record, date: m.date)
-                }
-                rows.append(.work(run: live, records: records))
-            }
         }
         // Shown while the agent is still working, before it says anything about it.
         for preview in store.previewsWithoutReply(in: conv) {
@@ -529,16 +497,6 @@ struct ConversationView: View {
 
     @ViewBuilder
     private func footer(for conv: String) -> some View {
-        // Kip is working and hasn't said anything yet: its line, live, where the reply will go.
-        if let run = store.activeRuns[conv], !rows.contains(where: { $0.id == "work-\(run)" }) {
-            WorkLine(conv: conv, run: run)
-                .padding(.top, 2)
-                .padding(.bottom, 10)
-        } else if store.activeRuns[conv] == nil, store.optimisticWorkingConversations.contains(conv) {
-            WorkLine(conv: conv, run: nil)
-                .padding(.top, 2)
-                .padding(.bottom, 10)
-        }
         if let error = store.runErrors[conv] {
             RunErrorCard(error: error, conv: conv)
                 .padding(.vertical, 6)
@@ -570,6 +528,11 @@ struct ConversationView: View {
                 .id("timed-out-\(approval.id)")
                 .padding(.vertical, 6)
         }
+    }
+
+    /// Goes to the card that waits for you.
+    private func showWaiting() {
+        found = conv.flatMap { store.approvals(in: $0).first?.id }
     }
 
     /// Changes whenever something new should scroll into view.

@@ -2095,6 +2095,26 @@ public final class ChatStore {
         return plan
     }
 
+    /// Kip's boat on the water above the message field. A new message has only calm water.
+    public func waterline(in conv: String?) -> Waterline {
+        guard let conv else { return Waterline(state: .resting) }
+        let run = activeRuns[conv]
+        let live = isWorking(in: conv) ? WorkSummary.liveStatus(
+            isCancelling: isCancelling(in: conv),
+            currentStep: currentStep(in: conv),
+            activity: run != nil ? activity[conv] : nil,
+            activityAgent: run != nil ? activityAgent[conv] : nil
+        ) : nil
+        let asks = approvals(in: conv)
+        return Waterline.reading(
+            live: live,
+            plan: visiblePlan(in: conv),
+            steps: run.map { work(in: conv, run: $0) } ?? [],
+            asks: asks.isEmpty ? nil : asks.allSatisfy { $0.kind == .question } ? .question : .approval,
+            stuck: runErrors[conv] != nil || limitHits[conv] != nil || reauthNeeded[conv] != nil
+        )
+    }
+
     /// What the agent did for one reply, oldest first.
     public func work(in conv: String, run: String) -> [WorkStep] {
         (work[conv] ?? []).filter { $0.run == run }
