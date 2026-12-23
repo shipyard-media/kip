@@ -13,14 +13,24 @@ struct WelcomeView: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var heightClass
+    #endif
+    /// Conversations that finished while you were here: their boats stay, at the pier.
+    @State private var finished: Set<String> = []
     @ScaledMetric(relativeTo: .largeTitle) private var markSize: CGFloat = 104
 
     var body: some View {
         ScrollView {
             VStack(spacing: 22) {
-                KipMark(size: markSize, animatedWhenResting: true)
-                    .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
-                    .padding(.top, 8)
+                if let harbor {
+                    HarborView(harbor: harbor)
+                        .padding(.top, 8)
+                } else {
+                    KipMark(size: markSize, animatedWhenResting: true)
+                        .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+                        .padding(.top, 8)
+                }
 
                 VStack(spacing: 6) {
                     Text(Greeting.now)
@@ -62,6 +72,9 @@ struct WelcomeView: View {
             .padding(.vertical, 32)
             .frame(maxWidth: .infinity)
         }
+        .onChange(of: working) { before, now in
+            finished.formUnion(before.subtracting(now))
+        }
         .scrollBounceBehavior(.basedOnSize)
         .defaultScrollAnchor(.center)
         .background(alignment: .top) {
@@ -72,6 +85,19 @@ struct WelcomeView: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         }
+    }
+
+    private var working: Set<String> {
+        Set(store.conversations.map(\.id).filter { store.isWorking(in: $0) })
+    }
+
+    /// The busy conversations as boats (kip#165). An iPhone on its side has no room for them.
+    private var harbor: Harbor? {
+        #if os(iOS)
+        if heightClass == .compact { return nil }
+        #endif
+        return Harbor(conversations: store.conversations, needsYou: Set(store.pendingApprovals.compactMap(\.conv)),
+                      working: working, finished: finished, name: store.title(of:))
     }
 
     /// On iPhone the card is above the list instead.
