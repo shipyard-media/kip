@@ -32,6 +32,8 @@ final class ToolLabelTests: XCTestCase {
         XCTAssertEqual(ToolLabel.describe("memory.read"), "Checking its memory")
         XCTAssertEqual(ToolLabel.describe("memory.write"), "Saving to memory")
         XCTAssertEqual(ToolLabel.describe("memory.append"), "Saving to memory")
+        XCTAssertEqual(ToolLabel.describe("musterbook.memory.delete"), "Forgetting something")
+        XCTAssertEqual(ToolLabel.approval(tool: "musterbook.memory.delete", label: "musterbook.memory.delete: Boat word").target, "Boat word")
         XCTAssertEqual(ToolLabel.describe("musterbook__memory_search"), "Checking its memory")
         XCTAssertEqual(ToolLabel.describe("user.ask"), "Asking you")
         XCTAssertEqual(ToolLabel.describe("user.notify"), "Letting you know")

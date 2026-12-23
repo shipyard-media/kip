@@ -4,8 +4,10 @@ import Darwin
 
 // MARK: - First-run setup for the local agent on this Mac
 
-/// Writes the agent's default `config.yaml` into a fresh agent folder, the same file
-/// `planloop init` writes, and never replaces one that is already there.
+/// Writes the agent's default `config.yaml` into a fresh agent folder and never replaces one
+/// that is already there. It's the file `planloop init` writes, plus the memory and the
+/// workspace Kip brings along, so a new install can remember things, make files, open websites,
+/// install software and code from the first message (kip#179).
 public enum PlanloopConfigBootstrap {
     public enum Outcome: Equatable, Sendable {
         /// There was no `config.yaml`, so the default was written.
@@ -14,9 +16,32 @@ public enum PlanloopConfigBootstrap {
         case alreadyPresent
     }
 
-    /// The default `config.yaml` from `planloop init`: local model aliases, with the optional
-    /// tools and frontier-model sections left commented out for the person to edit.
-    public static let defaultConfig = #"""
+    /// The default `config.yaml`: local model aliases to edit, memory, and the workspace's tools.
+    /// `files` is the folder a conversation from before workspaces would share; every new
+    /// conversation gets a folder of its own beside it.
+    public static func defaultConfig(files: URL) -> String {
+        modelsConfig + """
+
+        tools:
+          mcp_servers:
+            musterbook: { command: "musterbook", args: ["mcp"], trust: host }
+        exeat:
+          tools: { project: \(yamlQuoted(files.path)) }
+
+        """
+    }
+
+    /// A path as a double-quoted YAML string.
+    static func yamlQuoted(_ text: String) -> String {
+        "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    /// The folder `defaultConfig` names, in the agent's own folder.
+    public static func filesFolder(in home: URL) -> URL {
+        home.appendingPathComponent("files", isDirectory: true)
+    }
+
+    private static let modelsConfig = #"""
 # Planloop model aliases. Never put keys here: frontier models go through exeat's egress, which holds them.
 schema: 1
 models:
@@ -34,34 +59,21 @@ models:
     # frontier/grok:   { via: exeat, provider: xai,       model: "grok-4" }
     # frontier/gemini: { via: exeat, provider: gemini,    model: "<a Gemini model id from `planloop models`>" }
   fallback: []
-# Tools (optional). planloopd starts `trust: host` MCP servers itself, per run.
-# Memory writes always wait for you: `planloop approve tc_…` or `planloop deny tc_…`.
-# tools:
-#   mcp_servers:
-#     musterbook:  { command: "musterbook", args: ["mcp"], trust: host }
-#     hashmark: { command: "hashmark", args: ["mcp"], trust: host }   # DMG/Homebrew builds
-#   approvals: { "musterbook.memory.write": ask }   # allow | ask | deny; memory writes are always at least ask
-#   max_steps: 25
-#   approval_timeout_secs: 300
-#   toolsets: { mail: ["gmail.*"] }    # add or replace named sets; built in: files, web, exec, delegate, memory, ask, notify
-#   default_toolsets: [files, memory, ask, notify]   # what a run gets when it names none; absent: every tool
-# The model can always ask you a question (user.ask) or send you a message (user.notify); deny them under approvals.
-# Sandboxed work through exeat (socket ~/.exeat/exeat.sock or $EXEAT_SOCKET). No projects, no exeat.run tool.
-# exeat:
-#   projects: ["/Users/you/code/app"]
-#   default_agent: claude # exeat.run's coding agent when the request names none (Claude Code)
-#   tools: { project: "/Users/you/code/app" }   # exeat.read/write/edit/glob/grep/exec/web_fetch, run by `exeat mcp`
+# Tools. planloopd starts `trust: host` MCP servers itself, per run; `exeat.tools` runs in the sandbox.
+# Memory writes always wait for you. `planloop init` in another folder writes a config with the other options.
 """#
 
     /// Creates `home/config.yaml` with the default when it is missing. The file is created with
     /// `O_EXCL`, so a `config.yaml` that exists (even one written a moment ago) is never overwritten.
     @discardableResult
-    public static func ensureConfig(in home: URL, contents: String = defaultConfig) throws -> Outcome {
+    public static func ensureConfig(in home: URL) throws -> Outcome {
         let config = home.appendingPathComponent("config.yaml", isDirectory: false)
         if FileManager.default.fileExists(atPath: config.path) {
             return .alreadyPresent
         }
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let files = filesFolder(in: home)
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let contents = defaultConfig(files: files)
         let fd = open(config.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
         if fd < 0 {
             if errno == EEXIST { return .alreadyPresent }
