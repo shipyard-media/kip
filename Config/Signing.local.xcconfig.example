@@ -3,3 +3,6 @@ CODE_SIGN_STYLE = Automatic
 CODE_SIGN_IDENTITY = Apple Development
 DEVELOPMENT_TEAM = YOURTEAMID
 ENABLE_HARDENED_RUNTIME = YES
+
+// Notifications on a closed iPhone, once your team has an iCloud container for Kip (README).
+// #include "Notices.xcconfig"

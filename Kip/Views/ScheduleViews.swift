@@ -119,20 +119,19 @@ struct ScheduleCard: View {
     }
 }
 
-/// The ask itself, under a reminder's card.
-private struct NotificationOffer: View {
+/// The ask itself, under a reminder's card, or on iPhone and iPad under a request for your OK.
+struct NotificationOffer: View {
     @Environment(ChatStore.self) private var store
     @Environment(Notifications.self) private var notifications
     @Environment(\.openURL) private var openURL
     let offer: Notifications.Permission
+    var forRequests = false
 
     @State private var asking = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(offer == .denied
-                 ? "Notifications for Kip are turned off, so this will only show here in the conversation. Turn them on in Settings to be reminded on this device."
-                 : "To remind you on time, even when Kip is closed, Kip needs to send you notifications.")
+            Text(words)
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
@@ -165,6 +164,17 @@ private struct NotificationOffer: View {
             }
             .controlSize(.large)
         }
+    }
+
+    private var words: LocalizedStringKey {
+        if forRequests {
+            return offer == .denied
+                ? "Notifications for Kip are turned off. Turn them on in Settings to hear when Kip needs you or is done."
+                : "To tell you when it needs you or is done, even when Kip is closed, Kip needs to send you notifications."
+        }
+        return offer == .denied
+            ? "Notifications for Kip are turned off, so this will only show here in the conversation. Turn them on in Settings to be reminded on this device."
+            : "To remind you on time, even when Kip is closed, Kip needs to send you notifications."
     }
 }
 
@@ -371,14 +381,27 @@ struct RemindersSection: View {
             case .unknown:
                 EmptyView()
             }
+            NoticesProblem()
         } header: {
             Text("This Device")
         } footer: {
-            Text("With notifications on, this device rings for each reminder even when it can\u{2019}t reach your Mac.")
+            #if os(iOS)
+            if CloudNotices.isOn {
+                Text("With notifications on, this device rings for each reminder even when it can\u{2019}t reach your Mac, and when Kip needs you or is done.")
+            } else {
+                remindersFooter
+            }
+            #else
+            remindersFooter
+            #endif
         }
         .task {
             await notifications.refresh()
             await store.refreshSchedule()
         }
+    }
+
+    private var remindersFooter: Text {
+        Text("With notifications on, this device rings for each reminder even when it can\u{2019}t reach your Mac.")
     }
 }

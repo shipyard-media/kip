@@ -11,6 +11,11 @@ struct KipApp: App {
     @State private var dictation = DictationController()
     /// Notifications for reminders and scheduled tasks on this device.
     @State private var notifications = Notifications()
+    /// Tells your closed iPhone and iPad when Kip needs you or is done.
+    @State private var notices = DeviceNotices()
+    #if os(iOS)
+    @UIApplicationDelegateAdaptor(PhoneDelegate.self) private var phoneDelegate
+    #endif
     #if os(macOS)
     /// Opens pages the agent made, out of sight, so it knows they work before showing them.
     @State private var pageChecker = PageChecker()
@@ -31,6 +36,7 @@ struct KipApp: App {
                 .environment(network)
                 .environment(dictation)
                 .environment(notifications)
+                .environment(notices)
                 .environment(away)
                 #if os(macOS)
                 .environment(localServices)
@@ -46,6 +52,7 @@ struct KipApp: App {
                     network.attach(to: store)
                     dictation.attach(to: store, network: network)
                     notifications.attach(to: store, navigator: navigator)
+                    notices.attach(to: store, navigator: navigator)
                     store.start()
                     away.onLooked = { Task { await store.look() } }
                     Task { await away.returned(open: navigator.selectedConversation) { await store.lastLookedAnywhere() } }
@@ -84,6 +91,10 @@ struct KipApp: App {
                 // Opening a conversation takes the card away: you're looking again.
                 .onChange(of: navigator.selectedConversation) { _, conv in
                     if conv != nil { away.seen() }
+                    notices.looked()
+                }
+                .onChange(of: [store.isSetUp, notifications.permission == .allowed]) { _, _ in
+                    Task { await notices.refresh(notificationsAllowed: notifications.permission == .allowed) }
                 }
                 #if os(macOS)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
@@ -94,6 +105,7 @@ struct KipApp: App {
                     // On its way to the back it's inactive first, and only then in the background.
                     if old == .active { away.left() }
                     if phase == .active {
+                        notices.looked()
                         Task { await away.returned(open: navigator.selectedConversation) { await store.lastLookedAnywhere() } }
                         network.wake()
                         Task {
@@ -104,6 +116,7 @@ struct KipApp: App {
                             doctor.checkSoon()
                             #endif
                             await notifications.refresh()
+                            await notices.refresh(notificationsAllowed: notifications.permission == .allowed)
                             await store.refreshSchedule()
                             notifications.sync(from: store)
                         }
@@ -159,6 +172,7 @@ struct KipApp: App {
                 .environment(network)
                 .environment(dictation)
                 .environment(notifications)
+                .environment(notices)
                 .environment(localServices)
                 .environment(doctor)
         }
