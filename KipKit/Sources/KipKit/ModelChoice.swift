@@ -219,6 +219,8 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
     public var available: Bool
     /// Raw reason from the Mac when available is false.
     public var why: String?
+    /// The step that makes it available: "sign_in" or "add" (the agent isn't on the Mac yet).
+    public var needs: String?
     /// Picker grouping: subscription, API, or local.
     public var kind: ModelKind
     /// Where the Mac got this entry (config, discovered, subscription).
@@ -235,7 +237,7 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case agentDefault = "agent_default"
-        case alias, available, why, kind, source, via, agent, auth, group
+        case alias, available, why, needs, kind, source, via, agent, auth, group
         case modelID = "model"
         case name
         case provider = "provider_name"
@@ -250,6 +252,7 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
         provider: String? = nil,
         available: Bool = true,
         why: String? = nil,
+        needs: String? = nil,
         kind: ModelKind? = nil,
         source: ModelSource? = nil,
         via: String? = nil,
@@ -266,6 +269,7 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
         self.provider = provider
         self.available = available
         self.why = why
+        self.needs = needs
         self.source = source
         self.via = via
         self.providerSlug = providerSlug
@@ -293,6 +297,7 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
         provider = try c.decodeIfPresent(String.self, forKey: .provider)
         available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? true
         why = try c.decodeIfPresent(String.self, forKey: .why)
+        needs = try c.decodeIfPresent(String.self, forKey: .needs)
         via = try c.decodeIfPresent(String.self, forKey: .via)
         providerSlug = try c.decodeIfPresent(String.self, forKey: .providerSlug)
         agent = try c.decodeIfPresent(String.self, forKey: .agent)
@@ -380,6 +385,22 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
     /// Effective availability taking subscription auth rules into account.
     public var effectiveAvailable: Bool {
         kind == .subscription ? isSubscriptionAuthActive : available
+    }
+
+    /// The coding agent whose subscription this model runs on, such as "claude".
+    public var subscriptionAgentID: String? {
+        guard kind == .subscription else { return nil }
+        if let agent, !agent.isEmpty { return agent }
+        let parts = alias.split(separator: "/")
+        guard parts.first == "agent", parts.count >= 2 else { return nil }
+        return String(parts[1])
+    }
+
+    /// The agent to sign in to so this model can answer. Nil when it already can, or when
+    /// something else is missing.
+    public var signInAgentID: String? {
+        guard !effectiveAvailable, needs != "add" else { return nil }
+        return subscriptionAgentID
     }
 
     /// Plain-words explanation shown when this model is unavailable, with internal jargon removed.

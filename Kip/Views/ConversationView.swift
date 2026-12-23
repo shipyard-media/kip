@@ -183,6 +183,7 @@ struct ConversationView: View {
                     agentID: req.agent,
                     agentName: req.agentDisplayName,
                     preferredMethod: req.preferredMethodID,
+                    refused: true,
                     onSignedIn: {
                         Task { await store.retryAfterReauth(in: conv) }
                     }
@@ -261,14 +262,13 @@ struct ConversationView: View {
         guard let conv, var messages = store.messages[conv] else { return [] }
         let waiting = Set(store.approvals(in: conv).map(\.id))
         messages.removeAll { $0.kind == .question && waiting.contains($0.about ?? "") }
-        var lastReply: [String: Int] = [:]
         var lastText: [String: Int] = [:]
-        for (i, message) in messages.enumerated() where message.role == .assistant {
+        for (i, message) in messages.enumerated() where message.role == .assistant && message.kind != .stopped {
             guard let run = message.run else { continue }
-            lastReply[run] = i
             if ReplySegments.isReplyText(message), !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lastText[run] = i }
         }
         let newest = lastText.values.max()
+        let previewAnchors = ReplySegments.previewAnchors(messages)
         let live = store.activeRuns[conv]
         let lastSteeredIndex: Int? = live.flatMap { active in
             messages.lastIndex { $0.run == active && $0.role == .user && ($0.disposition == .steered || $0.steerState != nil) }
@@ -297,10 +297,10 @@ struct ConversationView: View {
                 rows.append(.time(date))
             }
             if let date = message.date { lastDate = date }
-            // Kip's side of a request starts with one line on what it did (unless deferred
-            // below a mid-run steer that hasn't produced a reply segment yet).
-            if let run = message.run, !worked.contains(run),
-               !(run == live && deferLiveWorkLine),
+            // Kip's side of a finished request starts with one line on what it did. While Kip is
+            // still working, its live line goes after the newest text instead: the footer draws
+            // it at the bottom, or it waits above a queued message or below a steer (kip#147).
+            if let run = message.run, !worked.contains(run), run != live,
                message.role == .assistant || !message.isBubble {
                 worked.insert(run)
                 let records = messages.compactMap { m -> Record? in
@@ -313,17 +313,9 @@ struct ConversationView: View {
             }
             // What you decided along the way is in that line.
             if !message.isBubble, let run = message.run {
-                if run == live && deferLiveWorkLine { continue }
+                if run == live { continue }
                 if worked.contains(run), rows.contains(where: { $0.id == "work-\(run)" }) {
                     continue
-                }
-            }
-            if let run = message.run, lastReply[run] == i {
-                for preview in store.previews(in: conv, run: run) {
-                    rows.append(.preview(preview))
-                }
-                for cart in store.carts(in: conv, run: run) {
-                    rows.append(.cart(cart))
                 }
             }
             let next = i + 1 < messages.count ? messages[i + 1] : nil
@@ -332,6 +324,16 @@ struct ConversationView: View {
             let finished = message.run != live && message.status != .streaming
             let actions = finished && message.run.map { lastText[$0] == i } == true
             rows.append(.message(message, bottomPadding: bottomPadding, actions: actions, latest: newest == i))
+            // What Kip made for a request comes right after its last reply, below the words
+            // about it, so it's in view at the end of the chat.
+            if let run = previewAnchors[i] {
+                for preview in store.previews(in: conv, run: run) {
+                    rows.append(.preview(preview))
+                }
+                for cart in store.carts(in: conv, run: run) {
+                    rows.append(.cart(cart))
+                }
+            }
             if deferLiveWorkLine, i == lastSteeredIndex, let live, !worked.contains(live) {
                 worked.insert(live)
                 let records = messages.compactMap { m -> Record? in
@@ -372,6 +374,9 @@ struct ConversationView: View {
             } else if message.isReminder {
                 ReminderLine(message: message)
                     .padding(.bottom, 16)
+            } else if message.kind == .stopped {
+                StoppedLine()
+                    .padding(.bottom, 10)
             } else if case .record(let record) = message.kind {
                 RecordLine(record: record)
                     .padding(.bottom, 10)
@@ -426,7 +431,7 @@ struct ConversationView: View {
                             work: store.work[conv] ?? []
                         )
                         ForEach(paths, id: \.self) { path in
-                            FallbackHTMLCard(path: path, run: message.run)
+                            FallbackHTMLCard(path: path, conv: conv, run: message.run)
                         }
                     }
                 }
@@ -481,6 +486,10 @@ struct ConversationView: View {
             ModelOfferCard(offer: offer)
                 .padding(.vertical, 6)
         }
+        ForEach(store.settingsOffers(in: conv)) { offer in
+            SettingsOfferCard(offer: offer)
+                .padding(.vertical, 6)
+        }
         ForEach(store.timedOut(in: conv)) { approval in
             TimedOutCard(approval: approval)
                 // Its own identity, so SwiftUI doesn't reuse the waiting card it replaces.
@@ -520,6 +529,7 @@ struct ConversationView: View {
             store.work[conv]?.count ?? 0,
             store.approvals(in: conv).count,
             store.modelOffers(in: conv).count,
+            store.settingsOffers(in: conv).count,
             store.timedOut(in: conv).count,
             store.reauthNeeded[conv] != nil ? 1 : 0,
         ]
@@ -663,6 +673,19 @@ private struct ConversationNaming: ViewModifier {
 
 /// What became of something that waited for you, kept where it happened in the conversation:
 /// one centered line, the way Messages notes a change to a group.
+/// Where a reply you stopped ended (kip#149). The text that had arrived stays above it.
+struct StoppedLine: View {
+    var body: some View {
+        Label("Stopped", systemImage: "stop.circle")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 2)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(Text("Reply stopped"))
+    }
+}
+
 struct RecordLine: View {
     let record: Record
     /// In a work line's list of steps, lined up with them instead of centered.
@@ -740,6 +763,8 @@ struct RunErrorCard: View {
     let error: String
     let conv: String
 
+    private var retryHelps: Bool { AgentWords.canRetry(error) }
+
     @State private var showingDetails = false
 
     var body: some View {
@@ -750,27 +775,30 @@ struct RunErrorCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Kip couldn\u{2019}t finish that")
                         .font(.subheadline.weight(.semibold))
-                    Text("You can send it again, or say it a different way.")
+                    // What happened and what to do, when sending it again wouldn't help (kip#146).
+                    Text(retryHelps ? String(localized: "You can send it again, or say it a different way.") : error)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
             HStack(spacing: 12) {
-                if let run = lastRequestRun {
+                if retryHelps, let run = lastRequestRun {
                     Button("Try Again") {
                         Task { await store.tryAgain(run: run, in: conv) }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
+                if retryHelps {
                 Button(showingDetails ? "Hide Details" : "Details") {
                     withAnimation(.snappy) { showingDetails.toggle() }
                 }
                 .buttonStyle(.borderless)
                 .font(.footnote)
+                }
             }
             .padding(.leading, 28)
-            if showingDetails {
+            if showingDetails && retryHelps {
                 Text(error)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -801,6 +829,7 @@ struct RunErrorCard: View {
 private struct FallbackHTMLCard: View {
     @Environment(ChatStore.self) private var store
     let path: String
+    let conv: String
     let run: String?
 
     @State private var preview: AgentPreview?
@@ -821,7 +850,7 @@ private struct FallbackHTMLCard: View {
                 preview = nil
             }
             guard preview == nil else { return }
-            guard var verified = await store.verifyHTMLPath(path) else { return }
+            guard var verified = await store.verifyHTMLPath(path, in: conv) else { return }
             verified.run = run
             preview = verified
         }

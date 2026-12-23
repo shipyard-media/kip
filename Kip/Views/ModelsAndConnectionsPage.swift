@@ -15,6 +15,7 @@ struct ModelsAndConnectionsPage: View {
             DefaultModelSection()
             ConnectionsSection(github: $github, signIn: $gitHubSignIn)
             AppleConnectionsSection(status: $apple)
+            ConnectorsSection()
         }
         .gitHubCodeSheet(signIn: $gitHubSignIn, github: $github)
         .navigationTitle("Models & Connections")

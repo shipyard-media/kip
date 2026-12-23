@@ -8,7 +8,8 @@ import UIKit
 #endif
 
 /// How Kip's viewer gets files from the project folder on your Mac (or a single HTML
-/// attachment): pages ask for `kip-preview://files/…` or `kip-preview://attachment/…`, and
+/// attachment): pages ask for `kip-preview://files/…`, `kip-preview://chat-…/…` for a
+/// conversation's own folder, or `kip-preview://attachment/…`, and
 /// this fetches bytes over Kip's own connection with this device's token. The token never
 /// appears in an address, so the page can't see or keep it.
 @MainActor
@@ -67,8 +68,8 @@ final class ProjectFileSchemeHandler: NSObject, WKURLSchemeHandler {
         }
 
         switch route {
-        case .project(let path):
-            if let entryURL, case .attachment = PreviewURL.route(of: entryURL) {
+        case .project(let path, let conv):
+            if let entryURL, let entry = PreviewURL.route(of: entryURL), !entry.sharesFolder(with: route) {
                 respond(task, url: url, status: 404, headers: ["Content-Type": "text/plain; charset=utf-8"], body: Data(), includeBody: false)
                 return
             }
@@ -79,7 +80,7 @@ final class ProjectFileSchemeHandler: NSObject, WKURLSchemeHandler {
                 guard let self else { return }
                 let result: Result<ProjectFile, Error>
                 do {
-                    result = .success(try await store.projectFile(path, range: range))
+                    result = .success(try await store.projectFile(path, in: conv, range: range))
                 } catch {
                     result = .failure(error)
                 }
@@ -418,14 +419,7 @@ struct ProjectWebView {
                   let entryRoute = PreviewURL.route(of: entryURL) else {
                 return false
             }
-            switch (entryRoute, targetRoute) {
-            case (.project, .project):
-                return true
-            case (.attachment, .attachment):
-                return entryRoute == targetRoute
-            case (.project, .attachment), (.attachment, .project):
-                return false
-            }
+            return entryRoute.sharesFolder(with: targetRoute)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {

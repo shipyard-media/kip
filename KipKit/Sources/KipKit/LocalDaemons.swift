@@ -30,9 +30,9 @@ public enum DaemonKind: String, CaseIterable, Sendable, Hashable, Identifiable, 
     /// Plain-English label shown in the details view.
     public var displayName: String {
         switch self {
-        case .exeat: return "Sandbox"
+        case .exeat: return "Workspace"
         case .musterbook: return "Memory"
-        case .planloopd: return "Agent"
+        case .planloopd: return "Assistant"
         }
     }
 
@@ -102,9 +102,13 @@ public enum DaemonState: Equatable, Sendable {
 /// One plain-English summary across all three local helpers.
 public struct LocalServicesStatus: Equatable, Sendable {
     public let states: [DaemonKind: DaemonState]
+    /// Kip is restarting all of them (Restart Services, the Doctor): until each answers again,
+    /// they're restarting, not running, even while an old one is still on its way out (kip#150).
+    public let restarting: Bool
 
-    public init(states: [DaemonKind: DaemonState]) {
+    public init(states: [DaemonKind: DaemonState], restarting: Bool = false) {
         self.states = states
+        self.restarting = restarting
     }
 
     public static var stopped: LocalServicesStatus {
@@ -124,11 +128,11 @@ public struct LocalServicesStatus: Equatable, Sendable {
     }
 
     public var isHealthy: Bool {
-        orderedStates.allSatisfy { $0.1.isRunning }
+        !restarting && orderedStates.allSatisfy { $0.1.isRunning }
     }
 
     public var isBusy: Bool {
-        orderedStates.contains { $0.1.isBusy }
+        restarting || orderedStates.contains { $0.1.isBusy }
     }
 
     public var hasProblem: Bool {
@@ -142,6 +146,9 @@ public struct LocalServicesStatus: Equatable, Sendable {
     /// One plain-English headline for Settings.
     public var headline: String {
         if isHealthy { return "Running" }
+        if restarting || orderedStates.contains(where: { if case .restarting = $0.1 { return true }; return false }) {
+            return "Restarting\u{2026}"
+        }
         if isBusy { return "Starting\u{2026}" }
         if hasProblem { return "Needs attention" }
         if isAllStopped { return "Off" }
@@ -160,6 +167,9 @@ public struct LocalServicesStatus: Equatable, Sendable {
             }
             return "Kip is running your Mac\u{2019}s background services and will restart them automatically if one stops."
         }
+        if restarting {
+            return "Restarting your Mac\u{2019}s background services\u{2026}"
+        }
         if isBusy {
             if let restarting = orderedStates.first(where: { if case .restarting = $0.1 { return true }; return false }) {
                 return "Restarting \(restarting.0.displayName.lowercased()) automatically\u{2026}"
@@ -167,9 +177,13 @@ public struct LocalServicesStatus: Equatable, Sendable {
             return "Starting your Mac\u{2019}s background services\u{2026}"
         }
         if let firstProblem = orderedStates.first(where: { $0.1.hasProblem }) {
+            // Plain words only: the reason names Kip's helpers and goes to the Doctor's
+            // diagnostics, never into Settings.
             switch firstProblem.1 {
-            case .unavailable(let reason), .failed(let reason):
-                return "\(firstProblem.0.displayName): \(reason)"
+            case .unavailable:
+                return "\(firstProblem.0.displayName) is missing from this copy of Kip. Open Doctor to see how to fix it."
+            case .failed:
+                return "\(firstProblem.0.displayName) isn\u{2019}t running. Open Doctor to fix it."
             default:
                 break
             }
@@ -493,6 +507,16 @@ public protocol DaemonProcessInspecting: Sendable {
     func isProcessMatching(pid: Int32, expectedCommandTokens: [String]) async -> Bool
     /// True when any live process on this Mac has a command line containing every expected token.
     func hasRunningProcess(matchingCommandTokens: [String]) async -> Bool
+    /// Like `hasRunningProcess(matchingCommandTokens:)`, and the command line also passes
+    /// `--root <rootArgument>` (or `--root=<rootArgument>`).
+    func hasRunningProcess(matchingCommandTokens: [String], rootArgument: String) async -> Bool
+}
+
+public extension DaemonProcessInspecting {
+    /// Test doubles that only know tokens: match on the tokens alone.
+    func hasRunningProcess(matchingCommandTokens: [String], rootArgument: String) async -> Bool {
+        await hasRunningProcess(matchingCommandTokens: matchingCommandTokens)
+    }
 }
 
 /// Production process inspector backed by /bin/ps run off the main actor (no shell).
@@ -525,6 +549,42 @@ public struct LiveDaemonProcessInspector: DaemonProcessInspecting {
             }
             return false
         }.value
+    }
+
+    public func hasRunningProcess(matchingCommandTokens: [String], rootArgument: String) async -> Bool {
+        return await Task.detached(priority: .utility) {
+            guard let output = Self.runPS(arguments: ["-eo", "command="]) else {
+                return false
+            }
+            for rawLine in output.split(whereSeparator: \.isNewline) {
+                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if Self.commandLine(line, matches: matchingCommandTokens),
+                   Self.commandLine(line, passesRoot: rootArgument) {
+                    return true
+                }
+            }
+            return false
+        }.value
+    }
+
+    /// True when the command line passes `--root <path>` or `--root=<path>` for this exact
+    /// folder (a trailing slash aside). Checked on the text, so a folder with spaces still
+    /// matches.
+    public static func commandLine(_ line: String, passesRoot root: String) -> Bool {
+        var wanted = root
+        while wanted.count > 1, wanted.hasSuffix("/") { wanted.removeLast() }
+        guard !wanted.isEmpty else { return false }
+        for form in ["--root \(wanted)", "--root=\(wanted)", "--root \(wanted)/", "--root=\(wanted)/"] {
+            var search = line[...]
+            while let found = search.range(of: form) {
+                let after = found.upperBound
+                if after == line.endIndex || line[after] == " " || line[after] == "\t" {
+                    return true
+                }
+                search = line[after...]
+            }
+        }
+        return false
     }
 
     /// Matches a command line on whole whitespace-separated tokens: the executable's file name
@@ -614,8 +674,13 @@ public struct LiveDaemonHealthProbe: DaemonHealthProbing {
                     return true
                 }
             }
-            // Also detect an externally started musterbook watch with no Kip PID file.
-            return await processInspector.hasRunningProcess(matchingCommandTokens: ["musterbook", "watch"])
+            // Also adopt a musterbook watch started outside Kip, but only one watching Kip's own
+            // memory folder: a stray or test watcher of another folder must not stand in for it,
+            // or notes saved in Kip's folder would go unindexed.
+            return await processInspector.hasRunningProcess(
+                matchingCommandTokens: ["musterbook", "watch"],
+                rootArgument: configuration.musterbookHome.path
+            )
         }
     }
 
@@ -925,11 +990,23 @@ public struct LiveDaemonProcessLauncher: DaemonProcessLaunching {
 @Observable
 @MainActor
 public final class LocalDaemonManager {
-    public private(set) var states: [DaemonKind: DaemonState]
+    public private(set) var states: [DaemonKind: DaemonState] {
+        didSet { noteServicesComingUp() }
+    }
     public private(set) var lastUpdated: Date?
+    /// Restart Services (or the Doctor) is under way: from the press until it's done.
+    public private(set) var isRestarting = false {
+        didSet { noteServicesComingUp() }
+    }
 
     public var status: LocalServicesStatus {
-        LocalServicesStatus(states: states)
+        LocalServicesStatus(states: states, restarting: isRestarting)
+    }
+
+    /// While Kip itself starts or restarts the helpers, not reaching the agent on this Mac is
+    /// expected: Kip says it's reconnecting, not to quit (kip#150).
+    private func noteServicesComingUp() {
+        LocalServicesActivity.comingUp = isRestarting || states.values.contains { $0.isBusy }
     }
 
     public let configuration: DaemonConfiguration
@@ -947,6 +1024,11 @@ public final class LocalDaemonManager {
 
     private var activeLaunches: [DaemonKind: ManagedLaunch] = [:]
     private var loadedExeatPolicies: [URL] = []
+    /// The sandbox wouldn't start with its companion policies (one disagrees with the main
+    /// policy, exeat#59), so it runs with the main policy alone until the next restart.
+    private var exeatWithoutCompanions = false
+    /// Companion policies (like `agy.yaml`) left out of the running sandbox, by file name.
+    public private(set) var exeatPoliciesLeftOut: [String] = []
     private var restartTasks: [DaemonKind: (id: UUID, task: Task<Void, Never>)] = [:]
     private var stabilityTasks: [DaemonKind: Task<Void, Never>] = [:]
     private var restartAttempts: [DaemonKind: Int] = [:]
@@ -1069,11 +1151,10 @@ public final class LocalDaemonManager {
         guard !isTerminating, isActive else { return }
         guard case .running(ownership: .managed) = states[.exeat] else { return }
         guard let executable = locator.locate(.exeat) else { return }
-        let result = ExeatPlanloopPolicy.prepareMultiPolicy(
-            stateDir: configuration.exeatStateDir,
-            executable: executable
-        )
-        guard case .ready(let target) = result else { return }
+        let result = await Self.prepareExeatPolicies(stateDir: configuration.exeatStateDir, executable: executable)
+        guard !isTerminating, isActive, case .running(ownership: .managed) = states[.exeat] else { return }
+        guard case .ready(let prepared) = result else { return }
+        let target = usableExeatPolicies(prepared)
         let targetPaths = target.map { $0.standardizedFileURL.path }
         let currentPaths = loadedExeatPolicies.map { $0.standardizedFileURL.path }
         guard targetPaths != currentPaths else { return }
@@ -1094,7 +1175,11 @@ public final class LocalDaemonManager {
 
     /// Restarts Kip-managed helpers and re-probes any external ones.
     public func restartAll() async {
-        guard !isTerminating else { return }
+        guard !isTerminating, !isRestarting else { return }
+        isRestarting = true
+        defer { isRestarting = false }
+        // A restart tries the companion policies again; they may agree by now.
+        exeatWithoutCompanions = false
         let generationBeforeStop = lifecycleGeneration
         await stopAll()
         // If quit (stopAllSynchronously) or another stop/start happened while stopping, don't
@@ -1246,11 +1331,11 @@ public final class LocalDaemonManager {
         if kind == .exeat {
             // Fail closed: without --policy the daemon would load the person's own claude.yaml,
             // so if no safe policy can be prepared, exeat is not started at all.
-            switch ExeatPlanloopPolicy.prepareMultiPolicy(
-                stateDir: configuration.exeatStateDir,
-                executable: executable
-            ) {
-            case .ready(let urls):
+            let prepared = await Self.prepareExeatPolicies(stateDir: configuration.exeatStateDir, executable: executable)
+            guard isCurrentGeneration(generation) else { return }
+            switch prepared {
+            case .ready(let prepared):
+                let urls = usableExeatPolicies(prepared)
                 exeatPolicies = urls
                 loadedExeatPolicies = urls
             case .failed(let reason):
@@ -1435,6 +1520,35 @@ public final class LocalDaemonManager {
         }
     }
 
+    /// The sandbox exited before it ever answered while it had companion policies: one of them
+    /// most likely disagrees with the main policy, and exeat refuses the whole set (exeat#59).
+    /// The next start leaves them out, so the workspace runs.
+    nonisolated static func shouldDropCompanions(loadedPolicyCount: Int, stateWhenItExited: DaemonState, alreadyDropped: Bool) -> Bool {
+        guard !alreadyDropped, loadedPolicyCount > 1 else { return false }
+        return stateWhenItExited == .starting
+    }
+
+    /// The prepared policies, or only the main one while the companions are left out.
+    /// Checks the policies exeat will load. That runs exeat itself (with 5 to 10 second
+    /// timeouts), so it runs off the main actor: a slow exeat never freezes Kip's window (kip#115).
+    private nonisolated static func prepareExeatPolicies(
+        stateDir: URL,
+        executable: URL
+    ) async -> ExeatPlanloopPolicy.MultiPolicyPreparationResult {
+        await Task.detached(priority: .userInitiated) {
+            ExeatPlanloopPolicy.prepareMultiPolicy(stateDir: stateDir, executable: executable)
+        }.value
+    }
+
+    private func usableExeatPolicies(_ prepared: [URL]) -> [URL] {
+        guard exeatWithoutCompanions, prepared.count > 1 else {
+            exeatPoliciesLeftOut = []
+            return prepared
+        }
+        exeatPoliciesLeftOut = prepared.dropFirst().map(\.lastPathComponent)
+        return [prepared[0]]
+    }
+
     private func handleProcessTermination(kind: DaemonKind, launchID: UUID, exitStatus: Int32) {
         // Ignore late exit callbacks from superseded or already-stopped launches.
         guard let current = activeLaunches[kind], current.id == launchID else { return }
@@ -1444,7 +1558,16 @@ public final class LocalDaemonManager {
         }
         let generation = current.generation
         activeLaunches.removeValue(forKey: kind)
-        if kind == .exeat { loadedExeatPolicies = [] }
+        if kind == .exeat {
+            if Self.shouldDropCompanions(
+                loadedPolicyCount: loadedExeatPolicies.count,
+                stateWhenItExited: states[kind] ?? .stopped,
+                alreadyDropped: exeatWithoutCompanions
+            ) {
+                exeatWithoutCompanions = true
+            }
+            loadedExeatPolicies = []
+        }
         stabilityTasks.removeValue(forKey: kind)?.cancel()
         removePIDFile(for: kind, ownedBy: current.handle.processIdentifier)
 

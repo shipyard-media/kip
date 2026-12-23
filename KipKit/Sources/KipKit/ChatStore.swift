@@ -26,6 +26,9 @@ public final class ChatStore {
     /// doesn't mark a message queued after its run has already started or finished.
     @ObservationIgnored private var startedRuns: Set<String> = []
     @ObservationIgnored private var endedRuns: Set<String> = []
+    /// Runs that ended because an agent wasn't signed in. Getting one back for a message sent
+    /// again means it wasn't really sent again.
+    @ObservationIgnored private var refusedRuns: Set<String> = []
     /// Runs seen waiting behind another run (a queued event, a queued receipt, or history's
     /// queued list). When one of these starts, it is a follow-up being promoted, not a new send.
     @ObservationIgnored private var queuedRuns: Set<String> = []
@@ -57,6 +60,11 @@ public final class ChatStore {
     private var profileRevision = 0
     /// Today's model use and the daily limit, once Settings or a limit card has read it.
     public private(set) var usage: UsageSummary?
+    /// Kip on the Mac's latest Doctor report, as other devices see it.
+    public private(set) var doctorReport: DoctorReport?
+    /// On the Mac: another device asked for a Doctor fix (request id, fix id). Set by Kip on
+    /// the Mac, which runs it and says so in its next report.
+    @ObservationIgnored public var onDoctorFixRequested: (@MainActor (String, String) -> Void)?
     /// Pending approvals and questions, oldest first.
     public private(set) var approvals: [Approval] = []
     /// Runs currently stopping (`Stop` tapped or `cancelling` event received).
@@ -125,6 +133,12 @@ public final class ChatStore {
     public private(set) var codingAgentsCache: CodingAgentList?
     /// Switch cards the agent offered, by conversation, until you tap Switch or Not Now.
     public private(set) var modelOffers: [String: [ModelOffer]] = [:]
+    /// Settings cards Kip offered, by conversation, until you tap Not Now or put a changed
+    /// card away.
+    public private(set) var settingsOffers: [String: [SettingsOffer]] = [:]
+    /// Goes up when the default coding agent changed from a settings card, so Settings reads
+    /// the agents again.
+    public private(set) var codingAgentsRevision = 0
     /// The model picked for a new message before it's sent. nil: the default.
     public var newMessageModel: String?
     /// Reminders and scheduled tasks: those waiting, soonest first, then those that ended this
@@ -294,6 +308,7 @@ public final class ChatStore {
         agentStreamedMessages = []
         startedRuns = []
         endedRuns = []
+        refusedRuns = []
         queuedRuns = []
         activeRuns = [:]
         activity = [:]
@@ -303,6 +318,7 @@ public final class ChatStore {
         work = [:]
         plans = [:]
         modelOffers = [:]
+        settingsOffers = [:]
         resetTransientState()
         // The previous Mac's reminders: its list, and whether it was read.
         pairing += 1
@@ -361,6 +377,22 @@ public final class ChatStore {
         try await service.removeAllowedSoftware(kind)
     }
 
+    // MARK: Connectors
+
+    /// Online services the agent can use. Throws when your Mac doesn't know about them yet,
+    /// which is how Settings knows to leave the section out.
+    public func connectors() async throws -> [Connector] {
+        try await connected().connectors()
+    }
+
+    public func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] {
+        try await connected().saveConnector(name: name, url: url, token: token)
+    }
+
+    public func removeConnector(_ name: String) async throws -> [Connector] {
+        try await connected().removeConnector(name)
+    }
+
     // MARK: Connections
 
     /// GitHub as your Mac sees it. Throws when your Mac doesn't know about connections yet,
@@ -383,6 +415,26 @@ public final class ChatStore {
 
     public func refreshGitHubRepositories() async throws -> GitHubConnection {
         try await connected().refreshGitHubRepositories()
+    }
+
+    public func google() async throws -> GoogleConnection {
+        try await connected().google()
+    }
+
+    public func startGoogleSignIn() async throws -> GoogleConnection {
+        try await connected().startGoogleSignIn()
+    }
+
+    public func finishGoogleSignIn(callback: URL) async throws -> GoogleConnection {
+        try await connected().finishGoogleSignIn(callback: callback)
+    }
+
+    public func cancelGoogleSignIn() async throws -> GoogleConnection {
+        try await connected().cancelGoogleSignIn()
+    }
+
+    public func disconnectGoogle() async throws -> GoogleConnection {
+        try await connected().disconnectGoogle()
     }
 
     /// Apple Contacts, Notes and Reminders on your Mac. Throws when your Mac doesn't know them
@@ -520,6 +572,7 @@ public final class ChatStore {
         agentStreamedMessages = []
         startedRuns = []
         endedRuns = []
+        refusedRuns = []
         queuedRuns = []
         activityAgent = [:]
         runErrors = [:]
@@ -527,6 +580,7 @@ public final class ChatStore {
         work = [:]
         plans = [:]
         modelOffers = [:]
+        settingsOffers = [:]
         resetTransientState()
         pairing += 1
         scheduled = []
@@ -671,6 +725,38 @@ public final class ChatStore {
         agent = health
     }
 
+    // MARK: Doctor
+
+    /// Your Mac's agent passes Kip on the Mac's Doctor report to this device.
+    public var canDoctor: Bool {
+        agent?.capabilities.contains("doctor") == true
+    }
+
+    /// Reads the Mac's Doctor report again. Quiet when it can't: the Doctor shows what it last
+    /// knew.
+    public func refreshDoctor() async {
+        guard let service, canDoctor else { return }
+        let generation = pairing
+        guard let snapshot = try? await service.doctor(), generation == pairing else { return }
+        doctorReport = snapshot.report
+    }
+
+    /// Asks Kip on the Mac to run one of its Doctor's fixes.
+    public func requestDoctorFix(_ fix: DoctorFix) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.requestDoctorFix(fix.id)
+    }
+
+    /// Kip on the Mac hands its report to its own agent, for other devices. Returns the fixes
+    /// other devices asked for that the Mac hasn't run yet, or nil when it couldn't.
+    @discardableResult
+    public func publishDoctor(_ report: DoctorReport, handled: [String] = []) async -> [DoctorSnapshot.Request]? {
+        guard let service, canDoctor else { return nil }
+        guard let snapshot = try? await service.publishDoctor(report, handled: handled) else { return nil }
+        doctorReport = snapshot.report ?? report
+        return snapshot.pending
+    }
+
     public var canManageUsage: Bool {
         agent?.capabilities.contains("usage_limit") == true
     }
@@ -731,65 +817,54 @@ public final class ChatStore {
         await deliver(again.id, in: conv, mode: .auto)
     }
 
-    /// Refreshes available models and retries the turn blocked by reauthNeeded[conv].
+    /// You signed in: sends the message that was waiting for it, once, without asking.
     ///
-    /// Only a message that never reached your Mac (a sync 409, left as failed) is sent
-    /// again. A turn that failed mid-run (async SSE error) was already saved by your Mac, so
-    /// sending it again would add a duplicate turn; instead its bubble becomes Not Delivered
-    /// so you can tap Try Again yourself. If the blocked turn can't be found, nothing is
-    /// re-sent. reauthNeeded[conv] is only cleared once the retry is committed, or once you
-    /// have moved on by sending something newer, so an aborted retry never hides the card.
-    public func retryAfterReauth(in conv: String) async {
-        let conv = resolvedConversationID(conv)
+    /// The message may never have reached your Mac (a sync 409, left as failed), or your Mac
+    /// may have saved it and then stopped its run at the sign-in. Both go out again under the
+    /// same `clientMessageID`, so your Mac shows it as one message. If the blocked message
+    /// can't be found, nothing is sent. reauthNeeded[conv] is only cleared once the message is
+    /// on its way, or once you have moved on by sending something newer, so the card never
+    /// goes away with the message still unsent.
+    public func retryAfterReauth(in started: String) async {
+        var conv = resolvedConversationID(started)
         guard let req = reauthNeeded[conv] else { return }
-
-        let snapshotIDs = (messages[conv] ?? []).map(\.id)
-        let list = messages[conv] ?? []
-        let target: ChatMessage?
-        if let messageID = req.messageID {
-            target = list.first { $0.id == messageID && $0.role == .user }
-        } else if let run = req.run {
-            target = request(for: run, in: conv)
-        } else {
-            target = nil
+        func blocked(in list: [ChatMessage]) -> ChatMessage? {
+            if let messageID = req.messageID {
+                return list.first { $0.id == messageID && $0.role == .user }
+            }
+            guard let run = req.run else { return nil }
+            return list.first {
+                $0.run == run && $0.role == .user && $0.kind == .message
+                    && $0.disposition != .steered && $0.disposition != .stopped
+            }
         }
+        let before = messages[conv] ?? []
 
         await refreshModels()
 
-        guard resolvedConversationID(conv) == conv else { return }
+        // A new conversation can get its real id while the models load.
+        conv = resolvedConversationID(conv)
         guard reauthNeeded[conv] == req else { return }
-        guard let target,
-              let currentMessages = messages[conv],
-              currentMessages.map(\.id) == snapshotIDs,
-              let current = currentMessages.first(where: { $0.id == target.id }) else {
-            // Couldn't find the blocked turn, or a newer message arrived while refreshing.
-            // If you sent something newer yourself, you've moved on: hide the card.
-            if let target,
-               let currentMessages = messages[conv],
-               let i = currentMessages.firstIndex(where: { $0.id == target.id }),
-               currentMessages[(i + 1)...].contains(where: { $0.role == .user }) {
-                reauthNeeded[conv] = nil
-            } else if target == nil,
-                      let currentMessages = messages[conv],
-                      currentMessages.map(\.id) != snapshotIDs {
-                reauthNeeded[conv] = nil
-            }
+        let list = messages[conv] ?? []
+        guard let target = blocked(in: list) else {
+            if list.map(\.id) != before.map(\.id) { reauthNeeded[conv] = nil }
             return
         }
-
-        if case .failed = current.status {
+        // You sent something newer yourself, so you've moved on: hide the card.
+        if let i = list.firstIndex(where: { $0.id == target.id }),
+           list[(i + 1)...].contains(where: { $0.role == .user }) {
             reauthNeeded[conv] = nil
-            runErrors[conv] = nil
-            await retry(current, in: conv)
             return
         }
 
-        // Already saved by your Mac (async SSE failure): don't re-POST automatically.
+        if case .failed = target.status {} else {
+            update(target.id, in: conv) {
+                $0.status = .failed(String(localized: "Signed in. Tap Try Again to send this again."))
+            }
+        }
         reauthNeeded[conv] = nil
         runErrors[conv] = nil
-        update(current.id, in: conv) {
-            $0.status = .failed(String(localized: "Signed in. Tap Try Again to send this again."))
-        }
+        await retry(target, in: conv)
     }
 
     /// Reloads the models your Mac can answer with.
@@ -809,6 +884,78 @@ public final class ChatStore {
 
     public func modelOffers(in conv: String) -> [ModelOffer] {
         modelOffers[conv] ?? []
+    }
+
+    // MARK: Settings cards
+
+    public func settingsOffers(in conv: String) -> [SettingsOffer] {
+        settingsOffers[conv] ?? []
+    }
+
+    /// Change on Kip's settings card: your Mac applies what it offered and says what changed.
+    /// The settings themselves update as they do from Settings, on every paired device.
+    public func accept(_ offer: SettingsOffer) async {
+        guard let service,
+              let current = settingsOffers[offer.conv]?.first(where: { $0.id == offer.id }),
+              current.state != .changing, !current.isSettled else { return }
+        setState(of: offer, to: .changing)
+        do {
+            let result = try await service.applySettingsOffer(offer.id, in: offer.conv)
+            settled(offer.conv, offer.id, result)
+        } catch {
+            refused(offer, error)
+        }
+    }
+
+    /// Not Now on Kip's settings card, or Done on one that's finished. Every device puts it away.
+    public func dismiss(_ offer: SettingsOffer) async {
+        let current = settingsOffers[offer.conv]?.first(where: { $0.id == offer.id }) ?? offer
+        settingsOffers[offer.conv]?.removeAll { $0.id == offer.id }
+        guard !current.isSettled, let service else { return }
+        try? await service.dismissSettingsOffer(offer.id, in: offer.conv)
+    }
+
+    /// A card that finished never goes back: a late error or a second answer leaves it be.
+    private func setState(of offer: SettingsOffer, to state: SettingsOffer.State) {
+        guard let i = settingsOffers[offer.conv]?.firstIndex(where: { $0.id == offer.id }),
+              settingsOffers[offer.conv]?[i].isSettled == false else { return }
+        settingsOffers[offer.conv]?[i].state = state
+    }
+
+    /// What your Mac's refusal means for the card. Another device changed it first: it's
+    /// changed. Put away, too old, gone or left part way: it can't be used. Anything else
+    /// (a setting that no longer fits, your Mac out of reach) can be tried again.
+    private func refused(_ offer: SettingsOffer, _ error: Error) {
+        let why = message(for: error)
+        guard case AgentError.server(let status, let text) = error else {
+            setState(of: offer, to: .failed(why))
+            return
+        }
+        switch status {
+        case 409 where text.contains("changed already"):
+            setState(of: offer, to: .changed)
+        case 409 where text.contains("stopped part way"), 404, 410:
+            setState(of: offer, to: .unavailable(why))
+        default:
+            setState(of: offer, to: .failed(why))
+        }
+    }
+
+    /// What Change did, from this device's tap or another's.
+    private func settled(_ conv: String, _ id: String, _ result: SettingsOfferResult) {
+        if result.changes.contains(where: { $0.setting == "default_coding_agent" }) {
+            codingAgentsRevision += 1
+        }
+        guard let i = settingsOffers[conv]?.firstIndex(where: { $0.id == id }) else { return }
+        settingsOffers[conv]?[i].landed.formUnion(result.changes.map(\.setting))
+        guard settingsOffers[conv]?[i].isSettled == false else { return }
+        if result.ok {
+            settingsOffers[conv]?[i].state = .changed
+        } else {
+            // Try Again applies only what hasn't changed yet; the card keeps every setting.
+            let why = result.error ?? String(localized: "These settings couldn't be changed.")
+            settingsOffers[conv]?[i].state = .failed(why)
+        }
     }
 
     private func loadModels() async {
@@ -1406,14 +1553,28 @@ public final class ChatStore {
                 try await uploadAttachments(localItems, for: id, in: conv, into: &uploadedIDs, using: service)
             }
             let ids = uploadedIDs.compactMap { $0 }
-            let receipt = try await service.sendMessage(
+            var clientMessageID = local.clientMessageID
+            var receipt = try await service.sendMessage(
                 local.text,
                 attachments: ids,
-                clientMessageID: local.clientMessageID,
+                clientMessageID: clientMessageID,
                 mode: mode,
                 to: conv
             )
-            applyReceipt(receipt, to: id, in: conv, clientMessageID: local.clientMessageID)
+            if refusedRuns.contains(receipt.run) {
+                // Your Mac answered with the run it stopped at the sign-in, so nothing is
+                // running and no reply would come. A new id makes it a new message.
+                clientMessageID = UUID().uuidString.lowercased()
+                update(id, in: conv) { $0.clientMessageID = clientMessageID }
+                receipt = try await service.sendMessage(
+                    local.text,
+                    attachments: ids,
+                    clientMessageID: clientMessageID,
+                    mode: mode,
+                    to: conv
+                )
+            }
+            applyReceipt(receipt, to: id, in: conv, clientMessageID: clientMessageID)
         } catch {
             clearSlowSending(for: id)
             if case AgentError.subscriptionSignInRequired(let agent, let raw) = error {
@@ -2076,6 +2237,7 @@ public final class ChatStore {
         previews[conv] = nil
         carts[conv] = nil
         modelOffers[conv] = nil
+        settingsOffers[conv] = nil
         work[conv] = nil
         assets[conv] = nil
         derivedAssets.remove(conv)
@@ -2101,6 +2263,7 @@ public final class ChatStore {
         promotingQueuedRuns = []
         cancellingQueuedRuns = []
         pendingInterruptRuns = []
+        doctorReport = nil
     }
 
     private func scheduleSlowSending(for id: String, in conv: String) {
@@ -2228,21 +2391,22 @@ public final class ChatStore {
         return try await service.cartHandoff(cart.id, in: conv)
     }
 
-    public func projectFile(_ path: String, range: String? = nil) async throws -> ProjectFile {
+    /// A file from a conversation's folder, or from the shared one when `conv` is nil.
+    public func projectFile(_ path: String, in conv: String?, range: String? = nil) async throws -> ProjectFile {
         guard let service else { throw AgentError.notConnected }
-        return try await service.projectFile(path, range: range)
+        return try await service.projectFile(path, in: conv, range: range)
     }
 
     /// The HTML document bytes for sharing or saving a standalone copy.
     public func htmlBytes(for preview: AgentPreview) async throws -> Data {
         switch preview.source {
         case .project:
-            let file = try await projectFile(preview.path)
+            let file = try await projectFile(preview.path, in: preview.conv)
             if let problem = file.problem { throw PreviewProblemError(message: problem) }
             return file.data
         case .attachment(let conv, let attID, _, let projectPath):
             if let projectPath,
-               let file = try? await projectFile(projectPath),
+               let file = try? await projectFile(projectPath, in: conv),
                file.problem == nil {
                 return file.data
             }
@@ -2255,25 +2419,25 @@ public final class ChatStore {
         let data = try await htmlBytes(for: preview)
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("Previews", isDirectory: true)
-            .appendingPathComponent(Self.safePreviewID(preview.id), isDirectory: true)
+            .appendingPathComponent(Self.safePreviewID(preview.cacheKey), isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent(preview.exportFileName, isDirectory: false)
         try data.write(to: url, options: .atomic)
         return url
     }
 
-    /// Reads `<title>` from the page's head (first 16 KB for project files), cached by preview id.
+    /// Reads `<title>` from the page's head (first 16 KB for project files), cached by preview.
     public func htmlTitle(for preview: AgentPreview) async -> String? {
-        if let cached = htmlTitles[preview.id] { return cached }
+        if let cached = htmlTitles[preview.cacheKey] { return cached }
         let data: Data?
         switch preview.source {
         case .project:
-            guard let file = try? await projectFile(preview.path, range: "bytes=0-16383"),
+            guard let file = try? await projectFile(preview.path, in: preview.conv, range: "bytes=0-16383"),
                   file.problem == nil else { return nil }
             data = file.data
         case .attachment(let conv, let attID, _, let projectPath):
             if let projectPath,
-               let file = try? await projectFile(projectPath, range: "bytes=0-16383"),
+               let file = try? await projectFile(projectPath, in: conv, range: "bytes=0-16383"),
                file.problem == nil {
                 data = file.data
             } else {
@@ -2282,23 +2446,25 @@ public final class ChatStore {
         }
         guard let data else { return nil }
         let title = HTMLContent.extractTitle(from: data)
-        htmlTitles[preview.id] = .some(title)
+        htmlTitles[preview.cacheKey] = .some(title)
         return title
     }
 
-    /// Checks whether a relative HTML path mentioned in a reply exists and is HTML, returning
-    /// a preview card model on 200/206 HTML responses (cached by path).
-    public func verifyHTMLPath(_ path: String) async -> AgentPreview? {
-        if let cached = verifiedHTMLPaths[path] { return cached }
+    /// Checks whether a relative HTML path mentioned in a reply in `conv` exists and is HTML,
+    /// returning a preview card model on 200/206 HTML responses (cached by conversation and path).
+    public func verifyHTMLPath(_ path: String, in conv: String) async -> AgentPreview? {
+        let conv = resolvedConversationID(conv)
+        let key = "\(conv)/\(path)"
+        if let cached = verifiedHTMLPaths[key] { return cached }
         let file: ProjectFile
         do {
-            file = try await projectFile(path, range: "bytes=0-16383")
+            file = try await projectFile(path, in: conv, range: "bytes=0-16383")
         } catch {
             return nil
         }
         guard file.status == 200 || file.status == 206, file.problem == nil else {
             if file.status == 404 || file.status == 403 {
-                verifiedHTMLPaths[path] = .some(nil)
+                verifiedHTMLPaths[key] = .some(nil)
             }
             return nil
         }
@@ -2319,16 +2485,16 @@ public final class ChatStore {
             isHTML = HTMLContent.looksLikeHTML(file.data)
         }
         guard isHTML else {
-            verifiedHTMLPaths[path] = .some(nil)
+            verifiedHTMLPaths[key] = .some(nil)
             return nil
         }
         let fileName = path.split(separator: "/").last.map(String.init) ?? path
         let extracted = HTMLContent.extractTitle(from: file.data)
         let title = extracted ?? fileName
         let id = Self.pathPreviewID(for: path)
-        let preview = AgentPreview(id: id, run: nil, path: path, title: title, kind: .page)
-        verifiedHTMLPaths[path] = .some(preview)
-        htmlTitles[id] = .some(extracted)
+        let preview = AgentPreview(id: id, run: nil, path: path, conv: conv, title: title, kind: .page)
+        verifiedHTMLPaths[key] = .some(preview)
+        htmlTitles[preview.cacheKey] = .some(extracted)
         return preview
     }
 
@@ -2336,12 +2502,15 @@ public final class ChatStore {
     /// Returns nil for attachment-only pages or when iOS reaches the Mac via Kip's private network.
     public func safariShareURL(for preview: AgentPreview) async throws -> URL? {
         let sharePath: String
+        let folder: String?
         switch preview.source {
         case .project:
             sharePath = preview.path
-        case .attachment(_, _, _, let projectPath):
+            folder = preview.conv
+        case .attachment(let conv, _, _, let projectPath):
             guard let projectPath else { return nil }
             sharePath = projectPath
+            folder = conv
         }
         guard let service, let base = address?.url else { return nil }
         #if os(iOS)
@@ -2349,7 +2518,7 @@ public final class ChatStore {
             return nil
         }
         #endif
-        let link = try await service.share(sharePath)
+        let link = try await service.share(sharePath, in: folder)
         return link.url(on: base)
     }
 
@@ -2382,18 +2551,18 @@ public final class ChatStore {
     /// checked, or for a picture the agent made, like a page screenshot, the picture itself.
     public func picture(for preview: AgentPreview) async -> Data? {
         guard preview.hasPicture || preview.kind == .image, let service else { return nil }
-        if let data = pictures[preview.id] { return data }
+        if let data = pictures[preview.cacheKey] { return data }
         var found: Data?
         if preview.hasPicture {
             found = try? await service.previewPicture(preview.id)
         }
         if found == nil, preview.kind == .image,
-           let file = try? await service.projectFile(preview.path, range: nil),
+           let file = try? await service.projectFile(preview.path, in: preview.conv, range: nil),
            file.problem == nil, !file.data.isEmpty {
             found = Self.cardPicture(of: file.data)
         }
         guard let data = found else { return nil }
-        pictures[preview.id] = data
+        pictures[preview.cacheKey] = data
         return data
     }
 
@@ -2415,7 +2584,9 @@ public final class ChatStore {
     public func shareLink(for preview: AgentPreview) async throws -> (link: SharedLink, url: URL) {
         guard let service else { throw AgentError.notConnected }
         guard let base = shareBase?() else { throw AgentError.privateNetworkOff }
-        let link = try await service.share(preview.path)
+        let folder: String?
+        if case .attachment(let conv, _, _, _) = preview.source { folder = conv } else { folder = preview.conv }
+        let link = try await service.share(preview.path, in: folder)
         guard let url = link.url(on: base) else { throw AgentError.badResponse }
         return (link, url)
     }
@@ -2510,31 +2681,39 @@ public final class ChatStore {
     /// Look and Share: a photo or file sent in the conversation, or one in the project folder.
     public func file(for asset: ConversationAsset, in conv: String) async throws -> URL {
         if let attachment = asset.attachment { return try await file(for: attachment, in: conv) }
-        if let url = files[asset.id], FileManager.default.fileExists(atPath: url.path) { return url }
         guard let path = asset.projectPath else {
             throw PreviewProblemError(message: String(localized: "Kip can't open this file from here."))
         }
-        let file = try await projectFile(path)
-        if let problem = file.problem { throw PreviewProblemError(message: problem) }
+        let owner = asset.folder(in: resolvedConversationID(conv))
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("Assets", isDirectory: true)
-            .appendingPathComponent(Self.safePreviewID(asset.id), isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            .appendingPathComponent(Self.safePreviewID("\(owner ?? "shared")-\(asset.id)"), isDirectory: true)
         let url = folder.appendingPathComponent(AttachmentNames.clean(asset.name, fallback: asset.displayName))
+        // Read every time: the agent may have changed it since, and it keeps its id when it does.
+        // The copy from last time only stands in while the Mac can't be reached.
+        let file: ProjectFile
+        do {
+            file = try await projectFile(path, in: owner)
+        } catch {
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+            throw error
+        }
+        if let problem = file.problem { throw PreviewProblemError(message: problem) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try file.data.write(to: url, options: .atomic)
-        files[asset.id] = url
         return url
     }
 
     /// A file's small picture in the inspector, once loaded.
-    public func thumbnail(for asset: ConversationAsset) -> Data? {
-        thumbnails[asset.thumbnailKey]
+    public func thumbnail(for asset: ConversationAsset, in conv: String) -> Data? {
+        thumbnails[asset.thumbnailKey(in: resolvedConversationID(conv))]
     }
 
     /// Fetches a small picture for a photo, a video's first frame, or a card's picture, the
     /// first time. A big video waits until you open it, as in the conversation.
     public func loadThumbnail(of asset: ConversationAsset, in conv: String) async {
-        let key = asset.thumbnailKey
+        let conv = resolvedConversationID(conv)
+        let key = asset.thumbnailKey(in: conv)
         guard thumbnails[key] == nil else { return }
         if let attachment = asset.attachment {
             await loadPreview(of: attachment, in: conv)
@@ -2547,7 +2726,7 @@ public final class ChatStore {
         guard asset.isImage, let path = asset.projectPath, let service, !loadingPreviews.contains(key) else { return }
         loadingPreviews.insert(key)
         defer { loadingPreviews.remove(key) }
-        guard let file = try? await service.projectFile(path, range: nil), file.problem == nil, !file.data.isEmpty else { return }
+        guard let file = try? await service.projectFile(path, in: asset.folder(in: conv), range: nil), file.problem == nil, !file.data.isEmpty else { return }
         #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
         thumbnails[key] = AttachmentPreparer.thumbnail(of: file.data) ?? file.data
         #else
@@ -2674,12 +2853,14 @@ public final class ChatStore {
                     for id in removedIDs { clearSlowSending(for: id) }
                     list.removeAll { $0.run == run.id && $0.status == .queued }
                     if !removedIDs.isEmpty { messages[run.conv] = list }
+                    markStopped(run: run.id, in: run.conv)
                 }
                 if run.state == "error" || run.state == "limit" {
                     if let hit = run.limit {
                         limitHits[run.conv] = hit
                         Task { await refreshUsage() }
                     } else if let req = run.subscriptionSignInRequirement {
+                        refusedRuns.insert(run.id)
                         reauthNeeded[run.conv] = req
                     } else if run.state == "error" {
                         runErrors[run.conv] = AgentWords.error(run.error ?? "")
@@ -2815,6 +2996,16 @@ public final class ChatStore {
             list.removeAll { $0.id == offer.id || $0.alias == offer.alias }
             list.append(offer)
             modelOffers[offer.conv] = list
+        case .settingsOffer(let offer):
+            var list = settingsOffers[offer.conv] ?? []
+            guard !list.contains(where: { $0.id == offer.id }) else { return }
+            list.append(offer)
+            settingsOffers[offer.conv] = list
+        case .settingsApplied(let conv, let id, let result):
+            settled(conv, id, result)
+        case .settingsDismissed(let conv, let id):
+            // A card that finished, or is being changed here, stays to show how it ended.
+            settingsOffers[conv]?.removeAll { $0.id == id && !$0.isSettled && $0.state != .changing }
         case .conversationModel(let conv, let alias):
             if let i = conversations.firstIndex(where: { $0.id == conv }) { conversations[i].alias = alias }
             modelOffers[conv]?.removeAll { $0.alias == alias }
@@ -2850,6 +3041,10 @@ public final class ChatStore {
                 known.merge(files: files, links: links)
                 assets[conv] = known
             }
+        case .doctor(let report):
+            doctorReport = report
+        case .doctorFix(let id, let fix):
+            onDoctorFixRequested?(id, fix)
         case .reminder(let conv, let run, let id, let text, let late):
             guard opened.contains(conv) else { return }
             messages[conv, default: []].append(
@@ -3406,6 +3601,20 @@ public final class ChatStore {
     private func clearNegativeVerifiedHTMLPaths() {
         verifiedHTMLPaths = verifiedHTMLPaths.filter { $0.value != nil }
         htmlPathRevision += 1
+    }
+
+    /// A request you stopped says so where its reply ended (kip#149), unless nothing showed
+    /// for it, a "stop" message of yours already marks it, or the line is there already.
+    private func markStopped(run: String, in conv: String) {
+        guard var list = messages[conv] else { return }
+        let inRun = list.filter { $0.run == run }
+        guard inRun.contains(where: { $0.role == .assistant }) || !work(in: conv, run: run).isEmpty,
+              !inRun.contains(where: { $0.kind == .stopped || $0.disposition == .stopped }),
+              !list.contains(where: { $0.targetRun == run && $0.disposition == .stopped })
+        else { return }
+        let at = (list.lastIndex { $0.run == run } ?? list.count - 1) + 1
+        list.insert(ChatMessage(id: "stopped-\(run)", role: .assistant, text: "", run: run, date: Date(), kind: .stopped), at: at)
+        messages[conv] = list
     }
 
     private func finish(run: String, in conv: String) {

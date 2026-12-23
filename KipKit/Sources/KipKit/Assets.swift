@@ -250,8 +250,21 @@ public struct ConversationAsset: Identifiable, Hashable, Sendable, Decodable {
         return nil
     }
 
-    /// The key its small picture is kept under in `ChatStore.thumbnails`.
-    public var thumbnailKey: String { attachmentID ?? id }
+    /// Whose folder `projectPath` is in, for an item listed in `conv`: that conversation's own,
+    /// unless the Mac or its card says it's the shared one (nil).
+    func folder(in conv: String) -> String? {
+        if let preview { return preview.conv }
+        if let url, let path = URLComponents(string: url)?.path, path.hasPrefix("/v1/files/") { return nil }
+        return conv
+    }
+
+    /// The key its small picture is kept under in `ChatStore.thumbnails`. A file's `id` comes from
+    /// its path, so it's the same in every conversation with a file there, and stays the same
+    /// when the file changes.
+    public func thumbnailKey(in conv: String) -> String {
+        if let attachmentID { return attachmentID }
+        return [folder(in: conv) ?? "", id, createdAt.map { "\($0.timeIntervalSince1970)" } ?? ""].joined(separator: "|")
+    }
 
     /// A page to open in Kip's viewer, or nil for anything that isn't a web page or that Kip
     /// can't reach.
@@ -266,7 +279,7 @@ public struct ConversationAsset: Identifiable, Hashable, Sendable, Decodable {
         if let path = projectPath {
             let fileName = path.split(separator: "/").last.map(String.init) ?? path
             return AgentPreview(id: AttachmentNames.clean("asset-\(id)", fallback: "asset-page"), run: runID, path: path,
-                                title: name.isEmpty ? fileName : name, kind: .page, date: createdAt)
+                                conv: folder(in: conv), title: name.isEmpty ? fileName : name, kind: .page, date: createdAt)
         }
         return nil
     }
@@ -575,7 +588,7 @@ public enum AssetExtractor {
     private static func hasWords(_ message: ChatMessage) -> Bool {
         switch message.kind {
         case .message, .note, .question, .answer: return true
-        case .record, .schedule, .reminder: return false
+        case .record, .schedule, .reminder, .stopped: return false
         }
     }
 

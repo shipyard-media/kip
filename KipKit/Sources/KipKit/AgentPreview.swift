@@ -24,6 +24,9 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
     public var run: String?
     /// From the project folder: `demo/index.html`.
     public var path: String
+    /// The conversation whose folder `path` is in. Every conversation has a folder of its own, so
+    /// two can each have an `index.html`. nil: the shared folder, all an older Mac has.
+    public var conv: String?
     public var title: String
     public var kind: Kind
     /// Kip on the Mac opened it before it was shown.
@@ -38,15 +41,16 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
     public var source: Source
 
     enum CodingKeys: String, CodingKey {
-        case id, run, path, title, kind, checked, loaded, errors, image, ts, source
+        case id, run, path, title, kind, checked, loaded, errors, image, ts, source, url
     }
 
-    public init(id: String, run: String? = nil, path: String, title: String, kind: Kind, checked: Bool = false,
+    public init(id: String, run: String? = nil, path: String, conv: String? = nil, title: String, kind: Kind, checked: Bool = false,
                 loaded: Bool? = nil, errors: [String] = [], hasPicture: Bool = false, date: Date? = nil,
                 source: Source = .project) {
         self.id = id
         self.run = run
         self.path = path
+        self.conv = conv
         self.title = title
         self.kind = kind
         self.checked = checked
@@ -62,6 +66,7 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
         id = try c.decode(String.self, forKey: .id)
         run = try c.decodeIfPresent(String.self, forKey: .run)
         path = try c.decode(String.self, forKey: .path)
+        conv = ProjectAddress.conversation(in: (try? c.decodeIfPresent(String.self, forKey: .url)) ?? nil)
         let name = path.split(separator: "/").last.map(String.init) ?? path
         let title = try c.decodeIfPresent(String.self, forKey: .title)?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.title = (title?.isEmpty ?? true) ? name : title!
@@ -79,6 +84,7 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
         try c.encode(id, forKey: .id)
         try c.encodeIfPresent(run, forKey: .run)
         try c.encode(path, forKey: .path)
+        if let conv { try c.encode(ProjectAddress.url(for: path, in: conv), forKey: .url) }
         try c.encode(title, forKey: .title)
         try c.encode(kind, forKey: .kind)
         try c.encode(checked, forKey: .checked)
@@ -97,10 +103,14 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
 
     /// A local copy stays under the previews folder even when the Mac sends a bad id or name.
     public func copyURL(in directory: URL) -> URL? {
-        guard Self.isFileComponent(id), Self.isFileComponent(fileName) else { return nil }
-        return directory.appending(component: id, directoryHint: .isDirectory)
+        guard Self.isFileComponent(id), Self.isFileComponent(cacheKey), Self.isFileComponent(fileName) else { return nil }
+        return directory.appending(component: cacheKey, directoryHint: .isDirectory)
             .appending(component: fileName, directoryHint: .notDirectory)
     }
+
+    /// What a copy, a title or a picture of it is kept under. A card made from a path has the same
+    /// `id` in every conversation that has a file there, so the conversation is part of it.
+    var cacheKey: String { conv.map { "\($0)-\(id)" } ?? id }
 
     static func isFileComponent(_ part: String) -> Bool {
         let forbidden = CharacterSet(charactersIn: "/\\\0")
@@ -185,18 +195,37 @@ public struct AgentPreview: Identifiable, Hashable, Sendable, Codable {
         }
     }
 
-    /// Where Kip's viewer loads it: `kip-preview://files/demo/index.html` for project-backed pages,
+    /// Where Kip's viewer loads it: `kip-preview://files/demo/index.html` for project-backed pages
+    /// (with the conversation in place of `files` when it has its own folder),
     /// or `kip-preview://attachment/<conv>/<att>/<name>` for standalone HTML attachments.
     public var viewerURL: URL {
         switch source {
         case .project:
-            return PreviewURL.url(for: path)
+            return PreviewURL.url(for: path, in: conv)
         case .attachment(let conv, let attID, let filename, let projectPath):
             if let projectPath {
-                return PreviewURL.url(for: projectPath)
+                return PreviewURL.url(for: projectPath, in: conv)
             }
             return PreviewURL.attachmentURL(conversationID: conv, attachmentID: attID, filename: filename)
         }
+    }
+}
+
+/// The addresses the Mac gives for files: `/v1/conversations/{id}/files/{path}` in a conversation's
+/// own folder, `/v1/files/{path}` in the shared one.
+enum ProjectAddress {
+    /// The conversation in an address the Mac sent; nil for the shared folder, or for anything
+    /// that isn't one of these, like an address on another computer.
+    static func conversation(in url: String?) -> String? {
+        guard let url else { return nil }
+        let parts = url.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count >= 6, parts[0].isEmpty, parts[1] == "v1", parts[2] == "conversations", parts[4] == "files"
+        else { return nil }
+        return try? AgentClient.segment(String(parts[3]))
+    }
+
+    static func url(for path: String, in conv: String) -> String {
+        "/v1/conversations/\(conv)/files/" + (AgentClient.filePath(path) ?? "")
     }
 }
 
@@ -205,16 +234,29 @@ public enum PreviewURL {
     public static let scheme = "kip-preview"
     static let host = "files"
     static let attachmentHost = "attachment"
+    /// Then the conversation's id in hex: an id has capitals, which a host may lose.
+    static let conversationPrefix = "chat-"
 
     public enum Route: Hashable, Sendable {
-        case project(String)
+        /// `conv` is the conversation whose folder it's in, nil for the shared one.
+        case project(String, conv: String?)
         case attachment(conversationID: String, attachmentID: String, filename: String)
+
+        /// Whether a page opened at this route may load `other`: files from the same folder, or
+        /// for an attachment only itself.
+        public func sharesFolder(with other: Route) -> Bool {
+            switch (self, other) {
+            case (.project(_, let mine), .project(_, let theirs)): return mine == theirs
+            case (.attachment, .attachment): return self == other
+            case (.project, .attachment), (.attachment, .project): return false
+            }
+        }
     }
 
-    public static func url(for path: String) -> URL {
+    public static func url(for path: String, in conv: String? = nil) -> URL {
         var c = URLComponents()
         c.scheme = scheme
-        c.host = host
+        c.host = conv.map { conversationHost(for: $0) } ?? host
         let joined = path.split(separator: "/").joined(separator: "/")
         if joined.isEmpty {
             c.path = "/"
@@ -222,6 +264,26 @@ public enum PreviewURL {
             c.path = "/" + joined + (path.hasSuffix("/") ? "/" : "")
         }
         return c.url ?? URL(string: "\(scheme)://\(host)/")!
+    }
+
+    static func conversationHost(for conv: String) -> String {
+        conversationPrefix + conv.utf8.map { byte in
+            (byte < 16 ? "0" : "") + String(byte, radix: 16)
+        }.joined()
+    }
+
+    /// The conversation a viewer host stands for, or nil when it isn't one.
+    static func conversation(host: String) -> String? {
+        guard host.hasPrefix(conversationPrefix) else { return nil }
+        let hex = Array(host.dropFirst(conversationPrefix.count))
+        guard !hex.isEmpty, hex.count.isMultiple(of: 2) else { return nil }
+        var bytes: [UInt8] = []
+        for i in stride(from: 0, to: hex.count, by: 2) {
+            guard let byte = UInt8(String(hex[i...(i + 1)]), radix: 16) else { return nil }
+            bytes.append(byte)
+        }
+        guard let conv = String(bytes: bytes, encoding: .utf8) else { return nil }
+        return try? AgentClient.segment(conv)
     }
 
     public static func attachmentURL(conversationID: String, attachmentID: String, filename: String) -> URL {
@@ -235,7 +297,10 @@ public enum PreviewURL {
     public static func route(of url: URL) -> Route? {
         guard url.scheme?.lowercased() == scheme, let host = url.host()?.lowercased() else { return nil }
         if host == Self.host {
-            return path(of: url).map(Route.project)
+            return path(of: url).map { .project($0, conv: nil) }
+        }
+        if let conv = conversation(host: host) {
+            return path(of: url).map { .project($0, conv: conv) }
         }
         if host == attachmentHost {
             let raw = url.path(percentEncoded: false)
@@ -250,7 +315,8 @@ public enum PreviewURL {
     /// The project path a viewer URL asks for, or nil for anything else. `..` and `.` parts are
     /// refused here too; the Mac refuses them again.
     public static func path(of url: URL) -> String? {
-        guard url.scheme?.lowercased() == scheme, url.host()?.lowercased() == host else { return nil }
+        guard url.scheme?.lowercased() == scheme, let from = url.host()?.lowercased(),
+              from == host || conversation(host: from) != nil else { return nil }
         let raw = url.path(percentEncoded: false)
         let parts = raw.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
         if parts.contains(where: { $0 == ".." || $0 == "." }) { return nil }
@@ -302,15 +368,20 @@ public struct SharedLink: Decodable, Hashable, Sendable, Identifiable {
 public struct PageCheckRequest: Decodable, Hashable, Sendable {
     public var id: String
     public var path: String
+    /// Where the Mac says to load it, which names the conversation whose folder it's in.
+    public var url: String?
     public var width: Int
     public var height: Int
 
-    public init(id: String, path: String, width: Int = 1280, height: Int = 800) {
+    public init(id: String, path: String, url: String? = nil, width: Int = 1280, height: Int = 800) {
         self.id = id
         self.path = path
+        self.url = url
         self.width = width
         self.height = height
     }
+
+    public var viewerURL: URL { PreviewURL.url(for: path, in: ProjectAddress.conversation(in: url)) }
 }
 
 /// What Kip on the Mac saw: `POST /v1/renders/{id}`.
@@ -341,11 +412,18 @@ public struct ProjectFile: Sendable {
         self.headers = headers
     }
 
+    private var problemCode: String? {
+        struct Problem: Decodable { var code: String? }
+        return (try? JSONDecoder().decode(Problem.self, from: data))?.code
+    }
+
+    /// The agent itself refused, rather than not knowing the address.
+    var hasProblemCode: Bool { problemCode != nil }
+
     /// The agent's refusal in plain words, for a page that couldn't open.
     public var problem: String? {
         guard !(200..<300).contains(status) else { return nil }
-        struct Problem: Decodable { var code: String? }
-        switch (try? JSONDecoder().decode(Problem.self, from: data))?.code {
+        switch problemCode {
         case "hidden": return String(localized: "Hidden files aren't shown.")
         case "secret_file": return String(localized: "Files that hold keys or passwords aren't shown.")
         case "link": return String(localized: "This file is a link to somewhere else, which Kip doesn't follow.")

@@ -40,6 +40,37 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(store.conversations.first?.id, "c")
     }
 
+    // kip#149: a reply you stopped says so where it ended, and keeps what had arrived.
+    func testAStoppedReplySaysStoppedAndKeepsItsText() throws {
+        let store = ChatStore()
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.message(conv: "c", run: "r", delta: "Once upon", content: nil))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "cancelled")))
+        let list = try XCTUnwrap(store.messages["c"])
+        XCTAssertEqual(list.map(\.text), ["Once upon", ""])
+        XCTAssertEqual(list.first?.status, .sent)
+        XCTAssertEqual(list.last?.kind, .stopped)
+        XCTAssertEqual(list.last?.run, "r")
+        // Once only, however often the end is heard.
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "cancelled")))
+        XCTAssertEqual(store.messages["c"]?.filter { $0.kind == .stopped }.count, 1)
+        // A finished reply doesn't say it.
+        store.apply(.run(RunInfo(id: "r2", conv: "c", state: "running")))
+        store.apply(.message(conv: "c", run: "r2", delta: nil, content: "Done."))
+        store.apply(.run(RunInfo(id: "r2", conv: "c", state: "success")))
+        XCTAssertEqual(store.messages["c"]?.filter { $0.kind == .stopped }.count, 1)
+        // Nor a run stopped before anything showed for it.
+        store.apply(.run(RunInfo(id: "r3", conv: "c", state: "running")))
+        store.apply(.run(RunInfo(id: "r3", conv: "c", state: "cancelled")))
+        XCTAssertFalse(store.messages["c"]?.contains { $0.run == "r3" } ?? false)
+    }
+
+    func testTheHistoryKeepsAStoppedReplyStopped() throws {
+        let json = #"{"id":"c","messages":[{"seq":1,"run":"r","role":"user","content":"Tell me a story"},{"seq":2,"run":"r","role":"assistant","content":"Once upon"},{"seq":3,"run":"r","role":"assistant","content":"","kind":"stopped"}]}"#
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        XCTAssertEqual(history.messages.map(\.kind), [.message, .message, .stopped])
+    }
+
     func testASecondTurnInTheSameRunIsASecondMessage() {
         let store = ChatStore()
         store.apply(.message(conv: "c", run: "r", delta: "Checking.", content: nil))
@@ -2318,6 +2349,17 @@ final class FakeAgent: AgentService, @unchecked Sendable {
         rows.sort { (ids.firstIndex(of: $0.id) ?? -1) < (ids.firstIndex(of: $1.id) ?? -1) }
         return rows
     }
+
+    var settingsResult = SettingsOfferResult(ok: true, changes: [])
+    var settingsError: Error?
+    func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult {
+        calls.append("applySettings \(conv) \(id)")
+        if let settingsError { throw settingsError }
+        return settingsResult
+    }
+    func dismissSettingsOffer(_ id: String, in conv: String) async throws {
+        calls.append("dismissSettings \(conv) \(id)")
+    }
 }
 
 
@@ -2339,7 +2381,7 @@ private actor RecordingAgent: AgentService {
     func deny(_ id: String) async throws { calls.append("deny \(id)") }
     func answer(_ id: String, with text: String) async throws {}
     func removeAllowedSite(_ site: String) async throws { calls.append("remove \(site)") }
-    func projectFile(_ path: String, range: String?) async throws -> ProjectFile {
+    func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile {
         calls.append("file \(path)")
         return ProjectFile(data: Data([0x89, 0x50, 0x4E, 0x47]), status: 200, headers: ["Content-Type": "image/png"])
     }
@@ -2569,10 +2611,10 @@ final class ChatStoreAssetsTests: XCTestCase {
         let copy = try await store.file(for: workspace, in: "c")
         XCTAssertEqual(copy.lastPathComponent, "data.csv")
         XCTAssertEqual(try Data(contentsOf: copy), Data("project out/data.csv".utf8))
-        // Kept: asked for once.
+        // Read again each time: the agent may have changed it.
         _ = try await store.file(for: workspace, in: "c")
         var calls = await agent.calls
-        XCTAssertEqual(calls.filter { $0 == "file out/data.csv" }.count, 1)
+        XCTAssertEqual(calls.filter { $0 == "file out/data.csv" }.count, 2)
 
         let unreachable = ConversationAsset(id: "asset_3", kind: .file, source: .upload, name: "x", relativePath: ".kip/uploads/x")
         do {
@@ -2593,16 +2635,16 @@ final class ChatStoreAssetsTests: XCTestCase {
 
         let picture = ConversationAsset(id: "asset_5", kind: .image, source: .workspace, name: "chart.png", mimeType: "image/png",
                                         relativePath: "out/chart.png")
-        XCTAssertNil(store.thumbnail(for: picture))
+        XCTAssertNil(store.thumbnail(for: picture, in: "c"))
         await store.loadThumbnail(of: picture, in: "c")
-        XCTAssertNotNil(store.thumbnail(for: picture))
+        XCTAssertNotNil(store.thumbnail(for: picture, in: "c"))
         calls = await agent.calls
         XCTAssertTrue(calls.contains("file out/chart.png"))
 
         let photo = ConversationAsset(id: "asset_6", kind: .image, source: .upload, name: "p.png", mimeType: "image/png",
                                       url: "/v1/conversations/c/attachments/att_photo")
         await store.loadThumbnail(of: photo, in: "c")
-        XCTAssertNotNil(store.thumbnail(for: photo))
+        XCTAssertNotNil(store.thumbnail(for: photo, in: "c"))
         XCTAssertNotNil(store.thumbnails["att_photo"])
     }
 }
@@ -2633,7 +2675,7 @@ private actor AssetsAgent: AgentService {
         return Data("attachment \(id)".utf8)
     }
 
-    func projectFile(_ path: String, range: String?) async throws -> ProjectFile {
+    func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile {
         calls.append("file \(path)")
         if path == "gone.txt" { return ProjectFile(data: Data(), status: 404, headers: [:]) }
         return ProjectFile(data: Data("project \(path)".utf8), status: 200, headers: [:])
@@ -2662,8 +2704,22 @@ final class SubscriptionReauthStoreTests: XCTestCase {
         var codingAgentsSignedIn = false
         var modelsDelayNanos: UInt64 = 0
         var runCounter = 0
+        var clientMessageIDs: [String?] = []
+        /// An older Mac: the same clientMessageID gets its first run back, whatever became of it.
+        var replaysRuns = false
+        var runsByClientMessageID: [String: String] = [:]
 
         func setSendError(_ error: AgentError?) { sendError = error }
+        func setReplaysRuns(_ replays: Bool) { replaysRuns = replays }
+
+        func sendMessage(_ text: String, attachments: [String], clientMessageID: String?, mode: SendMode?, to conv: String) async throws -> SendReceipt {
+            clientMessageIDs.append(clientMessageID)
+            let run = try await send(text, attachments: attachments, to: conv)
+            guard let clientMessageID else { return SendReceipt(run: run) }
+            if replaysRuns, let first = runsByClientMessageID[clientMessageID] { return SendReceipt(run: first, disposition: .started) }
+            runsByClientMessageID[clientMessageID] = run
+            return SendReceipt(run: run, disposition: .started)
+        }
         func setCodingAgentsSignedIn(_ signedIn: Bool) { codingAgentsSignedIn = signedIn }
         func setModelsDelay(_ nanoseconds: UInt64) { modelsDelayNanos = nanoseconds }
 
@@ -2800,17 +2856,79 @@ final class SubscriptionReauthStoreTests: XCTestCase {
         XCTAssertNil(store.reauthNeeded["c1"])
         XCTAssertEqual(store.messages["c1"]?.filter { $0.role == .user }.count, 1, "must not duplicate user bubble on retry")
         let sendCalls = await agent.sendCalls
-        XCTAssertEqual(sendCalls.count, 1, "an async SSE failure was already saved by your Mac; don't re-POST it automatically")
+        XCTAssertEqual(sendCalls.map(\.text), ["Deploy check", "Deploy check"], "the waiting message goes out by itself, once")
+        let ids = await agent.clientMessageIDs
+        XCTAssertEqual(ids[0], ids[1], "the same id, so your Mac shows it as one message")
         let turn = try XCTUnwrap(store.messages["c1"]?.first(where: { $0.role == .user }))
-        guard case .failed = turn.status else {
-            return XCTFail("the saved turn should offer Try Again instead of being re-sent")
-        }
+        XCTAssertEqual(turn.status, .sent)
+        XCTAssertNotEqual(turn.run, initialRun)
+        XCTAssertEqual(store.activeRuns["c1"], turn.run, "a reply is on its way")
 
-        // The user taps Try Again: exactly one explicit re-send.
-        await store.retry(turn, in: "c1")
-        let afterManual = await agent.sendCalls
-        XCTAssertEqual(afterManual.count, 2)
-        XCTAssertEqual(afterManual[1].text, "Deploy check")
+        // Signing in once more doesn't send it a third time.
+        await store.retryAfterReauth(in: "c1")
+        let afterwards = await agent.sendCalls
+        XCTAssertEqual(afterwards.count, 2)
+    }
+
+    /// kip#142: the first message of a brand new conversation, sent before signing in.
+    @MainActor
+    func testFirstMessageOfANewConversationIsSentAfterSignIn() async throws {
+        let agent = ReauthAgent()
+        let store = ChatStore(service: agent)
+        await store.refreshHealth()
+
+        let started = try XCTUnwrap(store.startConversation("Hello, is this thing on?"))
+        let created = await store.finishStartingConversation(started.convID, stagedMessageID: started.stagedID)
+        let conv = try XCTUnwrap(created)
+        let refused = try XCTUnwrap(store.messages[conv]?.first?.run)
+        store.apply(.run(RunInfo(
+            id: refused,
+            conv: conv,
+            state: "error",
+            error: "subscription agent `agent/claude` is not signed in, or its sign-in expired."
+        )))
+        XCTAssertNotNil(store.reauthNeeded[conv])
+
+        // The card may still hold the id the conversation had on this device.
+        await store.retryAfterReauth(in: started.convID)
+        let sendCalls = await agent.sendCalls
+        XCTAssertEqual(sendCalls.count, 2)
+        XCTAssertNil(store.reauthNeeded[conv])
+        let turn = try XCTUnwrap(store.messages[conv]?.first(where: { $0.role == .user }))
+        XCTAssertEqual(turn.status, .sent)
+        XCTAssertNotEqual(turn.run, refused)
+        XCTAssertEqual(store.activeRuns[conv], turn.run)
+    }
+
+    /// kip#142: a Mac that hands back the run it refused would leave the message unanswered.
+    @MainActor
+    func testRefusedRunHandedBackIsSentAsANewMessage() async throws {
+        let agent = ReauthAgent()
+        await agent.setReplaysRuns(true)
+        let store = ChatStore(service: agent)
+        await store.refreshHealth()
+
+        let staged = store.stage("Hello", in: "c1")
+        _ = await store.send("Hello", in: "c1", staged: staged)
+        let refused = try XCTUnwrap(store.messages["c1"]?.first?.run)
+        store.apply(.run(RunInfo(
+            id: refused,
+            conv: "c1",
+            state: "error",
+            error: "Sign in",
+            errorCode: "subscription_sign_in_required",
+            errorAgent: "claude"
+        )))
+
+        await store.retryAfterReauth(in: "c1")
+        let ids = await agent.clientMessageIDs
+        XCTAssertEqual(ids.count, 3)
+        XCTAssertEqual(ids[0], ids[1])
+        XCTAssertNotEqual(ids[1], ids[2])
+        let turn = try XCTUnwrap(store.messages["c1"]?.first(where: { $0.role == .user }))
+        XCTAssertNotEqual(turn.run, refused)
+        XCTAssertEqual(turn.clientMessageID, ids[2])
+        XCTAssertEqual(store.activeRuns["c1"], turn.run)
         XCTAssertEqual(store.messages["c1"]?.filter { $0.role == .user }.count, 1)
     }
 

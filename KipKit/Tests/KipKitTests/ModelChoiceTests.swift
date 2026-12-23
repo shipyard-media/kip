@@ -613,4 +613,22 @@ extension ModelChoiceTests {
         XCTAssertEqual(reconciled.models.count, 1)
         XCTAssertTrue(reconciled.models[0].effectiveAvailable, "latest duplicate entry wins without crashing")
     }
+
+    func testADefaultModelSaysWhichSignInItNeeds() throws {
+        let json = #"""
+        {"default":"agent/claude/claude-sonnet-5-5","aliases":[
+          {"alias":"agent/claude/claude-sonnet-5-5","name":"Claude Sonnet 5.5","kind":"subscription","agent":"claude","available":false,"needs":"sign_in","why":"Sign in to Claude Code in Kip on your Mac to use it."},
+          {"alias":"agent/codex","name":"Codex","kind":"subscription","available":false,"needs":"add","why":"Codex isn't added on your Mac yet."},
+          {"alias":"agent/grok/grok-build","name":"Grok Build","kind":"subscription","available":true,"auth":"subscription"},
+          {"alias":"local/qwen","name":"Qwen","kind":"local","available":false}
+        ]}
+        """#
+        let list = try JSONDecoder().decode(ModelList.self, from: Data(json.utf8))
+        let claude = try XCTUnwrap(list.defaultModel)
+        XCTAssertEqual(claude.signInAgentID, "claude")
+        XCTAssertEqual(claude.unavailableReason, "Sign in to Claude Code in Kip on your Mac to use it.")
+        XCTAssertNil(list.model("agent/codex")?.signInAgentID, "it has to be added first")
+        XCTAssertNil(list.model("agent/grok/grok-build")?.signInAgentID)
+        XCTAssertNil(list.model("local/qwen")?.signInAgentID)
+    }
 }

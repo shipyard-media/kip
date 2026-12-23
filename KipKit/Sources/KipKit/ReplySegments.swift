@@ -4,6 +4,17 @@ import Foundation
 public enum ReplySegments {
     /// Whether a row is an assistant reply text segment (excludes notify notes, file messages
     /// with attachments, questions, cards, and user messages).
+    /// For each run, the row its page cards follow: the run's last reply (not a "Stopped"
+    /// line). The cards go right after it, below its words and actions, so a finished page is
+    /// in view at the end of the chat instead of above the text that describes it.
+    public static func previewAnchors(_ messages: [ChatMessage]) -> [Int: String] {
+        var last: [String: Int] = [:]
+        for (i, message) in messages.enumerated() where message.role == .assistant && message.kind != .stopped {
+            if let run = message.run { last[run] = i }
+        }
+        return Dictionary(uniqueKeysWithValues: last.map { ($0.value, $0.key) })
+    }
+
     public static func isReplyText(_ message: ChatMessage) -> Bool {
         message.role == .assistant && message.kind == .message && message.attachments.isEmpty
     }

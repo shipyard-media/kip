@@ -116,7 +116,7 @@ final class HTMLPageTests: XCTestCase {
         let project = Attachment(id: "att_4", name: "index.html", type: "text/html", size: 50, kind: .file, path: "splitter/index.html")
         XCTAssertEqual(project.projectPreviewPath, "splitter/index.html")
         let projectPreview = project.asAgentPreview(in: "conv_1", run: "run_1")
-        XCTAssertEqual(projectPreview.viewerURL.absoluteString, "kip-preview://files/splitter/index.html")
+        XCTAssertEqual(projectPreview.viewerURL, PreviewURL.url(for: "splitter/index.html", in: "conv_1"))
         XCTAssertTrue(projectPreview.isProjectBacked)
 
         for badName in ["..", ".", "/", "\\", "a\\b.html"] {
@@ -130,7 +130,7 @@ final class HTMLPageTests: XCTestCase {
         let folderURL = PreviewURL.url(for: "demo/")
         XCTAssertEqual(folderURL.absoluteString, "kip-preview://files/demo/")
         XCTAssertEqual(PreviewURL.path(of: folderURL), "demo/")
-        XCTAssertEqual(PreviewURL.route(of: folderURL), .project("demo/"))
+        XCTAssertEqual(PreviewURL.route(of: folderURL), .project("demo/", conv: nil))
 
         let attURL = PreviewURL.attachmentURL(conversationID: "conv_1", attachmentID: "att_1", filename: "my page.html")
         XCTAssertEqual(attURL.absoluteString, "kip-preview://attachment/conv_1/att_1/my%20page.html")
@@ -493,7 +493,7 @@ final class HTMLPageTests: XCTestCase {
             address: AgentAddress(url: URL(string: "http://192.168.1.10:7878")!, token: "tok")
         )
 
-        let verified = await store.verifyHTMLPath("demo/index.html")
+        let verified = await store.verifyHTMLPath("demo/index.html", in: "c1")
         XCTAssertEqual(verified?.title, "Demo App")
         XCTAssertEqual(verified?.kind, .page)
         XCTAssertNil(verified?.run)
@@ -503,20 +503,20 @@ final class HTMLPageTests: XCTestCase {
         XCTAssertEqual(callsAfterVerify.first?.range, "bytes=0-16383")
 
         // Cached on second call
-        _ = await store.verifyHTMLPath("demo/index.html")
+        _ = await store.verifyHTMLPath("demo/index.html", in: "c1")
         let callsAfterSecond = await fake.fileCalls
         XCTAssertEqual(callsAfterSecond.count, 1)
 
-        let missing = await store.verifyHTMLPath("missing.html")
+        let missing = await store.verifyHTMLPath("missing.html", in: "c1")
         XCTAssertNil(missing)
-        let nonHTML = await store.verifyHTMLPath("data.json")
+        let nonHTML = await store.verifyHTMLPath("data.json", in: "c1")
         XCTAssertNil(nonHTML)
-        let sniffed = await store.verifyHTMLPath("noheader.html")
+        let sniffed = await store.verifyHTMLPath("noheader.html", in: "c1")
         XCTAssertEqual(sniffed?.title, "Sniffed Page")
 
         // 5xx responses are not negatively cached
-        _ = await store.verifyHTMLPath("flaky.html")
-        _ = await store.verifyHTMLPath("flaky.html")
+        _ = await store.verifyHTMLPath("flaky.html", in: "c1")
+        _ = await store.verifyHTMLPath("flaky.html", in: "c1")
         let flakyCalls = await fake.fileCalls.filter { $0.path == "flaky.html" }
         XCTAssertEqual(flakyCalls.count, 2)
 
@@ -555,6 +555,123 @@ final class HTMLPageTests: XCTestCase {
     }
 }
 
+/// Two conversations that each made an `index.html`, and an older one of the same name in the
+/// shared folder (kip#145).
+final class SamePageNameTests: XCTestCase {
+    private func makeCard(_ conv: String) throws -> AgentPreview {
+        let json = #"{"id":"pv_\#(conv)","path":"index.html","title":"Page","kind":"page","url":"/v1/conversations/\#(conv)/files/index.html"}"#
+        return try JSONDecoder().decode(AgentPreview.self, from: Data(json.utf8))
+    }
+
+    func testTheMacsAddressNamesTheFolder() throws {
+        let card = try makeCard("conv_A1")
+        XCTAssertEqual(card.conv, "conv_A1")
+        // A window that opens again after a restart still knows.
+        XCTAssertEqual(try JSONDecoder().decode(AgentPreview.self, from: JSONEncoder().encode(card)), card)
+
+        XCTAssertEqual(ProjectAddress.conversation(in: "/v1/conversations/conv_A1/files/a/b.html"), "conv_A1")
+        for other in [nil, "/v1/files/index.html", "https://example.com/v1/conversations/conv_A1/files/a.html",
+                      "//example.com/v1/conversations/c/files/a", "/v1/conversations/../files/a", "/v1/conversations/c/attachments/a"] {
+            XCTAssertNil(ProjectAddress.conversation(in: other), other ?? "nil")
+        }
+    }
+
+    func testAPageStaysInItsOwnFolder() throws {
+        let a = PreviewURL.url(for: "demo/index.html", in: "conv_A1")
+        let b = PreviewURL.url(for: "demo/index.html", in: "conv_a1")
+        XCTAssertNotEqual(a.absoluteString.lowercased(), b.absoluteString.lowercased())
+        XCTAssertEqual(PreviewURL.route(of: a), .project("demo/index.html", conv: "conv_A1"))
+        // Its own scripts and pictures, by either kind of link.
+        for link in ["app.js", "/demo/app.js"] {
+            let file = try XCTUnwrap(URL(string: link, relativeTo: a)).absoluteURL
+            XCTAssertEqual(PreviewURL.route(of: file), .project("demo/app.js", conv: "conv_A1"), link)
+        }
+        let mine = try XCTUnwrap(PreviewURL.route(of: a))
+        XCTAssertTrue(mine.sharesFolder(with: .project("other.html", conv: "conv_A1")))
+        XCTAssertFalse(mine.sharesFolder(with: .project("index.html", conv: "conv_B2")))
+        XCTAssertFalse(mine.sharesFolder(with: .project("index.html", conv: nil)))
+        XCTAssertNil(PreviewURL.route(of: URL(string: "kip-preview://chat-zz/index.html")!))
+        XCTAssertNil(PreviewURL.route(of: URL(string: "kip-preview://chat-2e2e/index.html")!))
+    }
+
+    func testThePageCheckOpensTheRightOne() throws {
+        let json = #"{"id":"rnd_1","path":"index.html","url":"/v1/conversations/conv_A1/files/index.html","width":1280,"height":800}"#
+        let request = try JSONDecoder().decode(PageCheckRequest.self, from: Data(json.utf8))
+        XCTAssertEqual(request.viewerURL, PreviewURL.url(for: "index.html", in: "conv_A1"))
+        XCTAssertEqual(PageCheckRequest(id: "rnd_2", path: "index.html").viewerURL, PreviewURL.url(for: "index.html"))
+    }
+
+    @MainActor
+    func testEachConversationShowsSavesAndSharesItsOwn() async throws {
+        let mac = TwoPagesAgent()
+        let base = URL(string: "http://192.168.1.10:7878")!
+        let store = ChatStore(service: mac, address: AgentAddress(url: base, token: "tok"))
+        store.shareBase = { base }
+        for conv in ["conv_A1", "conv_B2"] {
+            let card = try makeCard(conv)
+            let want = Data("<!doctype html><title>\(conv)</title>".utf8)
+            let title = await store.htmlTitle(for: card)
+            XCTAssertEqual(title, conv)
+            let copy = try await store.localHTMLCopy(for: card)
+            XCTAssertEqual(try Data(contentsOf: copy), want)
+            _ = try await store.shareLink(for: card)
+            let shared = await mac.shared
+            XCTAssertEqual(shared.last, conv)
+
+            // A page only named in the reply, with no card from the Mac.
+            let named = await store.verifyHTMLPath("index.html", in: conv)
+            XCTAssertEqual(named?.title, conv)
+            XCTAssertEqual(named?.conv, conv)
+
+            // The inspector: the same id in both, since it comes from the path.
+            let listed = ConversationAsset(id: "asset_1", kind: .file, source: .workspace, name: "index.html",
+                                           mimeType: "text/html", relativePath: "index.html")
+            let file = try await store.file(for: listed, in: conv)
+            XCTAssertEqual(try Data(contentsOf: file), want)
+            let opened = try XCTUnwrap(listed.asAgentPreview(in: conv))
+            let openedTitle = await store.htmlTitle(for: opened)
+            XCTAssertEqual(openedTitle, conv)
+
+            // Other kinds of file go the same way.
+            let picture = ConversationAsset(id: "asset_2", kind: .image, source: .workspace, name: "chart.png",
+                                            mimeType: "image/png", relativePath: "chart.png")
+            await store.loadThumbnail(of: picture, in: conv)
+            XCTAssertNotNil(store.thumbnail(for: picture, in: conv))
+        }
+        let asked = await mac.asked
+        XCTAssertFalse(asked.contains(nil), "The shared folder's page is another conversation's")
+        XCTAssertEqual(Set(asked), ["conv_A1", "conv_B2"])
+    }
+}
+
+private actor TwoPagesAgent: AgentService {
+    var asked: [String?] = []
+    var shared: [String?] = []
+
+    func health() async throws -> AgentHealth { AgentHealth(name: "planloop", version: "1", apiVersion: 1, capabilities: []) }
+    func conversations() async throws -> [ConversationSummary] { [] }
+    func createConversation() async throws -> String { "conv_A1" }
+    func history(_ conv: String) async throws -> ConversationHistory { ConversationHistory(id: conv, messages: []) }
+    func send(_ text: String, to conv: String) async throws -> String { "r1" }
+    func cancel(run: String) async throws {}
+    func approvals() async throws -> [Approval] { [] }
+    func approve(_ id: String) async throws {}
+    func deny(_ id: String) async throws {}
+    func answer(_ id: String, with text: String) async throws {}
+    nonisolated func events() -> AsyncStream<AgentStreamUpdate> { AsyncStream { $0.finish() } }
+
+    func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile {
+        asked.append(conv)
+        return ProjectFile(data: Data("<!doctype html><title>\(conv ?? "an older chat")</title>".utf8), status: 200,
+                           headers: ["Content-Type": "text/html; charset=utf-8"])
+    }
+
+    func share(_ path: String, in conv: String?) async throws -> SharedLink {
+        shared.append(conv)
+        return SharedLink(id: "shr_1", path: "/s/tok/index.html", file: path)
+    }
+}
+
 private actor FakeHTMLService: AgentService {
     struct FileCall: Sendable {
         let path: String
@@ -575,7 +692,7 @@ private actor FakeHTMLService: AgentService {
     func answer(_ id: String, with text: String) async throws {}
     nonisolated func events() -> AsyncStream<AgentStreamUpdate> { AsyncStream { $0.finish() } }
 
-    func projectFile(_ path: String, range: String?) async throws -> ProjectFile {
+    func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile {
         fileCalls.append(FileCall(path: path, range: range))
         switch path {
         case "demo/index.html":
@@ -607,7 +724,7 @@ private actor FakeHTMLService: AgentService {
         Data("<title>Uploaded</title>".utf8)
     }
 
-    func share(_ path: String) async throws -> SharedLink {
+    func share(_ path: String, in conv: String?) async throws -> SharedLink {
         SharedLink(id: "shr_1", path: "/s/tok123/index.html", file: path)
     }
 }
