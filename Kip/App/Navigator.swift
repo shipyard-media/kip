@@ -105,6 +105,8 @@ final class Navigator {
             if DemoScreen(environment: environment) == .steer {
                 ComposerDrafts.shared.setText("Skip Sunday if it\u{2019}s blowing onshore", for: "conv_demo_weather")
             }
+        case .page:
+            nav.show(.conversation("conv_demo_page"))
         case .inspector, .inspectorLinks:
             nav.show(.conversation("conv_demo_weather"))
             nav.showingInspector = true
