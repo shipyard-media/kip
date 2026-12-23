@@ -54,10 +54,12 @@ struct MadeShelf: View {
             if shown.isEmpty, !words.isEmpty { await store.loadMoreMade() }
         }
         .quickLookPreview($looking)
+        #if os(macOS)
         .sheet(item: $opener.sharing) { preview in
             ShareLinkSheet(preview: preview)
                 .environment(store)
         }
+        #endif
         #if os(iOS)
         .fullScreenCover(item: $opener.presented) { preview in
             NavigationStack {
