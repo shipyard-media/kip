@@ -13,9 +13,8 @@ struct WorkLine: View {
 
     @State private var expanded = false
 
-    /// Kip's boat beside the line: larger than the old 24 pt tile, so its rocking and smoke
-    /// are easy to see. The clip is 288 px square, so it stays crisp at 3x.
-    static let markSize: CGFloat = 40
+    /// The same boat, in the same place, as beside a reply with no work line.
+    static let markSize = ChatColumn.mark
 
     private var steps: [WorkStep] {
         run.map { store.work(in: conv, run: $0) } ?? []
@@ -48,7 +47,7 @@ struct WorkLine: View {
 
             if expanded {
                 StepList(steps: steps, records: records)
-                    .padding(.leading, Self.markSize + 10)
+                    .padding(.leading, Self.markSize + ChatColumn.gap)
                     .padding(.top, 8)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -57,7 +56,7 @@ struct WorkLine: View {
     }
 
     private func summary(_ steps: [WorkStep]) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: ChatColumn.gap) {
             KipMark(size: Self.markSize, mood: isLive ? .working : .resting, showsTile: false)
             if isLive {
                 LiveWorkText(text: liveText)

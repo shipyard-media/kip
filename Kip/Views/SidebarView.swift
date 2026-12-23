@@ -1,6 +1,8 @@
 import KipKit
 import SwiftUI
 
+/// The list of conversations: what needs you, what Kip is working on, what you pinned, then the
+/// rest by day, one line each.
 struct SidebarView: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
@@ -10,6 +12,10 @@ struct SidebarView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
     @State private var search = ""
+    /// Kept on this device; the agent on your Mac doesn't know about pins yet (#103).
+    @AppStorage("pinnedConversations") private var pinned = PinnedConversations()
+    /// Folded conversations with the same name that you opened.
+    @State private var openStacks: Set<String> = []
 
     var body: some View {
         @Bindable var navigator = navigator
@@ -17,7 +23,7 @@ struct SidebarView: View {
         // ends where the bar begins and conversations never scroll behind it.
         VStack(spacing: 0) {
             List(selection: $navigator.selection) {
-                if !store.pendingApprovals.isEmpty, search.isEmpty {
+                if showsApprovals {
                     Section {
                         NavigationLink(value: SidebarItem.approvals) {
                             #if os(macOS)
@@ -38,47 +44,42 @@ struct SidebarView: View {
                     }
                 }
 
-                Section {
-                    if navigator.selection == .newMessage {
+                if navigator.selection == .newMessage {
+                    Section {
                         NavigationLink(value: SidebarItem.newMessage) {
-                            Text("New Message")
-                                .font(.headline)
-                                .padding(.vertical, 6)
+                            Label("New Message", systemImage: "square.and.pencil")
+                                .padding(.vertical, 4)
                         }
                     }
-                    ForEach(conversations) { conversation in
-                        NavigationLink(value: SidebarItem.conversation(conversation.id)) {
-                            ConversationRow(conversation: conversation,
-                                            selected: navigator.selection == .conversation(conversation.id),
-                                            demoHovered: conversation.id == demoHoveredID)
-                        }
-                        .contextMenu {
-                            Button("Rename…", systemImage: "pencil") {
-                                navigator.rename(conversation.id, in: store)
-                            }
-                            Divider()
-                            Button("Delete…", systemImage: "trash", role: .destructive) {
-                                navigator.delete(conversation.id, in: store)
-                            }
-                        }
-                        .swipeActions(edge: .trailing) {
-                            // Not role: .destructive, which would take the row away before you
-                            // confirm.
-                            Button("Delete", systemImage: "trash") {
-                                navigator.delete(conversation.id, in: store)
-                            }
-                            .tint(.red)
+                }
+
+                if isSearching {
+                    Section {
+                        ForEach(found) { conversation in
+                            row(conversation)
                         }
                     }
-                    // Your own order, like channels: drag a conversation to move it. Not while
-                    // searching, when the rows shown aren't the whole list.
-                    .onMove(perform: moveAction)
-                    #if os(iOS)
-                    .onDelete { offsets in
-                        // Edit mode's delete button asks first, like the swipe.
-                        if let i = offsets.first { navigator.delete(conversations[i].id, in: store) }
+                } else {
+                    ForEach(sections) { section in
+                        Section {
+                            ForEach(section.entries) { entry in
+                                entryView(entry)
+                            }
+                            // Your own order for what you pinned: drag one to move it. The other
+                            // sections sort themselves.
+                            .onMove(perform: section.kind == .pinned ? movePinned : nil)
+                            #if os(iOS)
+                            .onDelete { offsets in
+                                // Edit mode's delete button asks first, like the swipe.
+                                if let i = offsets.first, case .conversation(let conversation) = section.entries[i] {
+                                    navigator.delete(conversation.id, in: store)
+                                }
+                            }
+                            #endif
+                        } header: {
+                            Text(section.kind.title)
+                        }
                     }
-                    #endif
                 }
             }
             #if os(macOS)
@@ -106,8 +107,8 @@ struct SidebarView: View {
                     PairPrompt { navigator.showingSettings = true }
                 }
                 #endif
-                if store.isSetUp, conversations.isEmpty {
-                    if search.isEmpty {
+                if store.isSetUp, (isSearching ? found.isEmpty : store.conversations.isEmpty) {
+                    if !isSearching {
                         ContentUnavailableView("No Conversations Yet", systemImage: "bubble.left.and.bubble.right",
                                                description: Text("When you talk with Kip, your conversations show up here."))
                     } else {
@@ -124,7 +125,7 @@ struct SidebarView: View {
                 Button("Settings", systemImage: "gearshape") { navigator.showingSettings = true }
             }
             if !store.conversations.isEmpty {
-                // Edit shows the handles for putting conversations in your own order.
+                // Edit shows the handles for putting pinned conversations in your own order.
                 ToolbarItem(placement: .topBarLeading) {
                     EditButton()
                 }
@@ -149,10 +150,74 @@ struct SidebarView: View {
     }
     #endif
 
-    private var moveAction: ((IndexSet, Int) -> Void)? {
-        guard search.isEmpty else { return nil }
-        return { source, destination in
-            Task { await store.move(fromOffsets: source, toOffset: destination) }
+    // MARK: Rows
+
+    @ViewBuilder
+    private func entryView(_ entry: SidebarEntry) -> some View {
+        switch entry {
+        case .conversation(let conversation):
+            row(conversation)
+        case .stack(let id, let title, let conversations):
+            DisclosureGroup(isExpanded: stackOpen(id, conversations)) {
+                ForEach(conversations) { conversation in
+                    row(conversation)
+                }
+            } label: {
+                StackRow(title: title, count: conversations.count)
+            }
+        }
+    }
+
+    private func row(_ conversation: ConversationSummary) -> some View {
+        NavigationLink(value: SidebarItem.conversation(conversation.id)) {
+            ConversationRow(conversation: conversation,
+                            selected: navigator.selection == .conversation(conversation.id),
+                            demoHovered: conversation.id == demoHoveredID)
+        }
+        .contextMenu {
+            pinButton(conversation)
+            Button("Rename…", systemImage: "pencil") {
+                navigator.rename(conversation.id, in: store)
+            }
+            Divider()
+            Button("Delete…", systemImage: "trash", role: .destructive) {
+                navigator.delete(conversation.id, in: store)
+            }
+        }
+        .swipeActions(edge: .trailing) {
+            // Not role: .destructive, which would take the row away before you
+            // confirm.
+            Button("Delete", systemImage: "trash") {
+                navigator.delete(conversation.id, in: store)
+            }
+            .tint(.red)
+        }
+        .swipeActions(edge: .leading) {
+            pinButton(conversation)
+                .tint(.orange)
+        }
+    }
+
+    private func pinButton(_ conversation: ConversationSummary) -> some View {
+        let isPinned = pinned.contains(conversation.id)
+        return Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
+            withAnimation(.snappy) { pinned.toggle(conversation.id) }
+        }
+    }
+
+    /// Open when you opened it, or while the conversation you're in is one of them.
+    private func stackOpen(_ id: String, _ conversations: [ConversationSummary]) -> Binding<Bool> {
+        Binding {
+            openStacks.contains(id) || conversations.contains { $0.id == navigator.selectedConversation }
+        } set: { open in
+            if open { openStacks.insert(id) } else { openStacks.remove(id) }
+        }
+    }
+
+    private var movePinned: (IndexSet, Int) -> Void {
+        { source, destination in
+            let shown = sections.first { $0.kind == .pinned }?.entries.map(\.id) ?? []
+            pinned.move(shown: shown, fromOffsets: source, toOffset: destination)
         }
     }
 
@@ -161,16 +226,50 @@ struct SidebarView: View {
 
     private var demoHoveredID: String? {
         guard let row = Self.demoHoverRow else { return nil }
-        let shown = conversations
+        let shown = isSearching ? found : sections.flatMap(\.entries).flatMap(\.conversations)
         return shown.indices.contains(row) ? shown[row].id : nil
     }
 
-    private var conversations: [ConversationSummary] {
-        let trimmed = search.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return store.conversations }
-        return store.conversations.filter { conversation in
-            if conversation.title?.localizedStandardContains(trimmed) == true { return true }
-            return store.messages[conversation.id]?.contains { $0.text.localizedStandardContains(trimmed) } ?? false
+    // MARK: What's in the list
+
+    private var trimmedSearch: String { search.trimmingCharacters(in: .whitespaces) }
+    private var isSearching: Bool { !trimmedSearch.isEmpty }
+
+    /// A conversation that waits for you is at the top of the list by itself, so the page with
+    /// every approval is only worth a row when there are a few, or one no conversation here shows.
+    private var showsApprovals: Bool {
+        guard !isSearching, !store.pendingApprovals.isEmpty else { return false }
+        if store.pendingApprovals.count > 1 || navigator.selection == .approvals { return true }
+        let shown = Set(store.conversations.map(\.id))
+        return store.pendingApprovals.contains { approval in approval.conv.map { !shown.contains($0) } ?? true }
+    }
+
+    private var sections: [SidebarSection] {
+        SidebarSection.sections(of: store.conversations,
+                                needsYou: Set(store.pendingApprovals.compactMap(\.conv)),
+                                working: Set(store.conversations.map(\.id).filter { store.isWorking(in: $0) }),
+                                pinned: pinned.ids)
+    }
+
+    private var found: [ConversationSummary] {
+        let words = trimmedSearch
+        return SidebarSection.newestFirst(store.conversations.filter { conversation in
+            if conversation.title?.localizedStandardContains(words) == true { return true }
+            return store.messages[conversation.id]?.contains { $0.text.localizedStandardContains(words) } ?? false
+        })
+    }
+}
+
+private extension SidebarSection.Kind {
+    var title: LocalizedStringKey {
+        switch self {
+        case .needsYou: return "Needs You"
+        case .working: return "Working"
+        case .pinned: return "Pinned"
+        case .today: return "Today"
+        case .yesterday: return "Yesterday"
+        case .previousWeek: return "Previous 7 Days"
+        case .earlier: return "Earlier"
         }
     }
 }
