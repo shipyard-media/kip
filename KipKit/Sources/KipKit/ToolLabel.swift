@@ -29,6 +29,8 @@ public enum ToolLabel {
             case .save: return String(localized: "Saving a skill")
             case .delete: return String(localized: "Deleting a skill")
             case .lookUp: return String(localized: "Looking up a skill")
+            case .use: return String(localized: "Using a skill")
+            case .page: return String(localized: "Making the page")
             }
         }
         if name.hasPrefix("memory") || name.contains("musterbook") || verb.hasPrefix("memory") {
@@ -104,14 +106,18 @@ public enum ToolLabel {
     }
 
     /// What a skill tool does. Nil when the tool isn't about skills.
-    enum SkillAction { case lookUp, save, delete }
+    enum SkillAction { case lookUp, use, page, save, delete }
 
     /// musterbook.skills.write, musterbook__skills_delete, skills.find: the skill tools,
     /// named by the "skills" (or "skill") part of the tool name.
     static func skillAction(_ tool: String) -> SkillAction? {
         let parts = tool.lowercased().components(separatedBy: CharacterSet(charactersIn: "._-"))
         guard let i = parts.firstIndex(where: { $0 == "skills" || $0 == "skill" }) else { return nil }
-        let action = parts[(i + 1)...].joined(separator: "_")
+        let words = parts[(i + 1)...].filter { !$0.isEmpty }
+        // Kip's own two: skill.open reads one to use it, and skill.page makes what it makes.
+        if words == ["open"] { return .use }
+        if words == ["page"] { return .page }
+        let action = words.joined(separator: "_")
         if ["write", "save", "update", "create", "add"].contains(where: action.contains) { return .save }
         if ["delete", "remove", "forget"].contains(where: action.contains) { return .delete }
         return .lookUp

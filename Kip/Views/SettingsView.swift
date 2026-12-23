@@ -29,6 +29,7 @@ struct SettingsView: View {
     @State private var scanning = false
     #if os(iOS)
     @State private var showingDemoGeneral = DemoScreen(environment: ProcessInfo.processInfo.environment) == .settings
+    @State private var showingDemoSkills = DemoScreen(environment: ProcessInfo.processInfo.environment) == .skillsList
     #endif
     /// The websites you always allow.
     @State private var sites: [String]?
@@ -137,6 +138,11 @@ struct SettingsView: View {
                         .tabItem { Label("Reminders", systemImage: "bell") }
                         .tag(SettingsTab.reminders)
                 }
+                if store.canListSkills {
+                    SkillsPage()
+                        .tabItem { Label("Skills", systemImage: "book") }
+                        .tag(SettingsTab.skills)
+                }
                 Form {
                     // GitHub, Google, Apple and online connectors on this Mac are the owner's.
                     if store.isMacOwner {
@@ -162,7 +168,7 @@ struct SettingsView: View {
                         .tag(SettingsTab.family)
                 }
             }
-            .frame(width: 520, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
+            .frame(width: 580, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
         } else {
             Form {
                 if services.canRunAgent {
@@ -184,7 +190,7 @@ struct SettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         #else
-        // The same five pages as the Mac's tabs, as rows that open a page each, the way
+        // The same pages as the Mac's tabs, as rows that open a page each, the way
         // Settings on iPhone is laid out. This device changes them on your Mac; what only the
         // Mac can do is shown and labeled, not left out.
         Form {
@@ -228,6 +234,9 @@ struct SettingsView: View {
                         }
                         .navigationTitle("Reminders")
                     }
+                    SettingsLink(title: "Skills", symbol: "book.fill", color: .purple) {
+                        SkillsPage()
+                    }
                     SettingsLink(title: "Connections", symbol: "link", color: .green) {
                         Form {
                             if store.isMacOwner {
@@ -262,6 +271,7 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .navigationDestination(isPresented: $showingDemoGeneral) { generalPage }
+        .navigationDestination(isPresented: $showingDemoSkills) { SkillsPage() }
         #endif
     }
 

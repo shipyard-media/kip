@@ -468,6 +468,25 @@ public final class ChatStore {
         try await connected().cancelConnectorSignIn(name)
     }
 
+    // MARK: Skills
+
+    /// Whether your Mac lists its skills: Settings shows them only then.
+    public var canListSkills: Bool {
+        agent?.capabilities.contains("skills") == true
+    }
+
+    public func skills() async throws -> SkillList {
+        try await connected().skills()
+    }
+
+    public func setSkill(_ name: String, on: Bool) async throws -> SkillList {
+        try await connected().setSkill(name, on: on)
+    }
+
+    public func removeSkill(_ name: String) async throws -> SkillList {
+        try await connected().removeSkill(name)
+    }
+
     // MARK: Connections
 
     /// GitHub as your Mac sees it. Throws when your Mac doesn't know about connections yet,
