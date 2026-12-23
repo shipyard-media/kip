@@ -220,6 +220,12 @@ public protocol AgentService: Sendable {
     func saveConnector(name: String, url: String, token: String?) async throws -> [Connector]
     /// Removes one and forgets its token. Only the Mac itself may ask.
     func removeConnector(_ name: String) async throws -> [Connector]
+    /// What the agent knows how to do well: the skills that come with Kip and yours.
+    func skills() async throws -> SkillList
+    /// Turns one on or off, from your next message on. Any paired device may.
+    func setSkill(_ name: String, on: Bool) async throws -> SkillList
+    /// Removes one you saved, or your version of one that comes with Kip.
+    func removeSkill(_ name: String) async throws -> SkillList
     /// Reminders and scheduled tasks: those waiting, and those that ended this week.
     func schedule() async throws -> [ScheduledItem]
     /// You're done with a reminder that went off, on every device.
@@ -405,6 +411,10 @@ public extension AgentService {
     func connectors() async throws -> [Connector] { throw AgentError.needsUpdate }
     func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] { throw AgentError.needsUpdate }
     func removeConnector(_ name: String) async throws -> [Connector] { throw AgentError.needsUpdate }
+    // A test double or a Mac too old to list its skills.
+    func skills() async throws -> SkillList { throw AgentError.needsUpdate }
+    func setSkill(_ name: String, on: Bool) async throws -> SkillList { throw AgentError.needsUpdate }
+    func removeSkill(_ name: String) async throws -> SkillList { throw AgentError.needsUpdate }
     // A test double or a Mac too old to keep reminders.
     func schedule() async throws -> [ScheduledItem] { throw AgentError.needsUpdate }
     func finishReminder(_ id: String) async throws { throw AgentError.needsUpdate }
@@ -1185,6 +1195,22 @@ public struct AgentClient: AgentService {
 
     public func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus {
         try await get("v1/connections/github/pulls/\(ref.owner)/\(ref.repo)/\(ref.number)")
+    }
+
+    public func skills() async throws -> SkillList {
+        try await get("v1/skills")
+    }
+
+    public func setSkill(_ name: String, on: Bool) async throws -> SkillList {
+        guard KipSkill.isPlainName(name) else { throw AgentError.badResponse }
+        return try await send("PUT", "v1/skills/\(name)", body: ["on": on])
+    }
+
+    public func removeSkill(_ name: String) async throws -> SkillList {
+        guard KipSkill.isPlainName(name) else { throw AgentError.badResponse }
+        var request = makeRequest("DELETE", "v1/skills/\(name)")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return try await perform(request)
     }
 
     public func appleConnections() async throws -> AppleConnections {

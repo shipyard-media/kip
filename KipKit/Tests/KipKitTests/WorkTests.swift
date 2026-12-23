@@ -25,6 +25,11 @@ final class WorkTests: XCTestCase {
         let steps = [step("musterbook.skills.list"), step("musterbook.skills.write", "split-check")]
         XCTAssertEqual(WorkSummary.text(for: steps, locale: Locale(identifier: "en_US")),
                        "Looked up a skill and saved a skill")
+        // Kip using one of its skills, and the page the skill makes, which has a card of its own.
+        XCTAssertEqual(WorkKind(tool: "skill.open"), .skillUse)
+        XCTAssertEqual(WorkKind(tool: "skill__page"), .show)
+        XCTAssertEqual(WorkSummary.text(for: [step("skill.open", "Split the Check"), step("skill.page")],
+                                        locale: Locale(identifier: "en_US")), "Used a skill")
         XCTAssertEqual(WorkSummary.text(for: [step("musterbook.skills.delete")], locale: Locale(identifier: "en_US")),
                        "Deleted a skill")
     }

@@ -9,7 +9,7 @@ enum SidebarItem: Hashable {
     case newMessage
 }
 
-enum SettingsTab: Hashable { case general, codingAgents, usage, reminders, connections, devices, family }
+enum SettingsTab: Hashable { case general, codingAgents, usage, reminders, skills, connections, devices, family }
 
 /// Where you are in the app, shared by the window, its menu commands and Settings.
 @Observable
@@ -120,6 +120,9 @@ final class Navigator {
         case .subscriptionSignIn:
             nav.showingSettings = true
             nav.settingsTab = .codingAgents
+        case .skillsList:
+            nav.showingSettings = true
+            nav.settingsTab = .skills
         case .connectors, .addConnector:
             nav.showingSettings = true
             #if os(macOS)
