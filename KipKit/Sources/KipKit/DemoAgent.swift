@@ -87,13 +87,15 @@ public struct DemoAgent: AgentService {
     private static let trip = "conv_demo_camping"
     private static let brew = "conv_demo_brew"
     private static let dentist = "conv_demo_dentist"
+    private static let page = "conv_demo_page"
+    private static let story = "conv_demo_story"
 
     public func health() async throws -> AgentHealth {
         AgentHealth(
             name: "planloop",
             version: "0.1.0",
             apiVersion: 1,
-            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "fast_submit", "mid_run_steer", "create_and_send", "doctor"]
+            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "schedule_later", "fast_submit", "mid_run_steer", "create_and_send", "doctor", "ticks", "made", "looked"]
         )
     }
 
@@ -214,12 +216,18 @@ public struct DemoAgent: AgentService {
     public func setModel(_ alias: String?, for conv: String) async throws {}
 
     public func conversations() async throws -> [ConversationSummary] {
-        [
+        var list = [
             ConversationSummary(id: Self.weather, title: "Will it rain on Saturday?", runs: 2, updated: Self.ago(4)),
             ConversationSummary(id: Self.brew, title: "Update everything on the Studio", runs: 1, updated: Self.ago(38), alias: "opus"),
+            ConversationSummary(id: Self.page, title: "Green title for my page", runs: 4, updated: Self.ago(17)),
             ConversationSummary(id: Self.dentist, title: "Find a time for the dentist next week", runs: 1, updated: Self.ago(60 * 5)),
+            ConversationSummary(id: Self.story, title: "A bedtime story about a lighthouse", runs: 1, updated: Self.ago(60 * 22)),
             ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26)),
         ]
+        if let requests = Self.longChatRequests {
+            list.append(ConversationSummary(id: Self.long, title: "Sort out the kitchen", runs: requests, updated: Self.ago(2)))
+        }
+        return list
     }
 
     public func createConversation() async throws -> String {
@@ -248,6 +256,10 @@ public struct DemoAgent: AgentService {
     }
 
     public func history(_ conv: String) async throws -> ConversationHistory {
+        if conv == Self.long, let requests = Self.longChatRequests {
+            try await Task.sleep(for: .milliseconds(400))
+            return Self.longHistory(requests: requests)
+        }
         let lines: [(ChatMessage.Role, String, String, Double)]
         switch conv {
         case Self.weather:
@@ -268,10 +280,56 @@ public struct DemoAgent: AgentService {
                 (.user, "run_demo_0", "Find a time for the dentist next week", 60 * 5 + 2),
                 (.assistant, "run_demo_0", "You're free Tuesday after 2 and Thursday morning. Which calendar should the appointment go on?", 60 * 5),
             ]
+        case Self.page:
+            lines = [
+                (.user, "run_demo_first", "Make a page with my prices.", 24),
+                (.assistant, "run_demo_first", "Here's your page. Each item has its price beside it, and the total is at the bottom.\n\nThe list is in the order you gave me. The table is as wide as the window, so it reads well on a large screen too.\n\n- Prices are in dollars, without tax.\n- To add an item, tell me its name and its price.", 23),
+                (.user, "run_demo_page", "Make the title on my page green, and check it on a phone size too.", 21),
+                (.assistant, "run_demo_page", "The title is green now, and the page still fits on a phone.", 20),
+                (.user, "run_demo_quick", "Which green did you use?", 19),
+                (.assistant, "run_demo_quick", "A deep one, #1F7A3D. It reads well on white.", 18.9),
+                (.user, "run_demo_think", "Would a serif font suit it better?", 17),
+                (.assistant, "run_demo_think", "I'd keep it as it is. The page is mostly numbers, and those line up better in the font it has.", 16.8),
+            ]
+        case Self.story:
+            lines = [
+                (.user, "run_demo_story", "A bedtime story about a lighthouse", 60 * 22 + 1),
+                (.assistant, "run_demo_story", """
+                # \u{1F4D6} The lighthouse that was afraid of the dark
+
+                On a small rock in a wide sea stood a lighthouse named Pip. Every evening the sun went down, and every evening Pip held its breath.
+
+                ---
+
+                "It's very big, the dark," Pip told the gulls. "And I'm only one light."
+
+                The gulls tucked in their heads. They had heard this before.
+
+                ---
+
+                Then a little red boat came by, turning this way and that. "There you are," it called. "I've been looking for you all night."
+
+                Pip shone a little brighter. The dark, it turned out, was where a light was most welcome.
+                """, 60 * 22),
+            ]
         default:
             lines = [
                 (.user, "run_demo_0", "Pack list for the camping trip", 60 * 26 + 10),
-                (.assistant, "run_demo_0", "Here's a start: tent, sleeping bags, headlamps, a water filter, the camp stove, and layers for the cold nights.", 60 * 26),
+                (.assistant, "run_demo_0", """
+                Here's a start.
+
+                ## Camping trip
+
+                ### Sleep
+                - [x] Tent
+                - [ ] Sleeping bags
+                - [ ] Headlamps
+
+                ### Kitchen
+                - [ ] Water filter
+                - [ ] Camp stove
+                - [ ] Layers for the cold nights
+                """, 60 * 26),
             ]
         }
         var messages = lines.enumerated().map { i, line in
@@ -363,7 +421,72 @@ public struct DemoAgent: AgentService {
                 WorkStep(id: "tc_demo_w3", run: "run_demo_0", tool: "memory.search", target: "home town", ok: true, finished: true),
             ]
         }
+        if conv == Self.page {
+            // A bigger job by its stages, a quick answer with no line, and one it thought about.
+            history.work = Self.pageSteps
+            history.previews = ["run_demo_first", "run_demo_page"].map { run in
+                AgentPreview(id: "prev_\(run)", run: run, path: "prices/index.html", conv: conv, title: "Prices", kind: .page, checked: true, loaded: true)
+            }
+            history.runTimes = [
+                RunTime(run: "run_demo_first", state: "success", seconds: 3),
+                RunTime(run: "run_demo_page", state: "success", seconds: 41),
+                RunTime(run: "run_demo_quick", state: "success", seconds: 2),
+                RunTime(run: "run_demo_think", state: "success", seconds: 12),
+            ]
+        }
         return history
+    }
+
+    /// `KIP_DEMO_WORK=1`: a coding job goes by its stages in "Green title for my page", to see the
+    /// line at the end of the chat without a real job.
+    private static var showsWork: Bool { ProcessInfo.processInfo.environment["KIP_DEMO_WORK"] == "1" }
+
+    private static var workedExample: [(Double, AgentEvent)] {
+        let run = "run_demo_work"
+        var events: [(Double, AgentEvent)] = [(4, .run(RunInfo(id: run, conv: page, state: "running")))]
+        for (i, stage) in [WorkStage.plan, .code, .verify, .review].enumerated() {
+            var step = WorkStep(id: "st_work_\(i)", run: run, tool: "", role: .stage(stage))
+            events.append((i == 0 ? 2 : 0.2, .step(conv: page, step)))
+            step.finished = true
+            step.ok = true
+            events.append((4, .step(conv: page, step)))
+        }
+        events.append((0.5, .message(conv: page, run: run, delta: nil, content: "Done. The title is a deeper green now.")))
+        events.append((0.1, .runTime(conv: page, RunTime(run: run, state: "success", seconds: 19))))
+        events.append((0.1, .run(RunInfo(id: run, conv: page, state: "done"))))
+        return events
+    }
+
+    private static var pageSteps: [WorkStep] {
+        let run = "run_demo_page"
+        func stage(_ id: String, _ stage: WorkStage) -> WorkStep {
+            WorkStep(id: id, run: run, tool: "", ok: true, finished: true, role: .stage(stage))
+        }
+        func tool(_ id: String, _ tool: String, _ target: String, in parent: String) -> WorkStep {
+            WorkStep(id: id, run: run, tool: tool, target: target, ok: true, finished: true, parent: parent)
+        }
+        return [
+            stage("st_plan", .plan),
+            WorkStep(id: "st_plan_note", run: run, tool: "", finished: true, role: .note, parent: "st_plan", hasText: true),
+            stage("st_code", .code),
+            tool("st_code_1", "files.read", "index.html", in: "st_code"),
+            tool("st_code_2", "files.edit", "index.html", in: "st_code"),
+            stage("st_verify", .verify),
+            tool("st_verify_1", "exeat.exec", "npm test", in: "st_verify"),
+            stage("st_review", .review),
+            WorkStep(id: "st_think", run: "run_demo_think", tool: "", finished: true, role: .thought, hasText: true),
+        ]
+    }
+
+    public func stepTexts(run: String) async throws -> [String: String] {
+        switch run {
+        case "run_demo_page":
+            return ["st_plan_note": "Change the color of the title in index.html to a deep green.\n\nLeave the rest of the page alone. Check that the title is green and that the page fits a phone."]
+        case "run_demo_think":
+            return ["st_think": "The page is a table of prices. Most serif fonts use old-style figures, which don't line up in columns. The current font has figures of equal width."]
+        default:
+            return [:]
+        }
     }
 
     public func renameConversation(_ conv: String, to title: String?) async throws -> ConversationSummary {
@@ -473,6 +596,11 @@ public struct DemoAgent: AgentService {
                      detail: "GET requests only, for the next hour", created: Self.ago(2), timeoutSecs: 10 * 60),
             Approval(id: "ap_demo_site", kind: .site, title: "Allow Kip to open linkedin.com?",
                      created: Self.ago(3), site: "linkedin.com"),
+            Approval(id: "tc_demo_campsite", kind: .tool, title: "Add a reminder to Apple Reminders", target: "Book the campsite",
+                     tool: "reminders.create", detail: "List: Camping", conv: Self.trip, run: "run_demo_campsite",
+                     created: Self.ago(1), timeoutSecs: 10 * 60,
+                     thing: AskedThing(shape: .reminder, title: "Book the campsite", facts: ["Monday at 9:00 AM", "Camping"]),
+                     deed: Deed(kind: .addReminder, name: "Book the campsite")),
         ]
     }
 
@@ -593,7 +721,8 @@ public struct DemoAgent: AgentService {
                           when: "Friday at 9:00 AM", next: friday, upcoming: [friday]),
             ScheduledItem(id: "sch_demo_stretch", conv: weather, kind: .reminder, text: "Stand up and stretch",
                           when: "Tomorrow at 8:30 AM", repeats: "Every weekday at 8:30 AM", next: at(8, 30),
-                          upcoming: [at(8, 30), at(8, 30, days: 1), at(8, 30, days: 2)]),
+                          upcoming: [at(8, 30), at(8, 30, days: 1), at(8, 30, days: 2)],
+                          created: ago(60 * 24), lastFired: ago(2), rang: ago(2)),
             ScheduledItem(id: "sch_demo_forecast", conv: weather, kind: .task, text: "Check the weekend forecast",
                           when: "Tomorrow at 7:00 AM", repeats: "Every morning at 7:00 AM", next: at(7),
                           upcoming: [at(7), at(7, days: 1)]),
@@ -603,6 +732,18 @@ public struct DemoAgent: AgentService {
     public func schedule() async throws -> [ScheduledItem] { Self.demoSchedule }
 
     public func cancelScheduled(_ id: String) async throws {}
+    public func tick(_ tick: Tick, in conv: String) async throws {}
+    public func lastLooked() async throws -> Date? { nil }
+    public func look() async throws {}
+    public func made(before: String?) async throws -> MadePage {
+        MadePage(items: [
+            MadeThing(conv: Self.page, conversationTitle: "Green title for my page", date: Self.ago(17), content: .preview(
+                AgentPreview(id: "prev_run_demo_page", run: "run_demo_page", path: "prices/index.html", conv: Self.page, title: "Prices", kind: .page, checked: true, loaded: true))),
+        ])
+    }
+
+    public func finishReminder(_ id: String) async throws {}
+    public func moveReminder(_ id: String, minutes: Int) async throws {}
 
     public func codingAgents() async throws -> CodingAgentList {
         let claudeSubSignedIn = !(Self.showsSubscriptionSignIn || Self.showsReauthPrompt)
@@ -714,6 +855,15 @@ public struct DemoAgent: AgentService {
                     conv: Self.weather, run: "run_demo_settings", id: "tc_demo_settings",
                     changes: Self.demoSettingsChanges))))
             }
+            if Self.showsWork {
+                let work = Task {
+                    for (wait, event) in Self.workedExample {
+                        try await Task.sleep(for: .seconds(wait))
+                        continuation.yield(.event(event))
+                    }
+                }
+                continuation.onTermination = { _ in work.cancel() }
+            }
             if Self.showsReauthPrompt {
                 continuation.yield(.event(.run(RunInfo(
                     id: "run_demo_reauth",
@@ -798,6 +948,12 @@ extension DemoAgent {
 
     /// Text files in the demo project folder.
     static let demoProjectFiles: [String: String] = [
+        "prices/index.html": """
+            <!doctype html><meta name="viewport" content="width=device-width"><title>Prices</title>
+            <style>body{font:18px system-ui;margin:32px;max-width:32em}h1{color:#1f7a3d}
+            div{display:flex;justify-content:space-between;padding:10px 0;border-top:1px solid #ddd}</style>
+            <h1>Prices</h1><div>Coffee <b>$4</b></div><div>Tea <b>$3</b></div><div>Total <b>$7</b></div>
+            """,
         "forecast/saturday-hourly.csv": """
             time,temp_f,rain_chance,wind_mph
             08:00,56,0,6

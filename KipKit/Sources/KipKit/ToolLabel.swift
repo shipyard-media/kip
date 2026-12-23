@@ -53,8 +53,25 @@ public enum ToolLabel {
             default: return String(localized: "Setting a reminder")
             }
         }
+        if name.contains("google") {
+            // Gmail and Google Calendar: google.mail_search, google__calendar_create.
+            switch verb {
+            case "mail_draft": return String(localized: "Writing a draft email")
+            case "mail_send": return String(localized: "Sending an email")
+            case "mail_trash": return String(localized: "Moving an email to the trash")
+            case "calendar_create": return String(localized: "Adding to your calendar")
+            case "calendar_update": return String(localized: "Changing an event")
+            case "calendar_delete": return String(localized: "Deleting an event")
+            case let v where v.hasPrefix("mail_"): return String(localized: "Checking your mail")
+            case let v where v.hasPrefix("calendar_"): return String(localized: "Checking your calendar")
+            default: break
+            }
+        }
         if verb.contains("fetch") || verb.contains("browse") || name == "web.get" {
             return String(localized: "Reading a web page")
+        }
+        if name == "web.search" {
+            return String(localized: "Searching the web")
         }
         if name.hasPrefix("web.") {
             return String(localized: "Using a website")

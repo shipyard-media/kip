@@ -17,14 +17,25 @@ struct ApprovalCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Label {
-                    Text(kindTitle)
-                } icon: {
-                    Image(systemName: kindSymbol)
-                        .foregroundStyle(Color("Sunset"))
+                if let deed = approval.deed {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "hand.raised")
+                            .foregroundStyle(.tint)
+                            .accessibilityHidden(true)
+                        Text(verbatim: deed.question)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.headline)
+                } else {
+                    Label {
+                        Text(kindTitle)
+                    } icon: {
+                        Image(systemName: kindSymbol)
+                            .foregroundStyle(Color("Sunset"))
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
                 }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
                 Spacer()
                 if let expires = approval.expires, expires > .now {
                     TimeLeft(until: expires)
@@ -35,19 +46,23 @@ struct ApprovalCard: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: approval.title)
-                    .font(.headline)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let target = approval.target, !target.isEmpty {
-                    Text(verbatim: target)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
+            if let thing = approval.thing {
+                AskedThingView(thing: thing)
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: approval.deed == nil ? approval.title : approval.deed?.name ?? approval.title)
+                        .font(approval.deed == nil ? .headline : .body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if approval.deed == nil, let target = approval.target, !target.isEmpty {
+                        Text(verbatim: target)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
                 }
+                .accessibilityElement(children: .combine)
             }
-            .accessibilityElement(children: .combine)
             if approval.kind == .site {
                 Text("Some sites only show their pages to people who are signed in, so Kip may still see little there.")
                     .font(.footnote)
@@ -59,7 +74,9 @@ struct ApprovalCard: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let pull = approval.pullRequest {
+            if approval.thing != nil {
+                // All of it is drawn above.
+            } else if let pull = approval.pullRequest {
                 PullRequestPreview(proposal: pull)
             } else if AppleConnectionAsk.isAppleTool(approval.tool), let detail = approval.detail, !detail.isEmpty {
                 // A change to Contacts, Notes or Reminders: exactly what it will do, shown in
@@ -127,15 +144,9 @@ struct ApprovalCard: View {
                 .controlSize(.large)
                 .disabled(working)
             } else {
-                HStack(spacing: 10) {
-                    Button(role: .destructive) { decide(approve: false) } label: {
-                        Text("Don't Allow").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    Button { decide(approve: true) } label: {
-                        Text("Allow").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { allowButtons }
+                    VStack(spacing: 8) { allowButtons }
                 }
                 .controlSize(.large)
                 .disabled(working)
@@ -158,6 +169,17 @@ struct ApprovalCard: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(.separator.opacity(0.6))
         }
+    }
+
+    @ViewBuilder private var allowButtons: some View {
+        Button(role: .destructive) { decide(approve: false) } label: {
+            Text("Don't Allow").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        Button { decide(approve: true) } label: {
+            Text("Allow").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
     }
 
     /// Allow Once, Always Allow and Don't Allow, side by side when they fit and stacked when
@@ -244,6 +266,51 @@ struct ApprovalCard: View {
             await store.answer(approval, with: text)
             working = false
         }
+    }
+}
+
+/// What you're saying yes to, drawn as what it is: a reminder with its circle, an email with all
+/// of its words.
+private struct AskedThingView: View {
+    let thing: AskedThing
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: thing.symbol)
+                .foregroundStyle(.secondary)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: thing.title)
+                    .font(.body.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(Array(thing.facts.enumerated()), id: \.offset) { _, fact in
+                    Text(verbatim: fact)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let text = thing.text {
+                    CappedScroll(maxHeight: 220) {
+                        Text(verbatim: text)
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            #if os(macOS)
+                            .textSelection(.enabled)
+                            #endif
+                    }
+                    .padding(.top, 4)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(12)
+        .background(.background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(.separator.opacity(0.6))
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

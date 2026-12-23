@@ -614,6 +614,12 @@ final class SamePageNameTests: XCTestCase {
             XCTAssertEqual(title, conv)
             let copy = try await store.localHTMLCopy(for: card)
             XCTAssertEqual(try Data(contentsOf: copy), want)
+            // Made again over the old one, so what's shared is always the page as it is now.
+            try Data("older".utf8).write(to: copy)
+            let again = try await store.localHTMLCopy(for: card)
+            XCTAssertEqual(again, copy)
+            XCTAssertEqual(again.pathExtension, "html")
+            XCTAssertEqual(try Data(contentsOf: again), want)
             _ = try await store.shareLink(for: card)
             let shared = await mac.shared
             XCTAssertEqual(shared.last, conv)

@@ -19,6 +19,8 @@ struct KipApp: App {
     /// Checks Kip's own services, repairs what it can, and offers fixes in plain words.
     @State private var doctor = DoctorController()
     #endif
+    /// When you last looked, for "while you were away".
+    @State private var away = AwayWatch.live()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -29,6 +31,7 @@ struct KipApp: App {
                 .environment(network)
                 .environment(dictation)
                 .environment(notifications)
+                .environment(away)
                 #if os(macOS)
                 .environment(localServices)
                 .environment(doctor)
@@ -44,6 +47,8 @@ struct KipApp: App {
                     dictation.attach(to: store, network: network)
                     notifications.attach(to: store, navigator: navigator)
                     store.start()
+                    away.onLooked = { Task { await store.look() } }
+                    Task { await away.returned(open: navigator.selectedConversation) { await store.lastLookedAnywhere() } }
                     #if os(macOS)
                     pageChecker.start(with: store)
                     doctor.attach(services: localServices, network: network, store: store)
@@ -76,8 +81,20 @@ struct KipApp: App {
                 .onChange(of: store.scheduleLoaded) { _, _ in
                     notifications.sync(from: store)
                 }
-                .onChange(of: scenePhase) { _, phase in
+                // Opening a conversation takes the card away: you're looking again.
+                .onChange(of: navigator.selectedConversation) { _, conv in
+                    if conv != nil { away.seen() }
+                }
+                #if os(macOS)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    if scenePhase == .active { away.left() }
+                }
+                #endif
+                .onChange(of: scenePhase) { old, phase in
+                    // On its way to the back it's inactive first, and only then in the background.
+                    if old == .active { away.left() }
                     if phase == .active {
+                        Task { await away.returned(open: navigator.selectedConversation) { await store.lastLookedAnywhere() } }
                         network.wake()
                         Task {
                             #if os(macOS)

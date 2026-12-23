@@ -5,8 +5,8 @@ import KipKit
 /// podcasts playing in other apps. The Mac has no shared audio session and needs none of this.
 enum AudioSessionSetup {
     #if os(iOS)
-    /// Lets other apps' audio keep playing alongside Kip's silent clips. Called at launch and
-    /// before the boat starts playing. Leaves dictation's recording session alone.
+    /// Lets other apps' audio keep playing alongside Kip's silent clips. Called at launch.
+    /// Leaves dictation's recording session alone.
     static func mixWithOthers() {
         let session = AVAudioSession.sharedInstance()
         guard AudioSessionPolicy.mayMixWithOthers(currentCategory: session.category.rawValue) else { return }
