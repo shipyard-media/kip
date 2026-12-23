@@ -310,6 +310,8 @@ public struct DoctorInputs: Equatable, Sendable {
     public struct Agent: Equatable, Sendable {
         public enum State: Equatable, Sendable {
             case ready
+            /// An API key is saved, and the subscription isn't signed in.
+            case apiKeyOnly
             case needsSignIn
             case settingUp
             case setUpFailed
@@ -339,7 +341,7 @@ public struct DoctorInputs: Equatable, Sendable {
                 case .failed:
                     state = .setUpFailed
                 case .added:
-                    state = agent.signedIn ? .ready : .needsSignIn
+                    state = agent.hasAPIKeyOnly ? .apiKeyOnly : (agent.hasAnyAuth ? .ready : .needsSignIn)
                 }
                 return Agent(id: agent.id, name: agent.name, state: state, isDefault: agent.isDefault)
             }
@@ -370,6 +372,8 @@ public struct DoctorInputs: Equatable, Sendable {
     /// Coding agents the workspace started without, because their settings disagree with
     /// Kip's (by name: "agy", "Codex").
     public var agentsLeftOut: [String]
+    /// The agent whose subscription the default model runs on, when it isn't signed in.
+    public var defaultModelNeedsSignIn: String?
 
     public init(
         services: LocalServicesStatus,
@@ -384,7 +388,8 @@ public struct DoctorInputs: Equatable, Sendable {
         settingsUpdate: [String] = [],
         thisMacConnected: Bool? = nil,
         connectionProblem: String? = nil,
-        agentsLeftOut: [String] = []
+        agentsLeftOut: [String] = [],
+        defaultModelNeedsSignIn: String? = nil
     ) {
         self.services = services
         self.missingParts = missingParts
@@ -399,6 +404,7 @@ public struct DoctorInputs: Equatable, Sendable {
         self.thisMacConnected = thisMacConnected
         self.connectionProblem = connectionProblem
         self.agentsLeftOut = agentsLeftOut
+        self.defaultModelNeedsSignIn = defaultModelNeedsSignIn
     }
 }
 
@@ -482,7 +488,7 @@ public enum KipDoctor {
         if let settings = settingsCheck(inputs.settingsUpdate) {
             checks.append(settings)
         }
-        checks.append(contentsOf: agentChecks(inputs.agents))
+        checks.append(contentsOf: agentChecks(inputs.agents, defaultModelNeeds: inputs.defaultModelNeedsSignIn))
         checks.append(networkCheck(inputs.network))
         return DoctorReport(checks: checks, checkedAt: date)
     }
@@ -674,12 +680,27 @@ public enum KipDoctor {
         }
     }
 
-    private static func agentChecks(_ agents: [DoctorInputs.Agent]) -> [DoctorCheck] {
+    private static func agentChecks(_ agents: [DoctorInputs.Agent], defaultModelNeeds: String?) -> [DoctorCheck] {
         agents.map { agent in
             let id = "agent.\(agent.id)"
+            if agent.id == defaultModelNeeds, agent.state == .apiKeyOnly || agent.state == .needsSignIn {
+                return DoctorCheck(
+                    id: id, title: agent.name, status: .problem,
+                    summary: "Subscription not signed in",
+                    explanation: agent.state == .apiKeyOnly
+                        ? "Your default model runs on your \(agent.name) subscription. An API key is saved, but it doesn\u{2019}t cover that model."
+                        : "Your default model runs on your \(agent.name) subscription.",
+                    fix: DoctorFix(action: .signInAgent, label: "Sign In", target: agent.id)
+                )
+            }
             switch agent.state {
             case .ready:
                 return DoctorCheck(id: id, title: agent.name, status: .ok, summary: "Signed in")
+            case .apiKeyOnly:
+                return DoctorCheck(
+                    id: id, title: agent.name, status: .ok, summary: "API key saved",
+                    explanation: "Its subscription isn\u{2019}t signed in, so models from the subscription can\u{2019}t answer."
+                )
             case .settingUp:
                 return DoctorCheck(id: id, title: agent.name, status: .working, summary: "Setting up\u{2026}")
             case .needsSignIn:

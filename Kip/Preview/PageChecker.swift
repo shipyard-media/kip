@@ -73,7 +73,7 @@ final class PageChecker: NSObject, WKNavigationDelegate {
         guard let store else { return }
         let started = Date()
         let size = CGSize(width: max(320, min(request.width, 2560)), height: max(240, min(request.height, 1600)))
-        let url = PreviewURL.url(for: request.path)
+        let url = request.viewerURL
         let handler = ProjectFileSchemeHandler(store: store)
         handler.entryURL = url
         var pageProblem: String?

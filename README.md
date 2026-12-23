@@ -60,7 +60,7 @@ Kip on the Mac talks to the agent at `127.0.0.1`, on this Mac only; that's also 
 
 Opening a link only fills in Settings; Kip never pairs with a new address without your tap.
 
-**Coding agents.** The first time Kip on the Mac connects, it shows the coding agents your Mac can use, with Grok Build ticked. Only the ones you pick are downloaded and kept up to date. Settings has the same list for adding, updating or removing one later, and OpenCode is there too. Under **Advanced**, **Add an Agent from a Recipe…** adds one Kip doesn't list, after you agree that nobody has checked it.
+**Coding agents.** The first time Kip on the Mac connects, it shows the coding agents your Mac can use, with Claude Code ticked. Only the ones you pick are downloaded and kept up to date. Settings has the same list for adding, updating or removing one later, and OpenCode is there too. Under **Advanced**, **Add an Agent from a Recipe…** adds one Kip doesn't list, after you agree that nobody has checked it.
 
 **Signing agents in.** On the Mac that runs them, each agent has **Sign In…** in the first-launch list and in Settings. You paste an API key, or an access token the agent's own tool makes (a Codex access token), or sign in to your xAI account on xAI's page with a code Kip shows. Kip sends the key only to this Mac, through an address that listens on 127.0.0.1 alone; the address phones use refuses sign-ins. The key isn't kept in Kip or shown again. Two sign-ins aren't offered because they renew themselves and the sandbox would hold them: the ChatGPT browser sign-in for Codex, and the Google account sign-in for Antigravity. Phones and iPads can't sign agents in.
 

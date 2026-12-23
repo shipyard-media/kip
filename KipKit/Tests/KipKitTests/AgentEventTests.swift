@@ -64,6 +64,19 @@ final class AgentEventTests: XCTestCase {
         XCTAssertEqual(a.kind, .question)
         XCTAssertEqual(a.title, "Which calendar?")
         XCTAssertNil(a.tool)
+        XCTAssertEqual(a.options, [])
+    }
+
+    // kip#154: a question's choices come as options, shown as buttons.
+    func testAQuestionsChoicesAreItsOptions() {
+        let json = #"{"type":"approval","approval":{"id":"tc_3","kind":"question","tool":"user.ask","question":"My check still fails. Should I keep trying, or stop here?","options":["Keep trying"," Stop here ",""],"state":"pending"}}"#
+        guard case .approval(let a)? = AgentEvent.decode(json) else { return XCTFail("not an approval") }
+        XCTAssertEqual(a.options, ["Keep trying", "Stop here"])
+        // Options that don't decode leave a question without buttons, never no question.
+        let odd = #"{"type":"approval","approval":{"id":"tc_4","kind":"question","question":"Which?","options":"yes|no","state":"pending"}}"#
+        guard case .approval(let b)? = AgentEvent.decode(odd) else { return XCTFail("not an approval") }
+        XCTAssertEqual(b.title, "Which?")
+        XCTAssertEqual(b.options, [])
     }
 
     func testForwardedExeatApprovalIsASandboxApprovalInItsConversation() {

@@ -75,4 +75,22 @@ final class ReplySegmentsTests: XCTestCase {
         ]
         XCTAssertEqual(ReplySegments.replyText(run: "r", in: msgs), "One\n\nTwo")
     }
+
+    // A page Kip made shows right after the run's last reply, below the words about it, not
+    // above them where you'd have to scroll up to find it (receipt test, Dec 22).
+    func testPageCardsFollowTheRunsLastReply() {
+        let messages = [
+            ChatMessage(id: "u1", role: .user, text: "Make a page", run: "r1"),
+            ChatMessage(id: "a1", role: .assistant, text: "Working on it.", run: "r1"),
+            ChatMessage(id: "a2", role: .assistant, text: "I made split-bill.html.", run: "r1"),
+            ChatMessage(id: "u2", role: .user, text: "Make the title green", run: "r2"),
+            ChatMessage(id: "a3", role: .assistant, text: "Done.", run: "r2"),
+            ChatMessage(id: "s3", role: .assistant, text: "", run: "r2", kind: .stopped),
+        ]
+        let anchors = ReplySegments.previewAnchors(messages)
+        XCTAssertEqual(anchors[2], "r1", "after the last reply, not the first")
+        XCTAssertNil(anchors[1])
+        XCTAssertEqual(anchors[4], "r2", "the changed page under the newest reply, not a Stopped line")
+        XCTAssertEqual(anchors.count, 2)
+    }
 }

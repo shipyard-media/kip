@@ -3,7 +3,7 @@ import KipKit
 import SwiftUI
 
 /// The first time Kip connects to the Mac that runs your agent: pick the coding agents you
-/// want. Grok Build is ticked, so one click on Add gets you going. Only the ones you pick are
+/// want. The default, Claude Code, is ticked, so one click on Add gets you going. Only the ones you pick are
 /// downloaded and kept up to date; Settings has the same list for later.
 struct CodingAgentPicker: View {
     private struct SignInTarget: Identifiable {

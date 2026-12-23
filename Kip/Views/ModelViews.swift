@@ -181,6 +181,14 @@ struct ModelOfferCard: View {
 /// Settings › Model: the model new conversations start with, on every paired device.
 struct DefaultModelSection: View {
     @Environment(ChatStore.self) private var store
+    #if os(macOS)
+    private struct SignInTarget: Identifiable {
+        let agent: String
+        var id: String { agent }
+    }
+
+    @State private var signingIn: SignInTarget?
+    #endif
 
     var body: some View {
         if store.canChooseModels {
@@ -197,15 +205,39 @@ struct DefaultModelSection: View {
                     .accessibilityLabel("Default Model")
                     .accessibilityValue(store.defaultModel?.displayName ?? "")
                 }
+                #if os(macOS)
+                // Here, not on the warning: the warning goes away once the sign-in is done.
+                .sheet(item: $signingIn) { target in
+                    SignInSheet(
+                        agentID: target.agent,
+                        preferredMethod: SubscriptionSignInRequirement.preferredMethodID(for: target.agent),
+                        onSignedIn: { Task { await store.refreshModels() } }
+                    )
+                    .environment(store)
+                }
+                #endif
                 if let reason = store.defaultModel?.unavailableReason {
-                    Label(reason, systemImage: "exclamationmark.triangle")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    HStack {
+                        Label(reason, systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        #if os(macOS)
+                        if let agent = store.defaultModel?.signInAgentID {
+                            Spacer()
+                            Button("Sign In…") { signingIn = SignInTarget(agent: agent) }
+                                .accessibilityIdentifier("defaultModelSignInButton")
+                        }
+                        #endif
+                    }
                 }
             } header: {
                 Text("Model")
             } footer: {
+                #if os(macOS)
+                Text("New conversations start with this model. To use another model in one conversation, click the model's name in the toolbar.")
+                #else
                 Text("New conversations start with this model. To use another model in one conversation, tap the model's name under its title.")
+                #endif
             }
         }
     }

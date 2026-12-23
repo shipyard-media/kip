@@ -374,7 +374,7 @@ private struct AssetThumbnail: View {
     var body: some View {
         ZStack {
             Rectangle().fill(.fill.tertiary)
-            if let data = store.thumbnail(for: asset), let image = Image(data: data) {
+            if let data = store.thumbnail(for: asset, in: conv), let image = Image(data: data) {
                 image
                     .resizable()
                     .scaledToFill()
@@ -389,7 +389,7 @@ private struct AssetThumbnail: View {
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .accessibilityHidden(true)
         // Tries again once the Mac is back, so a picture shown while offline fills in.
-        .task(id: "\(asset.id)|\(store.isConnected)") {
+        .task(id: "\(asset.thumbnailKey(in: conv))|\(store.isConnected)") {
             guard asset.isImage || asset.isVideo || asset.preview?.hasPicture == true else { return }
             await store.loadThumbnail(of: asset, in: conv)
         }

@@ -151,6 +151,7 @@ final class DoctorController {
         if let store, store.isSetUp, let url = store.address?.url, PrivateNetworkAddress.isLocalAgent(url),
            let list = try? await store.codingAgents() {
             inputs.agents = DoctorInputs.Agent.from(list.agents)
+            inputs.defaultModelNeedsSignIn = store.defaultModel?.signInAgentID
         }
         if !services.isDemo, let store, store.persistsAddress, services.localAgentRunning {
             if let url = store.address?.url {
