@@ -85,6 +85,8 @@ public enum DemoScreen: String {
     case settingsCard
     /// "Green title for my page": a finished page under Kip's words, and a change to it.
     case page
+    /// "A bedtime story about a lighthouse": the story card and its Read button.
+    case story
 
     public init?(environment: [String: String]) {
         guard environment["KIP_DEMO"] == "1", let screen = environment["KIP_DEMO_SCREEN"] else { return nil }

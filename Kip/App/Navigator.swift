@@ -107,6 +107,8 @@ final class Navigator {
             }
         case .page:
             nav.show(.conversation("conv_demo_page"))
+        case .story:
+            nav.show(.conversation("conv_demo_story"))
         case .inspector, .inspectorLinks:
             nav.show(.conversation("conv_demo_weather"))
             nav.showingInspector = true
