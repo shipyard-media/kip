@@ -400,16 +400,28 @@ public final class ChatStore {
 
     /// Online services the agent can use. Throws when your Mac doesn't know about them yet,
     /// which is how Settings knows to leave the section out.
-    public func connectors() async throws -> [Connector] {
+    public func connectors() async throws -> ConnectorList {
         try await connected().connectors()
     }
 
-    public func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] {
+    public func saveConnector(name: String, url: String, token: String?) async throws -> ConnectorList {
         try await connected().saveConnector(name: name, url: url, token: token)
     }
 
-    public func removeConnector(_ name: String) async throws -> [Connector] {
+    public func removeConnector(_ name: String) async throws -> ConnectorList {
         try await connected().removeConnector(name)
+    }
+
+    public func startConnectorSignIn(_ name: String, returningTo address: URL) async throws -> ConnectorList {
+        try await connected().startConnectorSignIn(name, returningTo: address)
+    }
+
+    public func finishConnectorSignIn(_ name: String, callback: String) async throws -> ConnectorList {
+        try await connected().finishConnectorSignIn(name, callback: callback)
+    }
+
+    public func cancelConnectorSignIn(_ name: String) async throws -> ConnectorList {
+        try await connected().cancelConnectorSignIn(name)
     }
 
     // MARK: Connections
