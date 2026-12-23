@@ -45,6 +45,9 @@ public final class ChatStore {
     public private(set) var work: [String: [WorkStep]] = [:]
     /// How long each finished reply took, by run.
     public private(set) var runTimes: [String: RunTime] = [:]
+    /// How often a conversation's saved messages have come in: when it opens, and again each time
+    /// your Mac is back. The conversation finds its place anew then.
+    public private(set) var historyLoads: [String: Int] = [:]
     /// The words behind a reply's steps, by run and step: loaded when you open them.
     public private(set) var stepTexts: [String: [String: String]] = [:]
     /// The steps the agent is working through in each conversation, for its latest request.
@@ -1416,6 +1419,7 @@ public final class ChatStore {
             }
             for time in history.runTimes { runTimes[time.run] = time }
             show(history.ticks, in: conv)
+            historyLoads[conv, default: 0] += 1
         } catch {
             note(error)
         }

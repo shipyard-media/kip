@@ -216,7 +216,7 @@ public struct DemoAgent: AgentService {
     public func setModel(_ alias: String?, for conv: String) async throws {}
 
     public func conversations() async throws -> [ConversationSummary] {
-        [
+        var list = [
             ConversationSummary(id: Self.weather, title: "Will it rain on Saturday?", runs: 2, updated: Self.ago(4)),
             ConversationSummary(id: Self.brew, title: "Update everything on the Studio", runs: 1, updated: Self.ago(38), alias: "opus"),
             ConversationSummary(id: Self.page, title: "Green title for my page", runs: 4, updated: Self.ago(17)),
@@ -224,6 +224,10 @@ public struct DemoAgent: AgentService {
             ConversationSummary(id: Self.story, title: "A bedtime story about a lighthouse", runs: 1, updated: Self.ago(60 * 22)),
             ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26)),
         ]
+        if let requests = Self.longChatRequests {
+            list.append(ConversationSummary(id: Self.long, title: "Sort out the kitchen", runs: requests, updated: Self.ago(2)))
+        }
+        return list
     }
 
     public func createConversation() async throws -> String {
@@ -252,6 +256,10 @@ public struct DemoAgent: AgentService {
     }
 
     public func history(_ conv: String) async throws -> ConversationHistory {
+        if conv == Self.long, let requests = Self.longChatRequests {
+            try await Task.sleep(for: .milliseconds(400))
+            return Self.longHistory(requests: requests)
+        }
         let lines: [(ChatMessage.Role, String, String, Double)]
         switch conv {
         case Self.weather:

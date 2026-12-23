@@ -27,6 +27,12 @@ struct ConversationView: View {
     @State private var atBottom = true
     /// The card an older one led to: scrolled to and outlined for a moment.
     @State private var found: String?
+    /// The newest rows are laid out for real, so the chat opens where its messages are.
+    @State private var newest = NewestRows()
+    /// The history that has found its place. Until it's the latest one, the chat is opening.
+    @State private var settledLoad: Int?
+    private var historyLoad: Int { conv.flatMap { store.historyLoads[$0] } ?? 0 }
+    private var isOpening: Bool { settledLoad != historyLoad }
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var heightClass
@@ -53,18 +59,27 @@ struct ConversationView: View {
                     // pane, so the scroll view's top edge (and on the Mac, the line drawn there) stays
                     // under the toolbar instead of crossing the pane where the messages start.
                     VStack(spacing: 0) {
-                        LazyVStack(spacing: 0) {
-                            ForEach(placedRows) { placed in
-                                KipSide(face: placed.face) {
-                                    rowView(placed.row)
+                        let rows = placedRows
+                        // Scrolled up while the history comes in again: nothing moves.
+                        let older = newest.older(of: rows.count, isOpening: isOpening && atBottom)
+                        VStack(spacing: 0) {
+                            if older > 0 {
+                                LazyVStack(spacing: 0) {
+                                    ForEach(rows.prefix(older)) { placedRow($0) }
                                 }
                             }
-                            if let conv {
-                                footer(for: conv)
+                            VStack(spacing: 0) {
+                                ForEach(rows.dropFirst(older)) { placedRow($0) }
+                                if let conv {
+                                    footer(for: conv)
+                                }
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id(Self.bottom)
                             }
-                            Color.clear
-                                .frame(height: 1)
-                                .id(Self.bottom)
+                            .frame(maxWidth: .infinity)
+                            // Each row as tall as it is, whatever height the pane offers.
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -77,7 +92,21 @@ struct ConversationView: View {
                 #if os(iOS)
                 .scrollDismissesKeyboard(.interactively)
                 #endif
-                .modifier(TrackBottom(atBottom: $atBottom))
+                .modifier(TrackBottom(atBottom: $atBottom, jumped: found != nil, onTouch: settle) {
+                    proxy.scrollTo(Self.bottom, anchor: .bottom)
+                })
+                // While the chat slides in, the bar under it gets its height and the cards get
+                // theirs. It goes to its end again until that's done, unless you scroll yourself.
+                .task(id: historyLoad) {
+                    guard conv != nil else { return }
+                    for pause in [50, 150, 300, 300] {
+                        try? await Task.sleep(for: .milliseconds(pause))
+                        guard !Task.isCancelled else { return }
+                        guard isOpening, atBottom, found == nil else { break }
+                        proxy.scrollTo(Self.bottom, anchor: .bottom)
+                    }
+                    settle()
+                }
                 .environment(\.shortPane, geometry.size.height < 460)
                 .task(id: found) {
                     guard let found else { return }
@@ -90,7 +119,7 @@ struct ConversationView: View {
                 }
                 .onChange(of: scrollKey) {
                     guard atBottom else { return }
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    withAnimation(isOpening ? nil : .easeOut(duration: 0.2)) {
                         proxy.scrollTo(Self.bottom, anchor: .bottom)
                     }
                 }
@@ -99,8 +128,9 @@ struct ConversationView: View {
                 // shorter: while the keyboard goes away (above all when you swipe it down) the
                 // pane grows every frame, and scrolling then fights your finger and can leave the
                 // keyboard stuck part of the way down. A taller pane keeps the bottom in view anyway.
-                .onChange(of: geometry.size.height) { old, new in
-                    guard atBottom, new < old else { return }
+                // Another width, as when a page opens beside it, wraps every message anew.
+                .onChange(of: geometry.size) { old, new in
+                    guard atBottom, new.height < old.height || new.width != old.width else { return }
                     proxy.scrollTo(Self.bottom, anchor: .bottom)
                 }
             }
@@ -411,6 +441,19 @@ struct ConversationView: View {
         return store.messages[conv]?.last(where: \.isScheduleCard)?.id
     }
 
+    private func placedRow(_ placed: PlacedRow) -> some View {
+        KipSide(face: placed.face) {
+            rowView(placed.row)
+        }
+    }
+
+    /// The chat has opened, or you've taken over: from now on what's on screen stays put.
+    private func settle() {
+        guard isOpening else { return }
+        if atBottom { newest.settle(total: placedRows.count) }
+        settledLoad = historyLoad
+    }
+
     @ViewBuilder
     private func rowView(_ row: Row) -> some View {
         switch row {
@@ -642,11 +685,19 @@ struct ConversationView: View {
 /// Keeps `atBottom` up to date from where you scroll (macOS 15 and iOS 18 onwards; before that
 /// the conversation always follows new messages, as it used to). Only your own scrolling counts:
 /// the conversation's own animated scrolls, the keyboard and a growing field don't make it think
-/// you've scrolled away.
+/// you've scrolled away. Going to a card further up does.
 private struct TrackBottom: ViewModifier {
     @Binding var atBottom: Bool
+    /// The conversation went to a card you asked for.
+    let jumped: Bool
+    /// You put a finger on it, or scrolled.
+    let onTouch: () -> Void
+    /// It rests past its last message, where there's nothing to see.
+    let onPastEnd: () -> Void
 
     @State private var userScrolling = false
+    @State private var resting = true
+    @State private var pastEnd = false
     @State private var distanceFromEnd: CGFloat = 0
 
     /// How close to the end still counts as reading the latest messages.
@@ -655,28 +706,36 @@ private struct TrackBottom: ViewModifier {
     private struct Edge: Equatable {
         var paneHeight: CGFloat
         var distanceFromEnd: CGFloat
+        var pastEnd: Bool
     }
 
     func body(content: Content) -> some View {
         if #available(iOS 18, macOS 15, *) {
             content
                 .onScrollGeometryChange(for: Edge.self, of: { geometry in
-                    Edge(paneHeight: geometry.containerSize.height,
-                         distanceFromEnd: geometry.contentSize.height - geometry.visibleRect.maxY)
+                    let distance = geometry.contentSize.height - geometry.visibleRect.maxY
+                    // Well past what the bars at the top and bottom can account for.
+                    let bars = geometry.contentInsets.top + geometry.contentInsets.bottom
+                    return Edge(paneHeight: geometry.containerSize.height, distanceFromEnd: distance, pastEnd: distance < -(bars + 40))
                 }) { old, new in
                     distanceFromEnd = new.distanceFromEnd
+                    pastEnd = new.pastEnd
+                    if pastEnd, resting { onPastEnd() }
                     // A change of the pane's height is the keyboard or the field, not you.
                     if old.paneHeight == new.paneHeight, userScrolling {
                         atBottom = distanceFromEnd <= Self.slack
                     }
                 }
                 .onScrollPhaseChange { _, phase in
+                    resting = phase == .idle
                     switch phase {
                     case .tracking, .interacting, .decelerating:
+                        if !userScrolling { onTouch() }
                         userScrolling = true
                     case .idle:
-                        if userScrolling { atBottom = distanceFromEnd <= Self.slack }
+                        if userScrolling || jumped { atBottom = distanceFromEnd <= Self.slack }
                         userScrolling = false
+                        if pastEnd { onPastEnd() }
                     default:
                         userScrolling = false
                     }
