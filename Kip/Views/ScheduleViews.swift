@@ -15,6 +15,9 @@ struct ScheduleCard: View {
 
     @State private var working = false
 
+    /// Changes when the last hour begins, so a card left open starts to count.
+    @State private var now = Date.now
+
     /// The item as it is now. Once the list has been read and no longer has it (it ended
     /// more than a week ago), an old card doesn't look active again or offer Cancel.
     private var current: ScheduledItem {
@@ -65,15 +68,28 @@ struct ScheduleCard: View {
                 Divider()
                 NotificationOffer(offer: offer)
             }
+            // The time left, in its last hour. Before that the day and time say it.
+            if current.isActive, case .counting(let end) = ReminderClock.phase(of: current, now: now) {
+                ReminderCountdown(from: min(now, end), to: end)
+            }
         }
         .padding(14)
         .frame(maxWidth: 560, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(.background.secondary)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(.separator.opacity(0.6))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: current.next) {
+            now = .now
+            guard let next = current.next else { return }
+            let wait = next.addingTimeInterval(-ReminderClock.lastStretch).timeIntervalSinceNow
+            guard wait > 0 else { return }
+            try? await Task.sleep(for: .seconds(wait + 0.5))
+            if !Task.isCancelled { now = .now }
+        }
     }
 
     private var symbol: String {
@@ -94,6 +110,10 @@ struct ScheduleCard: View {
         case .cancelled:
             return String(localized: "\(what) \u{00B7} Cancelled")
         case .done:
+            // Yours to say, for a reminder; a task is done once Kip has done it.
+            if current.kind == .reminder, current.checked == nil, current.lastFired != nil {
+                return String(localized: "\(what) \u{00B7} Went off")
+            }
             return String(localized: "\(what) \u{00B7} Done")
         }
     }
@@ -148,22 +168,135 @@ private struct NotificationOffer: View {
     }
 }
 
-/// A reminder going off, in the conversation: a bell and its words, from Kip.
+/// The time left on a reminder's card, in large numbers.
+private struct ReminderCountdown: View {
+    let start: Date
+    let end: Date
+
+    init(from start: Date, to end: Date) {
+        self.start = start
+        self.end = end
+    }
+
+    var body: some View {
+        TimelineView(.explicit([start, end])) { context in
+            // At its time, until the news of it comes: no count of zero.
+            if context.date < end {
+                Text("in \(Text(timerInterval: context.date...end, countsDown: true))")
+            } else {
+                Text("It\u{2019}s time")
+            }
+        }
+        .modifier(LargeTime())
+    }
+}
+
+/// How the time stands out on a reminder's card.
+private struct LargeTime: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(.largeTitle.weight(.semibold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A reminder going off, in the conversation. The newest one waits for you: Done, or ten more
+/// minutes. After that, and for older ones, it's a bell and its words.
 struct ReminderLine: View {
+    @Environment(ChatStore.self) private var store
     let message: ChatMessage
+    /// The last time this reminder went off, so what you say is about this one.
+    var isNewest = false
+
+    @State private var working = false
+
+    private var item: ScheduledItem? {
+        guard isNewest, let id = message.about else { return nil }
+        return store.scheduledItem(id)
+    }
+
+    var body: some View {
+        if let item, item.rang != nil, store.canAnswerReminders {
+            card(item)
+        } else {
+            line
+        }
+    }
+
+    private func card(_ item: ScheduledItem) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(late ? "Reminder, a little late" : "Reminder")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(message.text)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            Text("It\u{2019}s time")
+                .modifier(LargeTime())
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { buttons(item) }
+                VStack(spacing: 8) { buttons(item) }
+            }
+            .controlSize(.large)
+            .disabled(working)
+        }
+        .padding(14)
+        .frame(maxWidth: 560, alignment: .leading)
+        .background(.background.secondary)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.separator.opacity(0.6))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func buttons(_ item: ScheduledItem) -> some View {
+        Button { answer { await store.remindAgain(item.id) } } label: {
+            Text("In 10 Minutes").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        Button { answer { await store.finish(reminder: item.id) } } label: {
+            Text("Done").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+    }
+
+    private func answer(_ tell: @escaping () async -> Bool) {
+        working = true
+        Task {
+            _ = await tell()
+            working = false
+        }
+    }
+
+    /// What became of it, on the newest one.
+    private var outcome: String? {
+        guard let item else { return nil }
+        if item.checked != nil { return String(localized: "Done") }
+        if item.isActive, !item.isRepeating, let when = item.when { return String(localized: "Moved to \(when)") }
+        return nil
+    }
 
     private var late: Bool {
         if case .reminder(let late) = message.kind { return late }
         return false
     }
 
-    var body: some View {
+    private var line: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "bell.fill")
+            Image(systemName: item?.checked != nil ? "checkmark.circle.fill" : "bell.fill")
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
-                Text(late ? "Reminder, a little late" : "Reminder")
+                Text(outcome ?? (late ? String(localized: "Reminder, a little late") : String(localized: "Reminder")))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text(message.text)

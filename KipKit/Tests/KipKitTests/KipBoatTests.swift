@@ -3,12 +3,10 @@ import CoreGraphics
 import Foundation
 import Testing
 
-/// The chat's work line shows Kip's boat with no tile behind it (#66), drawn from the
-/// transparent HEVC-with-alpha clips. #75: beside "Kip is on it" the boat looked dim. The clips
-/// themselves are fine (these tests check that); the work line drew them inside a disabled
-/// button, which faded its whole label.
-@Suite("Kip's boat in the chat work line")
-struct WorkLineBoatTests {
+/// Kip's boat shows with no tile behind it (#66), drawn from a transparent one-frame clip. These
+/// check the art itself, and that a conversation has one boat (#174).
+@Suite("Kip's boat")
+struct KipBoatTests {
     static let repoRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // KipKitTests
         .deletingLastPathComponent()  // Tests
@@ -87,10 +85,9 @@ struct WorkLineBoatTests {
         return s
     }
 
-    @Test("The transparent clips keep the boat's full brightness, and clear corners", arguments: [
-        ("kip-still-alpha", 0), ("kip-working-alpha", 0), ("kip-working-alpha", 20), ("kip-working-alpha", 60),
-    ])
-    func clipsAreBright(clip: String, frame: Int) async throws {
+    @Test("The transparent still keeps the boat's full brightness, and clear corners")
+    func stillIsBright() async throws {
+        let clip = "kip-still-alpha", frame = 0
         let f = try await Self.decode(clip, frame: frame)
         #expect(f.width == 288 && f.height == 288)
         for (x, y) in [(2, 2), (285, 2), (2, 285), (285, 285)] {
@@ -107,12 +104,22 @@ struct WorkLineBoatTests {
         #expect(s.hullBlue.b - s.hullBlue.r > 100, "\(clip) frame \(frame): hull blue \(s.hullBlue)")
     }
 
-    @Test("The work line never draws the boat inside a disabled button")
-    func workLineDoesNotFadeTheBoat() throws {
-        let source = try String(contentsOf: Self.repoRoot.appendingPathComponent("Kip/Views/WorkLine.swift"), encoding: .utf8)
-        // A disabled SwiftUI button fades its whole label, boat included, which made the boat
-        // beside "Kip is on it" look dim (#75). With nothing to expand, the line isn't a button.
-        #expect(!source.contains(".disabled("), "WorkLine should not disable its button; show a plain line instead")
-        #expect(source.contains("showsTile: false"))
+    @Test("The boat is drawn in two places: the end of the newest reply, and the welcome screen")
+    func oneBoat() throws {
+        let views = Self.repoRoot.appendingPathComponent("Kip")
+        let files = try #require(FileManager.default.enumerator(at: views, includingPropertiesForKeys: nil))
+        var places: [String] = []
+        for case let file as URL in files where file.pathExtension == "swift" {
+            if try String(contentsOf: file, encoding: .utf8).contains("KipMark(") { places.append(file.lastPathComponent) }
+        }
+        #expect(places.sorted() == ["ReplyFoot.swift", "WelcomeView.swift"])
+    }
+
+    @Test("The line with the boat never draws it inside a disabled button")
+    func theLineDoesNotFadeTheBoat() throws {
+        let source = try String(contentsOf: Self.repoRoot.appendingPathComponent("Kip/Views/ReplyFoot.swift"), encoding: .utf8)
+        // A disabled SwiftUI button fades its whole label, boat included (#75). With nothing to
+        // open, the line isn't a button.
+        #expect(!source.contains(".disabled("))
     }
 }

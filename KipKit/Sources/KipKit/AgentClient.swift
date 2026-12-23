@@ -131,6 +131,9 @@ public protocol AgentService: Sendable {
         message: CreateConversationMessage?
     ) async throws -> CreatedConversation
     func history(_ conv: String) async throws -> ConversationHistory
+    /// The words behind a reply's steps (its plan, notes and thoughts), by step id. They're not
+    /// part of the history, so opening a conversation stays quick.
+    func stepTexts(run: String) async throws -> [String: String]
     /// Names a conversation; nil or blank goes back to the agent's name for it. Returns the
     /// conversation as it is now.
     func renameConversation(_ conv: String, to title: String?) async throws -> ConversationSummary
@@ -199,8 +202,21 @@ public protocol AgentService: Sendable {
     func removeConnector(_ name: String) async throws -> [Connector]
     /// Reminders and scheduled tasks: those waiting, and those that ended this week.
     func schedule() async throws -> [ScheduledItem]
+    /// You're done with a reminder that went off, on every device.
+    func finishReminder(_ id: String) async throws
+    /// A reminder that went off goes off again in a while.
+    func moveReminder(_ id: String, minutes: Int) async throws
     /// Cancels one that's still waiting. Gone already: no error.
     func cancelScheduled(_ id: String) async throws
+
+    /// Ticks a thing in a list in one of the replies, or takes the tick off.
+    func tick(_ tick: Tick, in conv: String) async throws
+    /// What the agent made in every conversation, newest first. `before` is an earlier page's `next`.
+    func made(before: String?) async throws -> MadePage
+    /// When you last looked at Kip on any device. nil: never said.
+    func lastLooked() async throws -> Date?
+    /// You looked just now.
+    func look() async throws
 
     // What the agent made (see `AgentPreview`).
 
@@ -290,6 +306,8 @@ public protocol AgentService: Sendable {
 }
 
 public extension AgentService {
+    func stepTexts(run: String) async throws -> [String: String] { [:] }
+
     func upload(_ attachment: OutgoingAttachment, to conv: String) async throws -> Attachment {
         throw AgentError.attachmentsUnsupported
     }
@@ -369,7 +387,13 @@ public extension AgentService {
     func removeConnector(_ name: String) async throws -> [Connector] { throw AgentError.needsUpdate }
     // A test double or a Mac too old to keep reminders.
     func schedule() async throws -> [ScheduledItem] { throw AgentError.needsUpdate }
+    func finishReminder(_ id: String) async throws { throw AgentError.needsUpdate }
+    func moveReminder(_ id: String, minutes: Int) async throws { throw AgentError.needsUpdate }
     func cancelScheduled(_ id: String) async throws { throw AgentError.needsUpdate }
+    func tick(_ tick: Tick, in conv: String) async throws { throw AgentError.needsUpdate }
+    func made(before: String?) async throws -> MadePage { throw AgentError.needsUpdate }
+    func lastLooked() async throws -> Date? { throw AgentError.needsUpdate }
+    func look() async throws { throw AgentError.needsUpdate }
     func models() async throws -> ModelList { ModelList(models: [], defaultAlias: nil) }
     func setDefaultModel(_ alias: String?) async throws { throw AgentError.notAllowed }
     func setModel(_ alias: String?, for conv: String) async throws { throw AgentError.notAllowed }
@@ -577,6 +601,15 @@ public struct AgentClient: AgentService {
     public func history(_ conv: String) async throws -> ConversationHistory {
         let safe = try Self.segment(conv)
         return try await get("v1/conversations/\(safe)/messages")
+    }
+
+    public func stepTexts(run: String) async throws -> [String: String] {
+        struct Steps: Decodable { var steps: [Lenient<WorkStep.Row>] }
+        let safe = try Self.segment(run)
+        let found: Steps = try await get("v1/runs/\(safe)/steps")
+        return found.steps.reduce(into: [:]) { texts, row in
+            if let row = row.value, let text = row.text { texts[row.id] = text }
+        }
     }
 
     public func renameConversation(_ conv: String, to title: String?) async throws -> ConversationSummary {
@@ -805,6 +838,41 @@ public struct AgentClient: AgentService {
             request.url = parts.url ?? url
         }
         return try await (perform(request) as List).items.compactMap(\.value)
+    }
+
+    public func finishReminder(_ id: String) async throws {
+        let _: Ignored = try await send("POST", "v1/schedule/\(Self.segment(id))/done", body: [String: String]())
+    }
+
+    public func moveReminder(_ id: String, minutes: Int) async throws {
+        let _: Ignored = try await send("POST", "v1/schedule/\(Self.segment(id))/later", body: ["minutes": minutes])
+    }
+
+    public func tick(_ tick: Tick, in conv: String) async throws {
+        let _: Tick = try await send("PUT", "v1/conversations/\(Self.segment(conv))/ticks", body: tick)
+    }
+
+    public func made(before: String?) async throws -> MadePage {
+        var request = makeRequest("GET", "v1/made")
+        if let before, let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            // It holds a time zone, whose "+" a query reads as a space.
+            let safe = before.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? before
+            parts.percentEncodedQuery = "before=\(safe)"
+            request.url = parts.url
+        }
+        return try await perform(request)
+    }
+
+    private struct Looked: Decodable { var at: String? }
+
+    public func lastLooked() async throws -> Date? {
+        // Kip waits for this before it shows what came back, so not for long.
+        let looked: Looked = try await perform(makeRequest("GET", "v1/looked", timeout: 5))
+        return Timestamp.date(looked.at)
+    }
+
+    public func look() async throws {
+        try await sendWithoutBody("PUT", "v1/looked")
     }
 
     public func cancelScheduled(_ id: String) async throws {

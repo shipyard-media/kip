@@ -491,8 +491,8 @@ final class ChatStoreTests: XCTestCase {
     func testTheDemoAgentLoads() async {
         let store = ChatStore.live(environment: ["KIP_DEMO": "1"])
         await store.refresh()
-        XCTAssertEqual(store.conversations.count, 4)
-        XCTAssertEqual(store.pendingApprovals.count, 4)
+        XCTAssertEqual(store.conversations.count, 6)
+        XCTAssertEqual(store.pendingApprovals.count, 5)
         let first = store.conversations[0].id
         await store.open(first)
         XCTAssertEqual(store.messages[first]?.count, 8, "five messages (including a two-segment reply), a reminder card, a reminder and a scheduled request")
