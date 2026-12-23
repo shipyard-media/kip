@@ -102,13 +102,13 @@ struct SettingsView: View {
             TabView(selection: $navigator.settingsTab) {
                 Form {
                     YourNameSection()
+                    DefaultModelSection()
                     yourMac
                     // A family member's Kip uses the agent the owner's login runs: nothing to
                     // start or stop here.
                     if store.isMacOwner && !services.joinedAnotherLogin {
                         LocalServicesSection()
                     }
-                    DefaultModelSection()
                     PrivateNetworkSection()
                     DictationSection()
                     disconnect
@@ -138,7 +138,6 @@ struct SettingsView: View {
                         .tag(SettingsTab.reminders)
                 }
                 Form {
-                    DefaultModelSection()
                     // GitHub, Google, Apple and online connectors on this Mac are the owner's.
                     if store.isMacOwner {
                         ConnectionsSection(github: $github, signIn: $gitHubSignIn)
@@ -277,7 +276,13 @@ struct SettingsView: View {
     private var yourMac: some View {
         if let current = store.address {
             Section {
-                LabeledContent("Address", value: current.displayHost)
+                // The Mac that runs Kip is reached on its own port, which nobody can use for
+                // anything: it is just "This Mac" (#144). A paired Mac's address helps.
+                if PrivateNetworkAddress.isLoopback(current.url) {
+                    LabeledContent("Address", value: String(localized: "This Mac"))
+                } else {
+                    LabeledContent("Address", value: current.displayHost)
+                }
                 LabeledContent("Status") {
                     StatusText(connection: store.connection)
                 }

@@ -102,9 +102,13 @@ public enum DaemonState: Equatable, Sendable {
 /// One plain-English summary across all three local helpers.
 public struct LocalServicesStatus: Equatable, Sendable {
     public let states: [DaemonKind: DaemonState]
+    /// Kip is restarting all of them (Restart Services, the Doctor): until each answers again,
+    /// they're restarting, not running, even while an old one is still on its way out (kip#150).
+    public let restarting: Bool
 
-    public init(states: [DaemonKind: DaemonState]) {
+    public init(states: [DaemonKind: DaemonState], restarting: Bool = false) {
         self.states = states
+        self.restarting = restarting
     }
 
     public static var stopped: LocalServicesStatus {
@@ -124,11 +128,11 @@ public struct LocalServicesStatus: Equatable, Sendable {
     }
 
     public var isHealthy: Bool {
-        orderedStates.allSatisfy { $0.1.isRunning }
+        !restarting && orderedStates.allSatisfy { $0.1.isRunning }
     }
 
     public var isBusy: Bool {
-        orderedStates.contains { $0.1.isBusy }
+        restarting || orderedStates.contains { $0.1.isBusy }
     }
 
     public var hasProblem: Bool {
@@ -142,6 +146,9 @@ public struct LocalServicesStatus: Equatable, Sendable {
     /// One plain-English headline for Settings.
     public var headline: String {
         if isHealthy { return "Running" }
+        if restarting || orderedStates.contains(where: { if case .restarting = $0.1 { return true }; return false }) {
+            return "Restarting\u{2026}"
+        }
         if isBusy { return "Starting\u{2026}" }
         if hasProblem { return "Needs attention" }
         if isAllStopped { return "Off" }
@@ -159,6 +166,9 @@ public struct LocalServicesStatus: Equatable, Sendable {
                 return "Your Mac\u{2019}s background services were already running, so Kip connected to them automatically."
             }
             return "Kip is running your Mac\u{2019}s background services and will restart them automatically if one stops."
+        }
+        if restarting {
+            return "Restarting your Mac\u{2019}s background services\u{2026}"
         }
         if isBusy {
             if let restarting = orderedStates.first(where: { if case .restarting = $0.1 { return true }; return false }) {
@@ -980,11 +990,23 @@ public struct LiveDaemonProcessLauncher: DaemonProcessLaunching {
 @Observable
 @MainActor
 public final class LocalDaemonManager {
-    public private(set) var states: [DaemonKind: DaemonState]
+    public private(set) var states: [DaemonKind: DaemonState] {
+        didSet { noteServicesComingUp() }
+    }
     public private(set) var lastUpdated: Date?
+    /// Restart Services (or the Doctor) is under way: from the press until it's done.
+    public private(set) var isRestarting = false {
+        didSet { noteServicesComingUp() }
+    }
 
     public var status: LocalServicesStatus {
-        LocalServicesStatus(states: states)
+        LocalServicesStatus(states: states, restarting: isRestarting)
+    }
+
+    /// While Kip itself starts or restarts the helpers, not reaching the agent on this Mac is
+    /// expected: Kip says it's reconnecting, not to quit (kip#150).
+    private func noteServicesComingUp() {
+        LocalServicesActivity.comingUp = isRestarting || states.values.contains { $0.isBusy }
     }
 
     public let configuration: DaemonConfiguration
@@ -1129,10 +1151,8 @@ public final class LocalDaemonManager {
         guard !isTerminating, isActive else { return }
         guard case .running(ownership: .managed) = states[.exeat] else { return }
         guard let executable = locator.locate(.exeat) else { return }
-        let result = ExeatPlanloopPolicy.prepareMultiPolicy(
-            stateDir: configuration.exeatStateDir,
-            executable: executable
-        )
+        let result = await Self.prepareExeatPolicies(stateDir: configuration.exeatStateDir, executable: executable)
+        guard !isTerminating, isActive, case .running(ownership: .managed) = states[.exeat] else { return }
         guard case .ready(let prepared) = result else { return }
         let target = usableExeatPolicies(prepared)
         let targetPaths = target.map { $0.standardizedFileURL.path }
@@ -1155,7 +1175,9 @@ public final class LocalDaemonManager {
 
     /// Restarts Kip-managed helpers and re-probes any external ones.
     public func restartAll() async {
-        guard !isTerminating else { return }
+        guard !isTerminating, !isRestarting else { return }
+        isRestarting = true
+        defer { isRestarting = false }
         // A restart tries the companion policies again; they may agree by now.
         exeatWithoutCompanions = false
         let generationBeforeStop = lifecycleGeneration
@@ -1309,10 +1331,9 @@ public final class LocalDaemonManager {
         if kind == .exeat {
             // Fail closed: without --policy the daemon would load the person's own claude.yaml,
             // so if no safe policy can be prepared, exeat is not started at all.
-            switch ExeatPlanloopPolicy.prepareMultiPolicy(
-                stateDir: configuration.exeatStateDir,
-                executable: executable
-            ) {
+            let prepared = await Self.prepareExeatPolicies(stateDir: configuration.exeatStateDir, executable: executable)
+            guard isCurrentGeneration(generation) else { return }
+            switch prepared {
             case .ready(let prepared):
                 let urls = usableExeatPolicies(prepared)
                 exeatPolicies = urls
@@ -1508,6 +1529,17 @@ public final class LocalDaemonManager {
     }
 
     /// The prepared policies, or only the main one while the companions are left out.
+    /// Checks the policies exeat will load. That runs exeat itself (with 5 to 10 second
+    /// timeouts), so it runs off the main actor: a slow exeat never freezes Kip's window (kip#115).
+    private nonisolated static func prepareExeatPolicies(
+        stateDir: URL,
+        executable: URL
+    ) async -> ExeatPlanloopPolicy.MultiPolicyPreparationResult {
+        await Task.detached(priority: .userInitiated) {
+            ExeatPlanloopPolicy.prepareMultiPolicy(stateDir: stateDir, executable: executable)
+        }.value
+    }
+
     private func usableExeatPolicies(_ prepared: [URL]) -> [URL] {
         guard exeatWithoutCompanions, prepared.count > 1 else {
             exeatPoliciesLeftOut = []

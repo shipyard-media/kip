@@ -21,7 +21,13 @@ plutil -replace KipBuildDate -string "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$plist"
 
 if commit=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null); then
   count=$(git -C "$repo" rev-list --count HEAD)
-  if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+  # Xcode rewrites KipKit/Package.resolved while it builds: it adds the pins it resolved and a
+  # new originHash. That alone isn't a local change (kip#152). Any other change to it is: a pin
+  # that was changed or removed shows as a removed line other than originHash.
+  resolved=KipKit/Package.resolved
+  if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no -- . ":(exclude)$resolved" 2>/dev/null)" ] ||
+     git -C "$repo" diff -U0 HEAD -- "$resolved" 2>/dev/null |
+       grep '^-' | grep -v '^---' | grep -qv '"originHash"'; then
     changed=YES
   else
     changed=NO

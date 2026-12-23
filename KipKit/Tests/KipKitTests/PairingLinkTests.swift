@@ -101,6 +101,13 @@ final class PairingLinkTests: XCTestCase {
         XCTAssertEqual(list.map(\.admin), [true, false])
         XCTAssertNotNil(list[0].created)
         XCTAssertEqual(list.map(\.current), [true, nil])
+        XCTAssertEqual(list.map(\.lastSeen), [nil, nil])
+
+        // kip#151: when a device last connected, from a Mac that says.
+        let seen = #"{"devices":[{"id":"dev_3","name":"iPhone","admin":false,"created":"2026-12-17T13:05:00.000-08:00","last_seen":"2026-12-22T17:01:00.000-08:00"},{"id":"dev_4","name":"iPhone","last_seen":42}]}"#
+        let two = try JSONDecoder().decode(List.self, from: Data(seen.utf8)).devices
+        XCTAssertNotNil(two[0].lastSeen)
+        XCTAssertNil(two[1].lastSeen, "an odd value is no date, and no failure")
 
         let offer = #"{"code":"abcd1234","expires":"2026-12-17T21:10:00Z","url":"http://100.64.0.7:7878","link":"kip://pair?url=http%3A%2F%2F100.64.0.7%3A7878&code=abcd1234"}"#
         let decoded = try JSONDecoder().decode(PairingOffer.self, from: Data(offer.utf8))
@@ -126,6 +133,16 @@ final class PairingLinkTests: XCTestCase {
         // An agent that doesn't say which device is asking: only devices that can't pair others.
         XCTAssertFalse(PairedDevice(id: "dev_1", name: "Studio", admin: true).canBeRemoved)
         XCTAssertTrue(PairedDevice(id: "dev_2", name: "iPhone").canBeRemoved)
+    }
+
+    // kip#151: one id per install, kept, so pairing again replaces the old entry.
+    func testThisInstallKeepsOneID() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "kip-install-id-test"))
+        defaults.removePersistentDomain(forName: "kip-install-id-test")
+        let first = AgentClient.installID(defaults: defaults)
+        XCTAssertEqual(UUID(uuidString: first)?.uuidString, first)
+        XCTAssertEqual(AgentClient.installID(defaults: defaults), first)
+        defaults.removePersistentDomain(forName: "kip-install-id-test")
     }
 
     func testRequestsCarryTheToken() {

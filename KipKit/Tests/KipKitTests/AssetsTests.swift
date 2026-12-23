@@ -228,13 +228,13 @@ final class AssetsTests: XCTestCase {
         XCTAssertEqual(upload.attachmentID, "att_9")
         XCTAssertEqual(upload.attachment, Attachment(id: "att_9", name: "x.png", type: "image/png", size: 10, kind: .image,
                                                      path: ".kip/uploads/x.png"))
-        XCTAssertEqual(upload.thumbnailKey, "att_9")
+        XCTAssertEqual(upload.thumbnailKey(in: "c"), "att_9")
         XCTAssertNil(upload.projectPath)
 
         let workspace = ConversationAsset(id: "b", kind: .file, source: .workspace, name: "a.csv", relativePath: "data/a.csv")
         XCTAssertNil(workspace.attachmentID)
         XCTAssertEqual(workspace.projectPath, "data/a.csv")
-        XCTAssertEqual(workspace.thumbnailKey, "b")
+        XCTAssertNotEqual(workspace.thumbnailKey(in: "c"), workspace.thumbnailKey(in: "d"))
 
         let served = ConversationAsset(id: "c", kind: .file, source: .workspace, name: "a b.csv", url: "/v1/files/data/a%20b.csv")
         XCTAssertEqual(served.projectPath, "data/a b.csv")
@@ -263,11 +263,29 @@ final class AssetsTests: XCTestCase {
         XCTAssertEqual(projectPage.source, .project)
         XCTAssertEqual(projectPage.path, "site/index.html")
         XCTAssertEqual(projectPage.id, "asset-asset_2")
-        XCTAssertEqual(projectPage.viewerURL, PreviewURL.url(for: "site/index.html"))
+        XCTAssertEqual(projectPage.conv, "c")
+        XCTAssertEqual(projectPage.viewerURL, PreviewURL.url(for: "site/index.html", in: "c"))
 
         XCTAssertNil(asset("photo.png", mime: "image/png").asAgentPreview(in: "c"))
         // A page Kip can't reach.
         XCTAssertNil(ConversationAsset(id: "x", kind: .file, source: .upload, name: "a.html").asAgentPreview(in: "c"))
+    }
+
+    func testAFileComesFromTheConversationsFolder() async throws {
+        AssetsHTTPStub.reset(status: 200, body: "hello")
+        _ = try await AssetsHTTPStub.client().projectFile("site/my page.html", in: "conv_A1", range: nil)
+        XCTAssertEqual(AssetsHTTPStub.seen().map(\.path), ["/v1/conversations/conv_A1/files/site/my page.html"])
+
+        // The Mac says it isn't there: another conversation's file must not open instead.
+        AssetsHTTPStub.reset(status: 404, body: #"{"error":"no such file","code":"not_found"}"#)
+        let missing = try await AssetsHTTPStub.client().projectFile("index.html", in: "conv_A1", range: nil)
+        XCTAssertEqual(missing.status, 404)
+        XCTAssertEqual(AssetsHTTPStub.seen().count, 1)
+
+        // A Mac from before conversations had folders doesn't know the address.
+        AssetsHTTPStub.reset(status: 404, body: "")
+        _ = try await AssetsHTTPStub.client().projectFile("index.html", in: "conv_A1", range: nil)
+        XCTAssertEqual(AssetsHTTPStub.seen().map(\.path), ["/v1/conversations/conv_A1/files/index.html", "/v1/files/index.html"])
     }
 
     // MARK: Links
@@ -579,9 +597,9 @@ final class AssetsTests: XCTestCase {
         XCTAssertEqual(Array(radar.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
         let rules = try await demo.attachmentData("att_demo_rules", in: "conv_demo_weather")
         XCTAssertEqual(String(decoding: rules.prefix(5), as: UTF8.self), "%PDF-")
-        let csv = try await demo.projectFile("forecast/saturday-hourly.csv", range: nil)
+        let csv = try await demo.projectFile("forecast/saturday-hourly.csv", in: nil, range: nil)
         XCTAssertEqual(csv.status, 200)
-        let missing = try await demo.projectFile("nope.txt", range: nil)
+        let missing = try await demo.projectFile("nope.txt", in: nil, range: nil)
         XCTAssertEqual(missing.status, 404)
     }
 }

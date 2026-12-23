@@ -96,8 +96,18 @@ struct ApprovalCard: View {
             }
 
             if approval.kind == .question {
+                // Its choices, one button each, like Allow and Don't Allow (kip#154). Typing an
+                // answer below still works, for example to give a hint.
+                if !approval.options.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { optionButtons }
+                        VStack(spacing: 8) { optionButtons }
+                    }
+                    .controlSize(.large)
+                    .disabled(working)
+                }
                 HStack(spacing: 8) {
-                    TextField("Answer", text: $answer, axis: .vertical)
+                    TextField(approval.options.isEmpty ? "Answer" : "Or type an answer", text: $answer, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(1...4)
                         .onSubmit(sendAnswer)
@@ -203,6 +213,29 @@ struct ApprovalCard: View {
             } else {
                 await store.deny(approval)
             }
+            working = false
+        }
+    }
+
+    @ViewBuilder private var optionButtons: some View {
+        ForEach(Array(approval.options.enumerated()), id: \.offset) { index, option in
+            let button = Button { send(option) } label: {
+                Text(option).frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("approvalOption\(index)")
+            // The first choice is the one to go on with; the others are plain.
+            if index == 0 {
+                button.buttonStyle(.borderedProminent)
+            } else {
+                button.buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private func send(_ text: String) {
+        working = true
+        Task {
+            await store.answer(approval, with: text)
             working = false
         }
     }

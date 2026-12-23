@@ -42,8 +42,16 @@ final class LocalDaemonsTests: XCTestCase {
             .musterbook: .running(ownership: .managed),
             .planloopd: .restarting(attempt: 2),
         ])
-        XCTAssertEqual(restarting.headline, "Starting\u{2026}")
+        XCTAssertEqual(restarting.headline, "Restarting\u{2026}")
         XCTAssertTrue(restarting.detail.contains("Restarting assistant"))
+
+        // kip#150: Restart Services shows restarting from the press, even while the old
+        // helpers still read as running, and can't be pressed again meanwhile.
+        let pressed = LocalServicesStatus(states: LocalServicesStatus.allRunning.states, restarting: true)
+        XCTAssertFalse(pressed.isHealthy)
+        XCTAssertTrue(pressed.isBusy)
+        XCTAssertEqual(pressed.headline, "Restarting\u{2026}")
+        XCTAssertEqual(pressed.detail, "Restarting your Mac\u{2019}s background services\u{2026}")
 
         let missing = LocalServicesStatus(states: [
             .exeat: .unavailable("exeat was not found on this Mac."),
@@ -1055,9 +1063,15 @@ final class LocalDaemonsTests: XCTestCase {
         // Restart is suspended inside stopAll waiting for helpers that ignore SIGTERM.
         let restart = Task { await manager.restartAll() }
         try await Task.sleep(for: .milliseconds(40))
+        // Meanwhile it reads as restarting, and the agent not answering isn't a reason to quit.
+        XCTAssertTrue(manager.isRestarting)
+        XCTAssertEqual(manager.status.headline, "Restarting\u{2026}")
+        XCTAssertTrue(LocalServicesActivity.comingUp)
+        XCTAssertFalse(AgentError.reason(for: .cannotConnectToHost, onThisMac: true).contains("Quit Kip"))
         // App quit while restartAll is stopping.
         manager.stopAllSynchronously()
         await restart.value
+        XCTAssertFalse(manager.isRestarting)
         try await Task.sleep(for: .milliseconds(50))
 
         for kind in DaemonKind.allCases {
