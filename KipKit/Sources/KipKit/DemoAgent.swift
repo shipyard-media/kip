@@ -218,7 +218,7 @@ public struct DemoAgent: AgentService {
         [
             ConversationSummary(id: Self.weather, title: "Will it rain on Saturday?", runs: 2, updated: Self.ago(4)),
             ConversationSummary(id: Self.brew, title: "Update everything on the Studio", runs: 1, updated: Self.ago(38), alias: "opus"),
-            ConversationSummary(id: Self.page, title: "Green title for my page", runs: 3, updated: Self.ago(17)),
+            ConversationSummary(id: Self.page, title: "Green title for my page", runs: 4, updated: Self.ago(17)),
             ConversationSummary(id: Self.dentist, title: "Find a time for the dentist next week", runs: 1, updated: Self.ago(60 * 5)),
             ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26)),
         ]
@@ -272,6 +272,8 @@ public struct DemoAgent: AgentService {
             ]
         case Self.page:
             lines = [
+                (.user, "run_demo_first", "Make a page with my prices.", 24),
+                (.assistant, "run_demo_first", "Here's your page. Each item has its price beside it, and the total is at the bottom.\n\nThe list is in the order you gave me. The table is as wide as the window, so it reads well on a large screen too.\n\n- Prices are in dollars, without tax.\n- To add an item, tell me its name and its price.", 23),
                 (.user, "run_demo_page", "Make the title on my page green, and check it on a phone size too.", 21),
                 (.assistant, "run_demo_page", "The title is green now, and the page still fits on a phone.", 20),
                 (.user, "run_demo_quick", "Which green did you use?", 19),
@@ -377,7 +379,11 @@ public struct DemoAgent: AgentService {
         if conv == Self.page {
             // A bigger job by its stages, a quick answer with no line, and one it thought about.
             history.work = Self.pageSteps
+            history.previews = ["run_demo_first", "run_demo_page"].map { run in
+                AgentPreview(id: "prev_\(run)", run: run, path: "prices/index.html", conv: conv, title: "Prices", kind: .page, checked: true, loaded: true)
+            }
             history.runTimes = [
+                RunTime(run: "run_demo_first", state: "success", seconds: 3),
                 RunTime(run: "run_demo_page", state: "success", seconds: 41),
                 RunTime(run: "run_demo_quick", state: "success", seconds: 2),
                 RunTime(run: "run_demo_think", state: "success", seconds: 12),
@@ -850,6 +856,12 @@ extension DemoAgent {
 
     /// Text files in the demo project folder.
     static let demoProjectFiles: [String: String] = [
+        "prices/index.html": """
+            <!doctype html><meta name="viewport" content="width=device-width"><title>Prices</title>
+            <style>body{font:18px system-ui;margin:32px;max-width:32em}h1{color:#1f7a3d}
+            div{display:flex;justify-content:space-between;padding:10px 0;border-top:1px solid #ddd}</style>
+            <h1>Prices</h1><div>Coffee <b>$4</b></div><div>Tea <b>$3</b></div><div>Total <b>$7</b></div>
+            """,
         "forecast/saturday-hourly.csv": """
             time,temp_f,rain_chance,wind_mph
             08:00,56,0,6

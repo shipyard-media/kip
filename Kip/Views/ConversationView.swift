@@ -25,6 +25,15 @@ struct ConversationView: View {
     /// Whether you're reading the latest messages. Only then does the conversation follow new
     /// messages, the keyboard and a growing field; scroll up and it stays where you are.
     @State private var atBottom = true
+    /// The card an older one led to: scrolled to and outlined for a moment.
+    @State private var found: String?
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var narrow: Bool { sizeClass == .compact }
+    #else
+    private let narrow = false
+    #endif
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Counts replies Kip finished while you watched, for the tap on iPhone.
     @State private var finishedReplies = 0
     #if os(macOS)
@@ -64,6 +73,16 @@ struct ConversationView: View {
                 .scrollDismissesKeyboard(.interactively)
                 #endif
                 .modifier(TrackBottom(atBottom: $atBottom))
+                .environment(\.shortPane, geometry.size.height < 460)
+                .task(id: found) {
+                    guard let found else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.3)) {
+                        proxy.scrollTo(found, anchor: .center)
+                    }
+                    try? await Task.sleep(for: .seconds(1.5))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.4)) { self.found = nil }
+                }
                 .onChange(of: scrollKey) {
                     guard atBottom else { return }
                     withAnimation(.easeOut(duration: 0.2)) {
@@ -236,9 +255,10 @@ struct ConversationView: View {
 
     private enum Row: Identifiable {
         case time(Date)
-        case message(ChatMessage, bottomPadding: CGFloat)
+        /// `folds` when it comes with a page, which says most of it better.
+        case message(ChatMessage, bottomPadding: CGFloat, folds: Bool)
         /// Something the agent made, just after what it said about it.
-        case preview(AgentPreview)
+        case preview(PageCards.Card)
         /// Under the last thing Kip said for a request: Copy, Try Again and the thumbs.
         /// `latest` when it's the conversation's newest reply.
         case actions(ChatMessage, bottomPadding: CGFloat, latest: Bool)
@@ -249,19 +269,25 @@ struct ConversationView: View {
         var id: String {
             switch self {
             case .time(let date): return "time-\(date.timeIntervalSince1970)"
-            case .message(let m, _): return m.id
-            case .preview(let p): return "preview-\(p.id)"
+            case .message(let m, _, _): return m.id
+            case .preview(let card): return "preview-\(card.preview.id)"
             case .actions(let m, _, _): return "actions-\(m.id)"
             case .work(let run, _): return "work-\(run ?? "optimistic")"
             }
+        }
+
+        /// A finished page, on a card as wide as the column has room for.
+        var isPage: Bool {
+            if case .preview(let card) = self { return card.preview.kind == .page && card.newest == nil }
+            return false
         }
 
         /// The request it belongs to.
         var run: String? {
             switch self {
             case .time: return nil
-            case .message(let m, _), .actions(let m, _, _): return m.run
-            case .preview(let p): return p.run
+            case .message(let m, _, _), .actions(let m, _, _): return m.run
+            case .preview(let card): return card.preview.run
             case .work(let run, _): return run
             }
         }
@@ -272,7 +298,7 @@ struct ConversationView: View {
             case .time: return .time
             case .work: return .work
             case .preview, .actions: return .kip
-            case .message(let m, _):
+            case .message(let m, _, _):
                 if m.kind == .stopped { return .kip }
                 if !m.isBubble { return .note }
                 return m.role == .user ? .you : .kip
@@ -290,10 +316,13 @@ struct ConversationView: View {
     private var placedRows: [PlacedRow] {
         let rows = self.rows
         let live = conv.flatMap { store.activeRuns[$0] }
-        return zip(rows, KipFace.places(for: rows.map(\.part))).map { row, face in
+        return zip(rows, KipFace.places(for: rows.map(\.part))).map { row, face -> PlacedRow in
             // While Kip works its boat is at the live line, below the newest text (#147). One
             // boat at a time: what it has said so far lines up under where the boat will be.
-            PlacedRow(row: row, face: face == .shown && live != nil && row.run == live ? .indented : face)
+            var face = face == .shown && live != nil && row.run == live ? .indented : face
+            // An iPhone has no width to spare: a page goes under the boat too.
+            if narrow, row.isPage, face == .indented { face = .none }
+            return PlacedRow(row: row, face: face)
         }
     }
 
@@ -371,8 +400,11 @@ struct ConversationView: View {
             let bottomPadding = ReplySegments.bottomPadding(after: message, next: next, groupedWithNext: grouped)
             let finished = message.run != live && message.status != .streaming
             let actions = finished && message.run.map { lastText[$0] == i } == true
-            let made = message.run.map { lastReply[$0] == i ? store.previews(in: conv, run: $0) : [] } ?? []
-            rows.append(.message(message, bottomPadding: actions || !made.isEmpty ? 6 : bottomPadding))
+            let cards = message.run.map { PageCards.cards(for: $0, in: store.previews[conv] ?? []) } ?? []
+            let made = message.run.map { lastReply[$0] == i } == true ? cards : []
+            // Folded from the start, so nothing you were reading goes away when Kip finishes.
+            let folds = message.run.map { lastText[$0] == i } == true && PageCards.foldsReply(cards)
+            rows.append(.message(message, bottomPadding: actions || !made.isEmpty ? 6 : bottomPadding, folds: folds))
             rows.append(contentsOf: made.map(Row.preview))
             if actions { rows.append(.actions(message, bottomPadding: bottomPadding, latest: newest == i)) }
             if deferLiveWorkLine, i == lastSteeredIndex, let live, !worked.contains(live) {
@@ -386,7 +418,7 @@ struct ConversationView: View {
         }
         // Shown while the agent is still working, before it says anything about it.
         for preview in store.previewsWithoutReply(in: conv) {
-            rows.append(.preview(preview))
+            rows.append(.preview(PageCards.Card(preview: preview)))
         }
         return rows
     }
@@ -405,7 +437,7 @@ struct ConversationView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 6)
                 .frame(maxWidth: .infinity)
-        case .message(let message, let bottomPadding):
+        case .message(let message, let bottomPadding, let folds):
             if case .schedule(let item) = message.kind {
                 ScheduleCard(item: item, asks: message.id == newestScheduleCard)
                     .padding(.bottom, 12)
@@ -425,6 +457,7 @@ struct ConversationView: View {
                     MessageBubble(
                         message: message,
                         conv: conv,
+                        folds: folds,
                         reauthRequired: needsReauth,
                         onRetry: {
                             guard let conv else { return }
@@ -477,9 +510,14 @@ struct ConversationView: View {
                     .padding(.top, 2)
                     .padding(.bottom, 10)
             }
-        case .preview(let preview):
-            PreviewCard(preview: preview)
-                .padding(.bottom, 8)
+        case .preview(let card):
+            if let newest = card.newest {
+                OlderPageLine(preview: card.preview) { found = "preview-\(newest.id)" }
+                    .padding(.bottom, 8)
+            } else {
+                PreviewCard(preview: card.preview, isUpdate: card.isUpdate, highlighted: found == row.id)
+                    .padding(.bottom, 8)
+            }
         case .actions(let message, let bottomPadding, let latest):
             if let conv, let run = message.run {
                 ReplyActions(message: message, conv: conv, run: run, alwaysShown: latest)
@@ -557,6 +595,7 @@ struct ConversationView: View {
             messages.filter { $0.status == .queued }.count,
             store.previews[conv]?.count ?? 0,
             store.isThinking(in: conv) ? 1 : 0,
+            store.activeRuns[conv] == nil ? 0 : 1,
             store.optimisticWorkingConversations.contains(conv) ? 1 : 0,
             store.isCancelling(in: conv) ? 1 : 0,
             store.slowSendingIDs.count,

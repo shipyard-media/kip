@@ -18,6 +18,19 @@ enum ChatColumn {
     #endif
 }
 
+private struct ShortPaneKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// The conversation has little height: a small window, or the keyboard is up. A page's
+    /// picture gets shorter then, so the page and the words above it both stay in view.
+    var shortPane: Bool {
+        get { self[ShortPaneKey.self] }
+        set { self[ShortPaneKey.self] = newValue }
+    }
+}
+
 extension View {
     /// Keeps this inside the conversation's column, in the middle. `margin` is the space the view
     /// already leaves on each side of itself.

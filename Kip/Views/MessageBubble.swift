@@ -13,6 +13,8 @@ struct MessageBubble: View {
     let message: ChatMessage
     /// The conversation it's in, for fetching its photos and files.
     var conv: String?
+    /// It comes with a page: its first lines show, and the rest waits behind More.
+    var folds = false
     var reauthRequired = false
     var onRetry: () -> Void = {}
     var onReauth: (() -> Void)? = nil
@@ -20,6 +22,9 @@ struct MessageBubble: View {
     var isInterrupting: Bool = false
     var onSendNow: (() -> Void)? = nil
     var onCancelQueued: (() -> Void)? = nil
+
+    @State private var unfolded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isMine: Bool { message.role == .user }
 
@@ -118,8 +123,30 @@ struct MessageBubble: View {
     }
 
     /// Kip's side: no bubble, full Markdown.
+    @ViewBuilder
     private var reply: some View {
-        RichText(text: message.text)
+        let lead = folds ? ReplyFold.shown(of: message.text) : nil
+        words(unfolded ? message.text : lead ?? message.text)
+        if lead != nil {
+            Button(unfolded ? "Less" : "More") {
+                withAnimation(reduceMotion ? nil : .snappy) { unfolded.toggle() }
+            }
+            .buttonStyle(.plain)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 4)
+            #if os(iOS)
+            .frame(minHeight: 44, alignment: .center)
+            #else
+            .padding(.vertical, 4)
+            #endif
+            .contentShape(Rectangle())
+            .accessibilityHint(unfolded ? Text("Shows the first lines") : Text("Shows the whole reply"))
+        }
+    }
+
+    private func words(_ text: String) -> some View {
+        RichText(text: text)
             .font(.body)
             .tint(Color.accentColor)
             #if os(macOS)
