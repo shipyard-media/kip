@@ -95,7 +95,7 @@ public struct DemoAgent: AgentService {
             name: "planloop",
             version: "0.1.0",
             apiVersion: 1,
-            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "schedule_later", "fast_submit", "mid_run_steer", "create_and_send", "doctor", "ticks", "made", "looked"]
+            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "schedule_later", "fast_submit", "mid_run_steer", "create_and_send", "doctor", "ticks", "made", "looked", "skills"]
         )
     }
 
@@ -656,6 +656,51 @@ public struct DemoAgent: AgentService {
     }
 
     private static let connectorState = ConnectorState()
+
+    /// The skills Settings shows in demo mode. Switches and removing work until Kip quits.
+    private actor SkillState {
+        var list = SkillList(skills: [
+            KipSkill(name: "split-the-check", title: "Split the Check",
+                     summary: "Turns a photo of a receipt into a page where you tick what you had and see what you owe, with tax and tip.",
+                     source: .builtIn, isOn: true),
+            KipSkill(name: "plan-dinners", title: "Plan Dinners",
+                     summary: "Plans dinners for the week around who\u{2019}s eating and what you have, with one grocery list to tick off.",
+                     source: .changed, isOn: true),
+            KipSkill(name: "plan-my-week", title: "Plan My Week",
+                     summary: "Looks at your calendar and reminders and tells you what matters, what clashes and where there\u{2019}s time.",
+                     source: .builtIn, isOn: true),
+            KipSkill(name: "read-this-for-me", title: "Read This for Me",
+                     summary: "Explains a letter, bill, form or school note in plain words, with what to do and by when.",
+                     source: .builtIn, isOn: true),
+            KipSkill(name: "write-a-reply", title: "Write a Reply",
+                     summary: "Drafts a text, email or card that sounds like you, ready to copy or send.",
+                     source: .builtIn, isOn: true),
+            KipSkill(name: "compare-before-buying", title: "Compare Before Buying",
+                     summary: "Checks current prices and honest reviews, then gives you one pick and says why.",
+                     source: .builtIn, isOn: false),
+            KipSkill(name: "surf-check", title: "Surf check",
+                     summary: "Looks up swell, wind and tide for Saturday morning and says whether it\u{2019}s worth getting up.",
+                     source: .yours, isOn: true),
+        ])
+        func turn(_ name: String, on: Bool) -> SkillList {
+            list = list.turning(name, on: on)
+            return list
+        }
+        func remove(_ name: String) -> SkillList {
+            list.skills.removeAll { $0.name == name && $0.source == .yours }
+            for i in list.skills.indices where list.skills[i].name == name { list.skills[i].source = .builtIn }
+            return list
+        }
+    }
+    private static let skillState = SkillState()
+
+    public func skills() async throws -> SkillList { await Self.skillState.list }
+    public func setSkill(_ name: String, on: Bool) async throws -> SkillList {
+        await Self.skillState.turn(name, on: on)
+    }
+    public func removeSkill(_ name: String) async throws -> SkillList {
+        await Self.skillState.remove(name)
+    }
 
     public func connectors() async throws -> [Connector] { await Self.connectorState.list }
     public func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] {

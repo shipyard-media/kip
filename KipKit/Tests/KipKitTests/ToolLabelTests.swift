@@ -44,6 +44,9 @@ final class ToolLabelTests: XCTestCase {
     func testSkillToolsAreAboutSkillsNotMemory() {
         // Musterbook's skill tools are named musterbook.skills.*, so they used to read as memory.
         XCTAssertEqual(ToolLabel.describe("musterbook.skills.write"), "Saving a skill")
+        XCTAssertEqual(ToolLabel.describe("skill.open"), "Using a skill")
+        XCTAssertEqual(ToolLabel.describe("skill__open"), "Using a skill")
+        XCTAssertEqual(ToolLabel.describe("skill.page"), "Making the page")
         XCTAssertEqual(ToolLabel.describe("musterbook.skills.delete"), "Deleting a skill")
         XCTAssertEqual(ToolLabel.describe("musterbook.skills.list"), "Looking up a skill")
         XCTAssertEqual(ToolLabel.describe("musterbook.skills.read"), "Looking up a skill")
