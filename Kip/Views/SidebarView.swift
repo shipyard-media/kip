@@ -2,7 +2,7 @@ import KipKit
 import SwiftUI
 
 /// The list of conversations: what needs you, what Kip is working on, what you pinned, then the
-/// rest by day, one line each.
+/// rest by day, one line each. On the Mac, what Kip is working on is under Today.
 struct SidebarView: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
@@ -89,6 +89,7 @@ struct SidebarView: View {
     /// The conversations.
     private var chats: some View {
         @Bindable var navigator = navigator
+        let sections = self.sections
         return List(selection: $navigator.selection) {
                 #if os(iOS)
                 if sizeClass == .compact, !isSearching, let away = store.awayNews(watch) {
@@ -168,6 +169,12 @@ struct SidebarView: View {
             }
             // A little air under the title bar before the first conversation.
             .contentMargins(.top, 10, for: .scrollContent)
+            // When a section comes or goes, the Mac's list can leave a row it took away on
+            // screen, over the row that takes its place (kip#170). A new list can't, so it starts
+            // over then, at its top, and nothing in it slides.
+            .id(listShape(sections))
+            .transaction(value: listShape(sections)) { $0.animation = nil }
+            .transaction(value: sections) { $0.animation = nil }
             #else
             .listStyle(.plain)
             #endif
@@ -315,11 +322,25 @@ struct SidebarView: View {
     }
 
     private var sections: [SidebarSection] {
-        SidebarSection.sections(of: store.conversations,
-                                needsYou: Set(store.pendingApprovals.compactMap(\.conv)),
-                                working: Set(store.conversations.map(\.id).filter { store.isWorking(in: $0) }),
-                                pinned: pinned.ids)
+        #if os(macOS)
+        // Its row already says what Kip is doing.
+        let gathersWorking = false
+        #else
+        let gathersWorking = true
+        #endif
+        return SidebarSection.sections(of: store.conversations,
+                                       needsYou: Set(store.pendingApprovals.compactMap(\.conv)),
+                                       working: Set(store.conversations.map(\.id).filter { store.isWorking(in: $0) }),
+                                       gathersWorking: gathersWorking,
+                                       pinned: pinned.ids)
     }
+
+    #if os(macOS)
+    /// Which sections the list has now, Approvals included. Search shows one, whatever it finds.
+    private func listShape(_ sections: [SidebarSection]) -> [String] {
+        isSearching ? ["search"] : (showsApprovals ? ["approvals"] : []) + sections.map(\.id)
+    }
+    #endif
 
     private var found: [ConversationSummary] {
         let words = trimmedSearch
