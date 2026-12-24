@@ -1007,6 +1007,11 @@ public final class ChatStore {
     public func raiseAndContinue(by tokens: Int, run: String?, in conv: String) async {
         guard await raiseDailyLimit(by: tokens) else { return }
         limitHits[conv] = nil
+        // It got somewhere before the limit: carry on from its answer instead of starting over.
+        if let run, runTimes[run]?.earlyStop != nil, answer(of: run, in: conv) != nil {
+            await send(EarlyStopWords.carryOn, in: conv)
+            return
+        }
         guard let run, let request = request(for: run, in: conv),
               let i = messages[conv]?.firstIndex(where: { $0.id == request.id }) else { return }
         var again = messages[conv]!.remove(at: i)
@@ -2026,6 +2031,21 @@ public final class ChatStore {
     /// The message of yours that started a run, if it had words.
     public func request(for run: String, in conv: String) -> ChatMessage? {
         messages[conv]?.first { $0.run == run && $0.role == .user && $0.kind == .message && $0.disposition != .steered && $0.disposition != .stopped && !$0.text.isEmpty }
+    }
+
+    /// The conversation's newest request, when it ended before its work was done. Nothing once
+    /// you've sent something after it.
+    public func earlyStop(in conv: String) -> (run: String, stop: EarlyStop, limit: UsageLimitHit?)? {
+        guard activeRuns[conv] == nil, limitHits[conv] == nil,
+              let newest = messages[conv]?.last(where: { $0.role == .user && $0.kind == .message }),
+              newest.status == .sent, let run = newest.run,
+              let time = runTimes[run], let stop = time.earlyStop else { return nil }
+        return (run, stop, time.limit)
+    }
+
+    /// What Kip answered in a run, if it did.
+    public func answer(of run: String, in conv: String) -> String? {
+        messages[conv]?.last { $0.run == run && $0.role == .assistant && $0.kind == .message && !$0.text.isEmpty }?.text
     }
 
     /// Sends a message that failed again, reusing its `clientMessageID` for idempotency.
@@ -3110,7 +3130,15 @@ public final class ChatStore {
                     markStopped(run: run.id, in: run.conv)
                 }
                 if run.state == "error" || run.state == "limit" {
-                    if let hit = run.limit {
+                    if let stop = run.earlyStop {
+                        // Its card comes from `runTimes`, as it does when the chat is opened
+                        // later. This event can come first.
+                        var time = runTimes[run.id] ?? RunTime(run: run.id, state: run.state)
+                        time.earlyStop = stop
+                        time.limit = run.limit
+                        runTimes[run.id] = time
+                        if run.limit != nil { Task { await refreshUsage() } }
+                    } else if let hit = run.limit {
                         limitHits[run.conv] = hit
                         Task { await refreshUsage() }
                     } else if let req = run.subscriptionSignInRequirement {

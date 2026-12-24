@@ -628,15 +628,18 @@ public struct RunInfo: Decodable, Hashable, Sendable {
     public var errorAgent: String?
     /// The run stopped because today's usage limit was reached.
     public var limit: UsageLimitHit?
+    /// The run ended before its work was done, and why. Its answer says what it found.
+    public var earlyStop: EarlyStop?
 
     enum CodingKeys: String, CodingKey {
         case id, conv, state, alias, error, limit
+        case earlyStop = "early_stop"
         case errorCode = "code"
         case errorAgent = "agent"
     }
 
     public init(id: String, conv: String, state: String, alias: String? = nil, error: String? = nil,
-                errorCode: String? = nil, errorAgent: String? = nil, limit: UsageLimitHit? = nil) {
+                errorCode: String? = nil, errorAgent: String? = nil, limit: UsageLimitHit? = nil, earlyStop: EarlyStop? = nil) {
         self.id = id
         self.conv = conv
         self.state = state
@@ -645,6 +648,7 @@ public struct RunInfo: Decodable, Hashable, Sendable {
         self.errorCode = errorCode
         self.errorAgent = errorAgent
         self.limit = limit
+        self.earlyStop = earlyStop
     }
 
     public init(from decoder: Decoder) throws {
@@ -657,6 +661,7 @@ public struct RunInfo: Decodable, Hashable, Sendable {
         errorCode = (try? c.decodeIfPresent(Lenient<String>.self, forKey: .errorCode))?.value
         errorAgent = (try? c.decodeIfPresent(Lenient<String>.self, forKey: .errorAgent))?.value
         limit = try? c.decodeIfPresent(UsageLimitHit.self, forKey: .limit)
+        earlyStop = try? c.decodeIfPresent(EarlyStop.self, forKey: .earlyStop)
     }
 
     public var isRunning: Bool { state == "running" }
