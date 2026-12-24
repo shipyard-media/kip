@@ -86,14 +86,35 @@ public struct ModelKeyChange: Decodable, Sendable, Equatable {
 
 /// The service Kip looks things up with: `GET /v1/web-search` (kip#201).
 public struct WebSearchChoice: Decodable, Sendable, Equatable {
+    /// Whether a search would work now, and if not, why (kip#222).
+    public enum State: String, Decodable, Sendable {
+        case on
+        /// No key is saved for the service.
+        case noKey = "no_key"
+        /// The service turned its key down.
+        case keyRefused = "key_refused"
+        /// A settings file on the Mac keeps the service off. A key doesn't change that.
+        case blocked
+        /// Kip's workspace isn't answering.
+        case unavailable
+    }
+
     /// The id of one of the keys used for search, such as "tavily".
     public var provider: String
-    /// Whether it works: "on", "no_key", "key_refused", "blocked" or "unavailable". nil from an
-    /// older Mac.
-    public var state: String?
-    public init(provider: String, state: String? = nil) {
+    /// nil when your Mac doesn't say, or says something this Kip doesn't know.
+    public var state: State?
+
+    public init(provider: String, state: State? = nil) {
         self.provider = provider
         self.state = state
+    }
+
+    private enum CodingKeys: String, CodingKey { case provider, state }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try values.decode(String.self, forKey: .provider)
+        state = try values.decodeIfPresent(String.self, forKey: .state).flatMap(State.init(rawValue:))
     }
 }
 

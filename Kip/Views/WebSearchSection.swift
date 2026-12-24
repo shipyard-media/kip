@@ -100,6 +100,11 @@ struct WebSearchSection: View {
                     Label("\(key.title) didn\u{2019}t accept this key", systemImage: "exclamationmark.triangle")
                         .font(.caption)
                         .foregroundStyle(.orange)
+                } else if key.saved, store.searchState == .blocked {
+                    // A new key wouldn't help: only that file, or another service, does.
+                    Label("Your own settings file on this Mac blocks \(key.title)", systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
                 }
             }
             .accessibilityElement(children: .combine)

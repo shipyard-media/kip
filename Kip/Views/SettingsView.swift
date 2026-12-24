@@ -70,6 +70,7 @@ struct SettingsView: View {
                     if let fresh = await ConnectionsSection.load(from: store) { github = fresh }
                     if let fresh = await AppleConnectionsSection.load(from: store) { apple = fresh }
                     await store.loadWebSearch()
+                    await store.loadSiteAccess()
                 } else {
                     github = nil
                     gitHubSignIn = nil
@@ -157,6 +158,7 @@ struct SettingsView: View {
                             ConnectorsSection()
                             WebSearchSection()
                                 .id(Self.webSearch)
+                            NewWebsitesSection()
                         }
                         AllowedSitesSection(sites: $sites)
                         AllowedSoftwareSection(software: $software)
@@ -275,6 +277,7 @@ struct SettingsView: View {
                                 AppleConnectionsSection(status: $apple)
                                 ConnectorsSection()
                                 WebSearchSection()
+                                NewWebsitesSection()
                             }
                             AllowedSitesSection(sites: $sites)
                             AllowedSoftwareSection(software: $software)

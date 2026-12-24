@@ -152,8 +152,11 @@ public final class ChatStore {
     public private(set) var searchKeys: [ModelKey]?
     /// The one it looks things up with, by id.
     public private(set) var searchService: String?
-    /// Whether web search works (`WebSearchChoice.state`), once something asked for it.
-    public private(set) var searchState: String?
+    /// Whether a search with it would work now, and if not, why. nil when your Mac can't say.
+    public private(set) var searchState: WebSearchChoice.State?
+    /// What Kip may reach on your Mac, for its owner. nil until Settings has asked, and when
+    /// your Mac can't say.
+    public private(set) var siteAccess: SiteAccess?
     /// Switch cards the agent offered, by conversation, until you tap Switch or Not Now.
     public private(set) var modelOffers: [String: [ModelOffer]] = [:]
     /// Conversations where coding work started on a Mac with no coding tool, until answered.
@@ -419,8 +422,8 @@ public final class ChatStore {
         codingAgentsCache = nil
         family = KipFamily(people: [])
         take(keys: nil)
-        searchService = nil
-        searchState = nil
+        take(search: nil)
+        siteAccess = nil
         modelList = ModelList(models: [], defaultAlias: nil)
         toolClosedMessages = []
         subscriptionAgentRuns = []
@@ -824,7 +827,7 @@ public final class ChatStore {
         let change = try await macService().saveModelKey(id, value: value)
         if let keys = change.keys { take(keys: keys) }
         await loadModels()
-        if searchKeys?.contains(where: { $0.id == id }) == true { await loadSearchState() }
+        await loadSearchService()
         return change
     }
 
@@ -832,7 +835,7 @@ public final class ChatStore {
         let change = try await macService().removeModelKey(id)
         if let keys = change.keys { take(keys: keys) }
         await loadModels()
-        if searchKeys?.contains(where: { $0.id == id }) == true { await loadSearchState() }
+        await loadSearchService()
         return change
     }
 
@@ -850,30 +853,65 @@ public final class ChatStore {
 
     public func loadWebSearch() async {
         await loadModelKeys()
+        await loadSearchService()
+    }
+
+    private func loadSearchService() async {
         guard let service, isMacOwner else {
+            // The service and its key are the owner's. Whether search works stays known.
             searchService = nil
             return
         }
         do {
-            let choice = try await service.webSearch()
-            searchService = choice.provider
-            searchState = choice.state
+            take(search: try await service.webSearch())
         } catch AgentError.needsUpdate, AgentError.notAllowed {
-            searchService = nil
+            take(search: nil)
         } catch {
             // Out of reach for a moment: keep what was known.
         }
     }
 
     public func setSearchService(_ id: String) async throws {
-        searchService = try await macService().setWebSearch(id).provider
-        await loadSearchState()
+        take(search: try await macService().setWebSearch(id))
     }
 
-    /// Only whether search works, which anyone on the Mac may ask.
+    private func take(search: WebSearchChoice?) {
+        searchService = search?.provider
+        searchState = search?.state
+    }
+
+    /// Only whether search works, which anyone with a Kip on this Mac may ask: the line under a
+    /// reply that couldn't be checked online shows for them too (kip#225).
     public func loadSearchState() async {
         guard let service, let choice = try? await service.webSearch() else { return }
         searchState = choice.state
+    }
+
+    // MARK: What Kip may reach
+
+    public func loadSiteAccess() async {
+        guard let service, isMacOwner else {
+            siteAccess = nil
+            return
+        }
+        do {
+            siteAccess = try await service.siteAccess()
+        } catch AgentError.needsUpdate, AgentError.notAllowed {
+            siteAccess = nil
+        } catch {
+            // Out of reach for a moment: keep what was known.
+        }
+    }
+
+    /// Ask about new websites, or open any. Only Kip on the owner's Mac can.
+    public func setNewSites(_ choice: NewSitesChoice) async throws {
+        siteAccess = try await macService().setNewSites(choice)
+    }
+
+    /// Lets the assistant use what a Mac set up earlier still lacks, and reads the models again.
+    public func updateAccess() async throws {
+        siteAccess = try await macService().updateAccess()
+        await loadModels()
     }
 
     /// Forgets the token and stops listening.
@@ -904,8 +942,8 @@ public final class ChatStore {
         codingAgentsCache = nil
         family = KipFamily(people: [])
         take(keys: nil)
-        searchService = nil
-        searchState = nil
+        take(search: nil)
+        siteAccess = nil
         modelList = ModelList(models: [], defaultAlias: nil)
         activeRuns = [:]
         activity = [:]
