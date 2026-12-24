@@ -83,6 +83,14 @@ public enum AgentEvent: Sendable, Equatable {
     case modelOffer(ModelOffer)
     /// Coding work started in a conversation and the Mac has no coding tool; Kip may offer one.
     case codingToolOffer(conv: String)
+    /// A job in this reply would suit a plan, and this family member has none: the offer of one.
+    case planOffer(conv: String, run: String)
+    /// That offer was answered, on any device.
+    case planOfferAnswered
+    /// A plan's sign-in ended, and this reply came without the plan.
+    case planSignInEnded(conv: String, run: String, plan: String)
+    /// A plan reached its own limit in this reply.
+    case planLimit(conv: String, PlanLimit)
     /// Kip offers to change some of its settings; Kip shows a card with Change.
     case settingsOffer(SettingsOffer)
     /// Change was tapped on a settings card, here or on another device: what changed, and why
@@ -114,7 +122,8 @@ public enum AgentEvent: Sendable, Equatable {
         var type: String
         var conv: String?
         var run: AnyRun?
-        var plan: AgentPlan?
+        // Lenient: in the events about someone's plans it's the plan's id.
+        var plan: Lenient<AgentPlan>?
         var role: String?
         var delta: String?
         var content: String?
@@ -307,7 +316,7 @@ public enum AgentEvent: Sendable, Equatable {
         case "lagged":
             return .lagged(raw.missed ?? 0)
         case "plan":
-            guard let conv = raw.conv, let plan = raw.plan else { return nil }
+            guard let conv = raw.conv, let plan = raw.plan?.value else { return nil }
             return .plan(conv: conv, run: raw.run?.id, plan: plan)
         case "conversation":
             guard let conv = raw.conv else { return nil }
@@ -331,6 +340,18 @@ public enum AgentEvent: Sendable, Equatable {
                                           alias: alias, name: raw.name ?? alias))
         case "coding_agents.offer":
             return raw.conv.map { .codingToolOffer(conv: $0) }
+        case "plans.offer":
+            guard let conv = raw.conv, let run = raw.run?.id else { return nil }
+            return .planOffer(conv: conv, run: run)
+        case "plans.offer_answered":
+            return .planOfferAnswered
+        case "plans.sign_in_ended", "plans.at_limit":
+            // `plan` is a plan's name here, not the steps of a job.
+            guard let conv = raw.conv, let run = raw.run?.id,
+                  let limit = try? JSONDecoder().decode(PlanLimit.self, from: Data(data.utf8)) else { return nil }
+            return raw.type == "plans.at_limit"
+                ? .planLimit(conv: conv, limit)
+                : .planSignInEnded(conv: conv, run: run, plan: limit.plan)
         case "settings.offer":
             guard let conv = raw.conv, let tc = raw.tc else { return nil }
             let changes = raw.changes?.value?.compactMap(\.value) ?? []

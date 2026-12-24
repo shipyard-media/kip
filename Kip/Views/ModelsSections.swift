@@ -4,8 +4,8 @@ import SwiftUI
 /// Settings › Models: how Kip answers. The default model, the plans it can answer with, and
 /// the keys saved for model services. Everyone needs this page; coding tools have their own.
 ///
-/// Plans and keys are the Mac owner's, and change only in Kip on the Mac: a key never crosses
-/// the network. Everywhere else the same rows say how things stand.
+/// Everyone sees and signs in to their own plans, on any of their devices (kip#137). Keys are the
+/// Mac owner's, and change only in Kip on the Mac: a key never crosses the network.
 struct ModelsPage: View {
     @Environment(ChatStore.self) private var store
     @Binding var agents: CodingAgentList?
@@ -13,14 +13,25 @@ struct ModelsPage: View {
     var body: some View {
         Form {
             DefaultModelSection()
+            #if os(macOS)
             if store.isMacOwner {
                 ModelPlansSection(agents: $agents)
-                ModelKeysSection(agents: agents)
+            } else if store.ownPlans?.isEmpty == false {
+                OwnPlansSection()
             }
+            #else
+            if store.ownPlans?.isEmpty == false {
+                OwnPlansSection(agents: agents)
+            } else if store.isMacOwner {
+                ModelPlansSection(agents: $agents)
+            }
+            #endif
+            if store.isMacOwner { ModelKeysSection(agents: agents) }
         }
         .formStyle(.grouped)
         .task(id: store.isConnected) {
             guard store.isConnected else { return }
+            await store.loadOwnPlans()
             // The notes on this page depend on who uses this Mac's Kip and on the search key.
             await store.loadFamily()
             await store.loadWebSearch()
@@ -45,7 +56,10 @@ struct ModelPlansSection: View {
     var body: some View {
         Section {
             ForEach(ModelPlan.all) { plan in
-                row(plan, state: plan.state(agents: agents, models: store.modelList))
+                let state = plan.state(agents: agents, models: store.modelList)
+                if plan.canBeOffered || state == .ready || state == .needsSetUp {
+                    row(plan, state: state)
+                }
             }
             #if os(macOS)
             if let justReady, justReady.state(agents: agents, models: store.modelList) == .ready {

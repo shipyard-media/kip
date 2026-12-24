@@ -167,18 +167,7 @@ private struct PairingCodeSheet: View {
                 }
                 Button("Copy Link") { copy(link) }
             } else {
-                Text(whyNoCode)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(.secondary)
-                switch network.phase {
-                case .off, .failed:
-                    Button("Sign In with Tailscale…") { network.join() }
-                case .starting, .needsSignIn, .needsApproval:
-                    ProgressView().controlSize(.small)
-                case .connected, .unavailable:
-                    EmptyView()
-                }
+                NoCodeYet(offer: offer)
             }
             Button("Done", action: done)
                 .keyboardShortcut(.defaultAction)
@@ -196,6 +185,49 @@ private struct PairingCodeSheet: View {
             return PairingInvite(url: url, code: offer.code).link
         }
         return offer.usableLink
+    }
+
+    /// Checks every two seconds whether a device has paired, and closes when one has.
+    private func waitForTheNewDevice() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(2))
+            if let now = try? await store.pairedDevices(), now.contains(where: { !known.contains($0.id) }) {
+                done()
+                return
+            }
+        }
+    }
+
+    private func copy(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #else
+        UIPasteboard.general.string = text
+        #endif
+    }
+}
+
+/// In place of the code while no iPhone could reach this Mac with it: why, and what helps.
+struct NoCodeYet: View {
+    @Environment(PrivateNetworkController.self) private var network
+    let offer: PairingOffer
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(whyNoCode)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(.secondary)
+            switch network.phase {
+            case .off, .failed:
+                Button("Sign In with Tailscale…") { network.join() }
+            case .starting, .needsSignIn, .needsApproval:
+                ProgressView().controlSize(.small)
+            case .connected, .unavailable:
+                EmptyView()
+            }
+        }
     }
 
     private var whyNoCode: String {
@@ -217,26 +249,6 @@ private struct PairingCodeSheet: View {
         default:
             return String(localized: "Your iPhone or iPad can't reach this Mac yet.")
         }
-    }
-
-    /// Checks every two seconds whether a device has paired, and closes when one has.
-    private func waitForTheNewDevice() async {
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(2))
-            if let now = try? await store.pairedDevices(), now.contains(where: { !known.contains($0.id) }) {
-                done()
-                return
-            }
-        }
-    }
-
-    private func copy(_ text: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #else
-        UIPasteboard.general.string = text
-        #endif
     }
 }
 

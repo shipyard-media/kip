@@ -44,6 +44,15 @@ struct ReplyFoot: View {
                 StepsDone(plan: plan, isWorking: false, rows: rows, run: run)
                     .padding(.leading, hasBoat ? FootBoat.indent : 0)
             }
+            // A plan reached its limit here, and something else answered.
+            if let note = store.planLimits[run]?.note(isOwner: store.isMacOwner) {
+                Text(note)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
+                    .accessibilityIdentifier("planLimitNote")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

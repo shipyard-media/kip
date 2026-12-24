@@ -309,6 +309,8 @@ public struct ConversationHistory: Decodable, Sendable {
     public var runTimes: [RunTime] = []
     /// What you ticked in the lists in the replies.
     public var ticks: [Tick] = []
+    /// Replies in which a plan reached its own limit.
+    public var planLimits: [PlanLimit] = []
 
     /// A row of the history. Notes the agent sent mid-run, questions you answered and
     /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
@@ -439,6 +441,7 @@ public struct ConversationHistory: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, messages, queued, previews, work, steps, runs, ticks
         case activeRun = "active_run"
+        case planLimits = "plan_limits"
         case plan
     }
 
@@ -459,6 +462,7 @@ public struct ConversationHistory: Decodable, Sendable {
         work = steps.isEmpty ? lines.enumerated().map { $0.element.step(at: $0.offset) } : steps
         runTimes = (try? c.decodeIfPresent([Lenient<RunTime>].self, forKey: .runs))?.compactMap(\.value) ?? []
         ticks = (try? c.decodeIfPresent([Lenient<Tick>].self, forKey: .ticks))?.compactMap(\.value) ?? []
+        planLimits = (try? c.decodeIfPresent([Lenient<PlanLimit>].self, forKey: .planLimits))?.compactMap(\.value) ?? []
     }
 }
 

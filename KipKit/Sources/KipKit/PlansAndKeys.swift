@@ -1,8 +1,9 @@
 import Foundation
 
 /// How a Mac's plans and keys stand together, and the sentences that say so (kip#202). One person
-/// needs only a plan. A family needs a key, because a plan's rules allow only the person who
-/// signed in to it. No sentence here may say that a plan's maker allows using it inside Kip.
+/// needs only a plan, and reads nothing about other people. In a family everyone signs in to a plan
+/// of their own or uses the key (kip#137), because a plan's rules allow only the person who signed
+/// in to it. No sentence here may say that a plan's maker allows using it inside Kip.
 public struct PlansAndKeys: Equatable, Sendable {
     /// The plans signed in to, in the order Settings lists them.
     public var plans: [ModelPlan]
@@ -45,19 +46,18 @@ public struct PlansAndKeys: Equatable, Sendable {
     /// Under Your Plans.
     public var plansNote: String {
         guard let plan else { return Self.beforeAPlan }
-        if hasFamily, !savedKeys.isEmpty {
-            if plans.count > 1 {
-                return String(localized: "You keep using your plans. Their rules don\u{2019}t let anyone else use them, so your family uses the key below.")
-            }
-            if plan.isGoogle {
-                return String(localized: "You keep using your Google AI sign-in. Google\u{2019}s rules don\u{2019}t let anyone else use it, so your family uses the key below.")
-            }
-            return String(localized: "You keep using your plan. Its rules don\u{2019}t let anyone else use it, so your family uses the key below.")
+        let mine = aboutMyPlans(plan)
+        return hasFamily ? mine + " " + whyFamilyHasTheirOwn(plan) : mine
+    }
+
+    private func aboutMyPlans(_ plan: ModelPlan) -> String {
+        if plans.count > 1 {
+            return String(localized: "Kip picks the plan that suits the job, and uses the other one when a plan reaches its limit.")
         }
         if plan.searchesTheWeb {
-            return String(localized: "Your \(plan.name) plan is all you need when it\u{2019}s just you.")
+            return String(localized: "Your \(plan.name) plan is all you need.")
         }
-        let enough = String(localized: "Your \(plan.name) plan is enough to chat when it\u{2019}s just you.")
+        let enough = String(localized: "Your \(plan.name) plan is enough to chat.")
         switch (canSearch, plan.seesPhotos) {
         case (true, true):
             return enough
@@ -70,29 +70,53 @@ public struct PlansAndKeys: Equatable, Sendable {
         }
     }
 
+    private func whyFamilyHasTheirOwn(_ plan: ModelPlan) -> String {
+        let hasKey = !savedKeys.isEmpty
+        if plans.count > 1 {
+            return hasKey
+                ? String(localized: "Their rules don\u{2019}t let anyone else use them, so your family signs in to plans of their own, or uses the key below.")
+                : String(localized: "Their rules don\u{2019}t let anyone else use them, so your family signs in to plans of their own.")
+        }
+        if plan.isGoogle {
+            return hasKey
+                ? String(localized: "Google\u{2019}s rules don\u{2019}t let anyone else use your sign-in, so your family uses their own, or the key below.")
+                : String(localized: "Google\u{2019}s rules don\u{2019}t let anyone else use your sign-in, so your family uses their own.")
+        }
+        return hasKey
+            ? String(localized: "\(plan.name)\u{2019}s rules don\u{2019}t let anyone else use it, so your family signs in to plans of their own, or uses the key below.")
+            : String(localized: "\(plan.name)\u{2019}s rules don\u{2019}t let anyone else use it, so your family signs in to plans of their own.")
+    }
+
     /// At the right of the closed API Keys row, or nil for nothing.
     public var keysStatus: String? {
         if !savedKeys.isEmpty { return String(localized: "\(savedKeys.count) saved") }
-        // Family with no key can't chat, so a key isn't optional then.
-        guard let plan, !hasFamily else { return nil }
-        return plan.searchesTheWeb ? String(localized: "Not needed") : String(localized: "Optional")
+        guard let plan else { return nil }
+        return plan.searchesTheWeb && !hasFamily ? String(localized: "Not needed") : String(localized: "Optional")
     }
 
     /// Under the API Keys row. `onThisMac` is false on an iPhone or iPad.
     public func keysNote(onThisMac: Bool) -> String {
         guard let first = savedKeys.first else {
-            return String(localized: "You only need a key here to add family, or to use models your plan doesn\u{2019}t have.")
+            return hasFamily
+                ? String(localized: "A key is for models your plan doesn\u{2019}t have, or for family without a plan.")
+                : String(localized: "You only need a key to use models your plan doesn\u{2019}t have.")
         }
+        // With a plan, Kip also uses the key while the plan is at its limit.
+        let service = savedKeys.count == 1 ? first.title : nil
         let pay: String
-        switch (savedKeys.count == 1, hasFamily) {
+        switch (hasFamily, plan != nil) {
         case (true, true):
-            pay = String(localized: "You pay \(first.title) for what your family uses, and for what you use if you pick one of its models.")
+            pay = service.map { String(localized: "You pay \($0) for what your family uses, and for what you use when you pick one of its models or your plan is at its limit.") }
+                ?? String(localized: "You pay each service for what your family uses, and for what you use when you pick one of its models or your plan is at its limit.")
         case (true, false):
-            pay = String(localized: "You pay \(first.title) for what you use if you pick one of its models.")
+            pay = service.map { String(localized: "You pay \($0) for what you and your family use.") }
+                ?? String(localized: "You pay each service for what you and your family use.")
         case (false, true):
-            pay = String(localized: "You pay each service for what your family uses, and for what you use if you pick one of its models.")
+            pay = service.map { String(localized: "You pay \($0) for what you use when you pick one of its models or your plan is at its limit.") }
+                ?? String(localized: "You pay each service for what you use when you pick one of its models or your plan is at its limit.")
         case (false, false):
-            pay = String(localized: "You pay each service for what you use if you pick one of its models.")
+            pay = service.map { String(localized: "You pay \($0) for what you use.") }
+                ?? String(localized: "You pay each service for what you use.")
         }
         guard onThisMac else { return pay }
         return pay + " " + String(localized: "Keys stay on this Mac.")
@@ -100,35 +124,18 @@ public struct PlansAndKeys: Equatable, Sendable {
 
     // MARK: Settings › Family
 
-    /// The two paragraphs of "Your Family Needs an API Key".
-    public var familyNeedsAKey: String {
-        let pay = String(localized: "With a key, you pay the service for what your family uses.")
-        guard let why = onlyForYou else { return pay }
-        return why + "\n\n" + pay + " " + String(localized: "You keep using your plan.")
+    /// Under the list of people.
+    public var familyNote: String {
+        let apart = String(localized: "Everyone gets their own conversations, memory, files and reminders on this Mac. Nobody sees anyone else\u{2019}s conversations. Each person can sign in to a plan of their own.")
+        let key = savedKeys.isEmpty
+            ? String(localized: "Anyone without one needs an API key, which you pay for.")
+            : String(localized: "Anyone without one uses your API key, which you pay for.")
+        return apart + " " + key
     }
 
-    private var onlyForYou: String? {
-        guard let plan = plans.first else { return nil }
-        if plans.count > 1 {
-            return String(localized: "Your plans are only for you. Their rules don\u{2019}t let anyone else use them.")
-        }
-        if plan.isGoogle {
-            return String(localized: "Your Google AI sign-in is only for you. Google\u{2019}s rules don\u{2019}t let anyone else use it.")
-        }
-        return String(localized: "Your \(plan.name) plan is only for you. Its rules don\u{2019}t let anyone else use it.")
-    }
-
-    /// Under the name of someone being added, once their Kip has a model behind `service`'s key.
-    public func whatTheyUse(name: String, service: String) -> String {
-        let uses = String(localized: "\(name) uses your \(service) key, and you pay for what they use.")
-        guard let plan = plans.first else { return uses }
-        if plans.count > 1 {
-            return uses + " " + String(localized: "They can\u{2019}t use your plans, because their rules allow only you.")
-        }
-        if plan.isGoogle {
-            return uses + " " + String(localized: "They can\u{2019}t use your Google AI sign-in, because its rules allow only you.")
-        }
-        return uses + " " + String(localized: "They can\u{2019}t use your \(plan.name) plan, because its rules allow only you.")
+    /// Under "Sam's Kip Answers With".
+    public static func paysFor(name: String, service: String) -> String {
+        String(localized: "\(name) uses your \(service) key, which you pay for, unless they sign in to a plan of their own.")
     }
 }
 

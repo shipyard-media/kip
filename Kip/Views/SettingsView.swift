@@ -161,13 +161,15 @@ struct SettingsView: View {
                 .gitHubCodeSheet(signIn: $gitHubSignIn, github: $github)
                 .tabItem { Label("Connections", systemImage: "link") }
                 .tag(SettingsTab.connections)
-                Form { PairedDevicesSection(devices: $devices) }
+                Form {
+                    PairedDevicesSection(devices: $devices)
+                    if store.me?.managesPeople == true, !services.joinedAnotherLogin { OwnLoginSection() }
+                }
                     .formStyle(.grouped)
                     .tabItem { Label("Devices", systemImage: "iphone") }
                     .tag(SettingsTab.devices)
                 if store.me?.managesPeople == true {
-                    Form { FamilySection(agents: agents) }
-                        .formStyle(.grouped)
+                    FamilyPage()
                         .tabItem { Label("Family", systemImage: "person.2") }
                         .tag(SettingsTab.family)
                 }
@@ -189,6 +191,7 @@ struct SettingsView: View {
                 DictationSection()
             }
             .formStyle(.grouped)
+            .task { await services.lookForAnotherLoginsKip() }
             .frame(width: 460)
             // As tall as the settings need, but never taller than the screen: the rest scrolls.
             .frame(maxHeight: min(640, (NSScreen.main?.visibleFrame.height ?? 800) - 100))

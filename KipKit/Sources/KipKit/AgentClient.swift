@@ -332,6 +332,23 @@ public protocol AgentService: Sendable {
     func signOut(_ id: String, method: String) async throws -> SignInChange
     /// Forgets a saved key/token or cancels an in-flight sign-in without wiping an existing session.
     func signOut(_ id: String, method: String, cancelOnly: Bool) async throws -> SignInChange
+    /// The plans of the person using this device: never anyone else's. Any paired device may ask.
+    /// A Mac too old to know them answers 404.
+    func ownPlans() async throws -> [OwnPlan]
+    /// Adds to the Mac what a plan signs in with; `ownPlans()` shows when it's there.
+    func addPlanTool(_ id: String) async throws
+    func planSignIn(_ id: String) async throws -> PlanSignIn
+    /// Starts signing in on the Mac, or shows the sign-in under way.
+    func startPlanSignIn(_ id: String) async throws -> PlanSignIn
+    /// Hands over the code the service's page gave.
+    func finishPlanSignIn(_ id: String, code: String) async throws -> PlanSignIn
+    /// Stops a sign-in under way. One that's finished stays.
+    func cancelPlanSignIn(_ id: String) async throws
+    func signOutOfPlan(_ id: String) async throws
+    /// Not Now on the offer of a plan: never again, on any device.
+    func answerPlanOffer() async throws
+    /// Does a request that stopped at a plan's limit once the plan is ready again.
+    func doItLater(plan: String, run: String, in conv: String) async throws
     /// The model services that take a key, and whether your Mac has one for each. Never a key.
     /// A Mac too old to know them, or that isn't yours, refuses.
     func modelKeys() async throws -> [ModelKey]
@@ -491,6 +508,16 @@ public extension AgentService {
     func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult { throw AgentError.needsUpdate }
     func dismissSettingsOffer(_ id: String, in conv: String) async throws { throw AgentError.needsUpdate }
     func signInStatus(_ id: String) async throws -> SignInStatus { throw AgentError.notAllowed }
+    // A test double or a Mac from before everyone had plans of their own.
+    func ownPlans() async throws -> [OwnPlan] { throw AgentError.needsUpdate }
+    func addPlanTool(_ id: String) async throws { throw AgentError.needsUpdate }
+    func planSignIn(_ id: String) async throws -> PlanSignIn { throw AgentError.needsUpdate }
+    func startPlanSignIn(_ id: String) async throws -> PlanSignIn { throw AgentError.needsUpdate }
+    func finishPlanSignIn(_ id: String, code: String) async throws -> PlanSignIn { throw AgentError.needsUpdate }
+    func cancelPlanSignIn(_ id: String) async throws { throw AgentError.needsUpdate }
+    func signOutOfPlan(_ id: String) async throws { throw AgentError.needsUpdate }
+    func answerPlanOffer() async throws { throw AgentError.needsUpdate }
+    func doItLater(plan: String, run: String, in conv: String) async throws { throw AgentError.needsUpdate }
     func modelKeys() async throws -> [ModelKey] { throw AgentError.needsUpdate }
     func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange { throw AgentError.needsUpdate }
     func removeModelKey(_ id: String) async throws -> ModelKeyChange { throw AgentError.needsUpdate }
@@ -1130,6 +1157,65 @@ public struct AgentClient: AgentService {
             throw AgentError.couldNotReach(error, at: address.url)
         }
         try Self.check(response, body: nil)
+    }
+
+    // MARK: Plans of your own
+
+    public func ownPlans() async throws -> [OwnPlan] {
+        let list: OwnPlanList = try await get("v1/plans")
+        return list.plans
+    }
+
+    public func addPlanTool(_ id: String) async throws {
+        let safe = try Self.segment(id)
+        try await sendIgnoringReply("POST", "v1/plans/\(safe)/tool")
+    }
+
+    public func planSignIn(_ id: String) async throws -> PlanSignIn {
+        let safe = try Self.segment(id)
+        try await get("v1/plans/\(safe)/sign-in")
+    }
+
+    public func startPlanSignIn(_ id: String) async throws -> PlanSignIn {
+        try await planSignIn(id, body: [:])
+    }
+
+    public func finishPlanSignIn(_ id: String, code: String) async throws -> PlanSignIn {
+        try await planSignIn(id, body: ["code": code])
+    }
+
+    private func planSignIn(_ id: String, body: [String: String]) async throws -> PlanSignIn {
+        let safe = try Self.segment(id)
+        var request = makeRequest("POST", "v1/plans/\(safe)/sign-in", timeout: Self.signInTimeout)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(body)
+        return try await perform(request)
+    }
+
+    public func cancelPlanSignIn(_ id: String) async throws {
+        try await endPlanSignIn(id, cancelOnly: true)
+    }
+
+    public func signOutOfPlan(_ id: String) async throws {
+        try await endPlanSignIn(id, cancelOnly: false)
+    }
+
+    private func endPlanSignIn(_ id: String, cancelOnly: Bool) async throws {
+        let safe = try Self.segment(id)
+        var request = makeRequest("DELETE", "v1/plans/\(safe)/sign-in", timeout: Self.signInTimeout)
+        if cancelOnly, let url = request.url {
+            request.url = url.appending(queryItems: [URLQueryItem(name: "cancel_only", value: "true")])
+        }
+        let _: PlanSignIn = try await perform(request)
+    }
+
+    public func answerPlanOffer() async throws {
+        try await sendIgnoringReply("POST", "v1/plans/offer/dismiss")
+    }
+
+    public func doItLater(plan: String, run: String, in conv: String) async throws {
+        let safe = try Self.segment(plan)
+        try await sendIgnoringReply("POST", "v1/plans/\(safe)/later", body: ["conv": conv, "run": run])
     }
 
     // MARK: Connectors

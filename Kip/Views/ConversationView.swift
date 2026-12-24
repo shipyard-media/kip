@@ -449,7 +449,8 @@ struct ConversationView: View {
                         },
                         onReauth: {
                             #if os(macOS)
-                            bubbleReauthRequirement = reauthReq
+                            // Someone in the family signs in from the card below.
+                            if store.isMacOwner { bubbleReauthRequirement = reauthReq }
                             #else
                             guard let conv else { return }
                             Task { await store.retryAfterReauth(in: conv) }
@@ -506,7 +507,11 @@ struct ConversationView: View {
 
     @ViewBuilder
     private func footer(for conv: String) -> some View {
-        if let error = store.runErrors[conv] {
+        if let limit = store.limitThatStopped(conv) {
+            PlanAtItsLimitCard(limit: limit, conv: conv)
+                .id(limit.run)
+                .padding(.vertical, 6)
+        } else if let error = store.runErrors[conv] {
             if !store.isMacOwner, AgentWords.needsTheMac(error) {
                 KipCantAnswerCard(conv: conv)
                     .padding(.vertical, 6)
@@ -520,18 +525,31 @@ struct ConversationView: View {
                 .padding(.vertical, 6)
         }
         if let reauth = store.reauthNeeded[conv] {
-            if store.isMacOwner {
+            if let plan = ModelPlan.plan(reauth.agent), canSignIn {
+                PlanSignInNeededCard(plan: plan, conv: conv)
+                    .id(conv)
+                    .padding(.vertical, 6)
+            } else if store.isMacOwner {
                 SubscriptionReauthCard(requirement: reauth, conv: conv)
                     .id(conv)
                     .padding(.vertical, 6)
             } else {
-                // Signing in is for the Mac's owner.
+                // A Mac from before everyone had plans of their own.
                 KipCantAnswerCard(conv: conv)
                     .padding(.vertical, 6)
             }
         }
         ForEach(store.approvals(in: conv)) { approval in
             ApprovalCard(approval: approval)
+                .padding(.vertical, 6)
+        }
+        if let ended = store.planSignInsEnded[conv], let plan = ModelPlan.plan(ended.plan), store.reauthNeeded[conv] == nil {
+            PlanSignInEndedCard(plan: plan, conv: conv)
+                .id(ended.run)
+                .padding(.vertical, 6)
+        }
+        if store.planOffers[conv] != nil, !store.isMacOwner, store.activeRuns[conv] == nil {
+            PlanOfferCard()
                 .padding(.vertical, 6)
         }
         ForEach(store.modelOffers(in: conv)) { offer in
@@ -552,6 +570,15 @@ struct ConversationView: View {
                 .id("timed-out-\(approval.id)")
                 .padding(.vertical, 6)
         }
+    }
+
+    /// The owner's own Mac always could; anywhere else the Mac has to know everyone's own plans.
+    private var canSignIn: Bool {
+        #if os(macOS)
+        store.isMacOwner || store.ownPlans?.isEmpty == false
+        #else
+        store.ownPlans?.isEmpty == false
+        #endif
     }
 
     /// Changes whenever something new should scroll into view.
@@ -589,6 +616,9 @@ struct ConversationView: View {
             store.settingsOffers(in: conv).count,
             store.timedOut(in: conv).count,
             store.reauthNeeded[conv] != nil ? 1 : 0,
+            store.planOffers[conv] != nil ? 1 : 0,
+            store.planSignInsEnded[conv] != nil ? 1 : 0,
+            store.limitThatStopped(conv) != nil ? 1 : 0,
         ]
     }
 

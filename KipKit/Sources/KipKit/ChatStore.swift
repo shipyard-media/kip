@@ -156,6 +156,19 @@ public final class ChatStore {
     public private(set) var modelOffers: [String: [ModelOffer]] = [:]
     /// Conversations where coding work started on a Mac with no coding tool, until answered.
     public private(set) var codingToolOffers: Set<String> = []
+    /// The plans of the person using this device. nil until loaded, and from a Mac that can't say.
+    public private(set) var ownPlans: [OwnPlan]?
+    /// The reply under which to offer a family member a plan of their own, by conversation.
+    public private(set) var planOffers: [String: String] = [:]
+    /// The plan whose sign-in ended, and the reply that came without it, by conversation.
+    public private(set) var planSignInsEnded: [String: (run: String, plan: String)] = [:]
+    /// What a plan's limit did to a reply, by run.
+    public private(set) var planLimits: [String: PlanLimit] = [:]
+    /// Cards about a limit that were answered here.
+    private var answeredLimits: Set<String> = []
+    /// A plan the Mac finished getting ready after its sheet was closed.
+    public var planNowReady: ModelPlan?
+    @ObservationIgnored private var gettingPlansReady: [String: Task<Void, Never>] = [:]
     /// Settings cards Kip offered, by conversation, until you tap Not Now or put a changed
     /// card away.
     public private(set) var settingsOffers: [String: [SettingsOffer]] = [:]
@@ -285,6 +298,7 @@ public final class ChatStore {
         }
         Task { await refresh() }
         Task { await refreshMe() }
+        Task { await loadOwnPlans() }
     }
 
     /// Reads whose space this device works in.
@@ -424,6 +438,14 @@ public final class ChatStore {
         plans = [:]
         modelOffers = [:]
         codingToolOffers = []
+        ownPlans = nil
+        planOffers = [:]
+        planSignInsEnded = [:]
+        planLimits = [:]
+        answeredLimits = []
+        planNowReady = nil
+        for task in gettingPlansReady.values { task.cancel() }
+        gettingPlansReady = [:]
         settingsOffers = [:]
         resetTransientState()
         // The previous Mac's reminders: its list, and whether it was read.
@@ -669,6 +691,106 @@ public final class ChatStore {
 
     public func signOut(_ id: String, method: String, cancelOnly: Bool) async throws -> SignInChange {
         try await macService().signOut(id, method: method, cancelOnly: cancelOnly)
+    }
+
+    // MARK: Plans of your own (kip#137)
+
+    /// Reads this person's plans. An answer that doesn't come keeps what was known.
+    public func loadOwnPlans() async {
+        guard let service else {
+            ownPlans = nil
+            return
+        }
+        let generation = pairing
+        do {
+            let fresh = try await service.ownPlans()
+            if generation == pairing { ownPlans = fresh }
+        } catch AgentError.needsUpdate, AgentError.notAllowed, AgentError.server(404, _) {
+            if generation == pairing { ownPlans = nil }
+        } catch {
+            // Out of reach for a moment.
+        }
+    }
+
+    func planService() throws -> any AgentService { try connected() }
+
+    func take(ownPlans fresh: [OwnPlan]) { ownPlans = fresh }
+
+    public func signOutOfPlan(_ id: String) async throws {
+        try await connected().signOutOfPlan(id)
+        await plansChanged()
+    }
+
+    /// After signing in or out: what Kip can answer with changes with it.
+    public func plansChanged() async {
+        await loadOwnPlans()
+        let ready = Set((ownPlans ?? []).filter { $0.state == .ready }.map(\.id))
+        planSignInsEnded = planSignInsEnded.filter { !ready.contains($0.value.plan) }
+        if !ready.isEmpty { planOffers = [:] }
+        await refreshMe()
+        await loadModels()
+    }
+
+    /// Not Now on the offer of a plan, or a plan chosen from it: it never comes back.
+    public func answerPlanOffer() {
+        planOffers = [:]
+        guard let service else { return }
+        Task { try? await service.answerPlanOffer() }
+    }
+
+    /// Not Now on "Sign In to Claude Again". From then on only the row in Settings says it.
+    public func dismissEndedSignIn(in conv: String) {
+        planSignInsEnded[conv] = nil
+    }
+
+    /// Not Now on the card of a request that waits for a sign-in.
+    public func dismissReauth(in conv: String) {
+        reauthNeeded[resolvedConversationID(conv)] = nil
+    }
+
+    /// Not Now on a request that stopped at a plan's limit.
+    public func dismissLimit(_ limit: PlanLimit) {
+        answeredLimits.insert(limit.run)
+    }
+
+    /// The Mac does a request that stopped at a plan's limit when the plan is ready again. It
+    /// shows in the conversation as something scheduled.
+    public func doItLater(_ limit: PlanLimit, in conv: String) async throws {
+        try await connected().doItLater(plan: limit.plan, run: limit.run, in: conv)
+        answeredLimits.insert(limit.run)
+    }
+
+    /// The limit that ended the newest request in a conversation, while nothing has been done
+    /// about it.
+    public func limitThatStopped(_ conv: String) -> PlanLimit? {
+        guard activeRuns[conv] == nil, let run = lastRequestRun(in: conv),
+              let limit = planLimits[run], limit.stopped, !answeredLimits.contains(run) else { return nil }
+        // Asked for later already, here or on another device.
+        let request = request(for: run, in: conv)?.text
+        if scheduled.contains(where: { $0.conv == conv && $0.isActive && $0.kind == .task && $0.text == request }) { return nil }
+        return limit
+    }
+
+    /// The sheet was closed while the Mac still downloads what a plan needs: says so when it's
+    /// there, for as long as Kip is open.
+    public func tellWhenReady(_ plan: ModelPlan) {
+        guard gettingPlansReady[plan.id] == nil else { return }
+        gettingPlansReady[plan.id] = Task { [weak self] in
+            defer { self?.gettingPlansReady[plan.id] = nil }
+            // An hour is longer than any download takes.
+            for _ in 0..<720 {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !Task.isCancelled, self.address != nil else { return }
+                await self.loadOwnPlans()
+                switch self.ownPlans?.first(where: { $0.id == plan.id })?.state {
+                case .adding, nil: continue
+                case .signIn, .signInAgain:
+                    self.planNowReady = plan
+                    return
+                default: return
+                }
+            }
+        }
     }
 
     // MARK: Model keys
@@ -1622,6 +1744,7 @@ public final class ChatStore {
                 work[conv] = done + (work[conv] ?? []).filter { step in !done.contains { $0.id == step.id } }
             }
             for time in history.runTimes { runTimes[time.run] = time }
+            for limit in history.planLimits { planLimits[limit.run] = limit }
             show(history.ticks, in: conv)
             historyLoads[conv, default: 0] += 1
         } catch {
@@ -2647,6 +2770,8 @@ public final class ChatStore {
         made.removeAll { $0.conv == conv }
         modelOffers[conv] = nil
         codingToolOffers.remove(conv)
+        planOffers[conv] = nil
+        planSignInsEnded[conv] = nil
         settingsOffers[conv] = nil
         work[conv] = nil
         assets[conv] = nil
@@ -3397,6 +3522,16 @@ public final class ChatStore {
             modelOffers[offer.conv] = list
         case .codingToolOffer(let conv):
             codingToolOffers.insert(conv)
+        case .planOffer(let conv, let run):
+            // Once: a second job doesn't add a second card.
+            if planOffers.isEmpty { planOffers[conv] = run }
+        case .planOfferAnswered:
+            planOffers = [:]
+        case .planSignInEnded(let conv, let run, let plan):
+            planSignInsEnded[conv] = (run, plan)
+            Task { await loadOwnPlans() }
+        case .planLimit(_, let limit):
+            planLimits[limit.run] = limit
         case .settingsOffer(let offer):
             var list = settingsOffers[offer.conv] ?? []
             guard !list.contains(where: { $0.id == offer.id }) else { return }
@@ -4146,4 +4281,22 @@ public final class ChatStore {
     private nonisolated func message(for error: Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
+}
+
+// MARK: What a plan's sign-in sheet asks of the Mac
+
+extension ChatStore: PlanSigning {
+    public func readPlans() async throws -> [OwnPlan] {
+        let fresh = try await planService().ownPlans()
+        take(ownPlans: fresh)
+        return fresh
+    }
+
+    public func addPlanTool(_ id: String) async throws { try await planService().addPlanTool(id) }
+    public func startPlanSignIn(_ id: String) async throws -> PlanSignIn { try await planService().startPlanSignIn(id) }
+    public func planSignIn(_ id: String) async throws -> PlanSignIn { try await planService().planSignIn(id) }
+    public func finishPlanSignIn(_ id: String, code: String) async throws -> PlanSignIn {
+        try await planService().finishPlanSignIn(id, code: code)
+    }
+    public func cancelPlanSignIn(_ id: String) async throws { try await planService().cancelPlanSignIn(id) }
 }

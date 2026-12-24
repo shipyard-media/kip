@@ -19,7 +19,7 @@ struct LetThemKnowButton: View {
     }
 }
 
-/// The first time in, while the Mac has nothing for them to chat with. It goes away by itself
+/// "I Don't Have a Plan", while the Mac has nothing for them to chat with. It goes away by itself
 /// once it does.
 struct KipAlmostReadyView: View {
     @Environment(ChatStore.self) private var store
@@ -44,13 +44,38 @@ struct KipAlmostReadyView: View {
         .padding(24)
         .frame(maxWidth: 380)
         .task(id: store.isConnected) {
-            while !Task.isCancelled, store.isConnected, store.waitsForTheMacsOwner {
-                try? await Task.sleep(for: .seconds(10))
-                guard !Task.isCancelled else { return }
-                await store.refreshMe()
-                if !store.waitsForTheMacsOwner { await store.refreshModels() }
-            }
+            await store.waitUntilSomethingCanAnswer()
         }
+    }
+}
+
+/// What someone in the family sees first, before their first conversation (kip#137).
+struct HelloView: View {
+    let name: String
+    @ScaledMetric(relativeTo: .largeTitle) private var markSize: CGFloat = 130
+
+    var body: some View {
+        VStack(spacing: 18) {
+            KipMark(size: markSize)
+            VStack(spacing: 6) {
+                Text("Hello, \(name)")
+                    .font(.title.weight(.bold))
+                Text("This is your own Kip. Your conversations stay your own.")
+                    .foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(24)
+        .frame(maxWidth: 340)
+    }
+}
+
+extension ChatStore {
+    /// The name to greet someone in the family with, until their first conversation.
+    var helloName: String? {
+        guard let me, !me.isOwner, conversations.isEmpty, let name = me.person.name, !name.isEmpty else { return nil }
+        return name
     }
 }
 

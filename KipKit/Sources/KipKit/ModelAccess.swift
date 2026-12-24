@@ -103,8 +103,12 @@ public struct ModelPlan: Identifiable, Hashable, Sendable {
         ModelPlan(id: "claude", name: "Claude", summary: String(localized: "Pro, Max or Ultra")),
         ModelPlan(id: "codex", name: "ChatGPT", summary: String(localized: "Plus, Pro or Business")),
         ModelPlan(id: "grok", name: "Grok", summary: String(localized: "SuperGrok or X Premium")),
-        ModelPlan(id: "agy", name: "Google AI", summary: String(localized: "Google AI Pro or Ultra")),
+        ModelPlan(id: "agy", name: "Google AI", summary: String(localized: "Pro or Ultra, 18 or older")),
     ]
+
+    /// Google AI's sign-in doesn't work on the Mac yet (exeat#66): Kip lists it only for someone
+    /// who already has it.
+    public var canBeOffered: Bool { id != "agy" }
 
     public static func plan(_ agent: String?) -> ModelPlan? { all.first { $0.id == agent } }
 
