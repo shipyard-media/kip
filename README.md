@@ -172,12 +172,16 @@ scripts/test-screenshots.sh          # the screenshot script's own tests
 
 ## The app icon
 
-Todd's tugboat. `art/icon/source.jpg` is the art as drawn, inside a rounded glass frame; the system masks app icons itself, so the frame is taken out and the sky painted in to the edges. The same layout as Hashmark's catalog:
+Kip's tugboat looking straight at you, on the water. There are two sets with the same name:
 
-- iOS and iPadOS: one 1024 × 1024 `AppIcon.png`, full bleed, no transparency.
-- Mac: `icon_16x16.png` to `icon_512x512@2x.png`, the art in the macOS rounded square (824 of 1024) with a soft shadow, on a transparent canvas.
+- `Kip/Resources/AppIcon.icon`: the layered icon for Xcode 26 and later (sea behind, boat, sea in front), with a dark version. Open it in Icon Composer to change it.
+- `Kip/Resources/Assets.xcassets/AppIcon.appiconset`: the same picture, flat. If the layered one won't build, delete `AppIcon.icon` and run `xcodegen generate`; the build then uses this set.
+  - iOS and iPadOS: one 1024 × 1024 `AppIcon.png`, full bleed, no transparency, and the smaller sizes made from it.
+  - Mac: `icon_16x16.png` to `icon_512x512@2x.png`, the art in the macOS rounded square (824 of 1024) with a soft shadow, on a transparent canvas.
 
-To make them again from new art (Python 3 with Pillow and NumPy):
+`art/icon` still holds the art and preview of the icon before this one, and the scripts that made its sizes.
+
+To make the flat set from other art (Python 3 with Pillow and NumPy):
 
 ```sh
 python3 art/icon/make_icon.py art/icon/source.jpg Kip/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
