@@ -201,6 +201,19 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertNil(store.runErrors["b"], "it answered: nothing to say")
     }
 
+    func testAnEarlyStopFromHistoryNeverShowsCouldntFinish() async {
+        let agent = FakeAgent()
+        var stopped = ConversationHistory(id: "a", messages: [
+            ChatMessage(id: "a#1", role: .user, text: "Read it all", run: "r1", status: .sent, segment: nil),
+        ])
+        stopped.runTimes = [RunTime(run: "r1", state: "error", seconds: 300, error: "stopped early",
+                                    earlyStop: EarlyStop(why: .other))]
+        agent.stubbedHistory["a"] = stopped
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        XCTAssertNil(store.runErrors["a"], "the early-stop card says it; no second card")
+    }
+
     func testARunsErrorFromHistoryIsReadAndAnEmptyOneIsNone() throws {
         let rows = try JSONDecoder().decode([RunTime].self, from: Data(#"[{"run":"r","state":"error","ms":5000,"waited_ms":0,"error":"stopped"},{"run":"s","state":"error","error":"  "}]"#.utf8))
         XCTAssertEqual(rows[0].error, "stopped")
