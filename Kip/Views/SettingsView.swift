@@ -166,7 +166,7 @@ struct SettingsView: View {
                     .tabItem { Label("Devices", systemImage: "iphone") }
                     .tag(SettingsTab.devices)
                 if store.me?.managesPeople == true {
-                    Form { FamilySection() }
+                    Form { FamilySection(agents: agents) }
                         .formStyle(.grouped)
                         .tabItem { Label("Family", systemImage: "person.2") }
                         .tag(SettingsTab.family)

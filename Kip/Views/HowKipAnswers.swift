@@ -2,8 +2,8 @@
 import KipKit
 import SwiftUI
 
-/// The first time Kip opens on a Mac with nothing to answer with: sign in to a plan or paste a
-/// key, the same choices as Settings › Models. Coding tools aren't asked about here; Kip offers
+/// The first time Kip opens on a Mac with nothing to answer with: sign in to a plan, which is all
+/// one person needs, or open the closed row and paste a key (kip#202). Coding tools aren't asked about here; Kip offers
 /// one the first time you ask it to build something.
 struct HowKipAnswersSheet: View {
     @Environment(ChatStore.self) private var store
@@ -20,14 +20,14 @@ struct HowKipAnswersSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("How Should Kip Answer?")
                     .font(.title2.bold())
-                Text("Sign in to a plan you already have, or add a key. You can change this later in Settings.")
+                Text("When it\u{2019}s just you, a plan you already pay for is enough to chat. Sign in to yours. You can change this later in Settings.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding([.top, .horizontal], 24)
             Form {
-                ModelPlansSection(agents: $agents)
-                ModelKeysSection()
+                ModelPlansSection(agents: $agents, firstLaunch: true)
+                ModelKeysSection(agents: agents, firstLaunch: true)
             }
             .formStyle(.grouped)
             HStack {

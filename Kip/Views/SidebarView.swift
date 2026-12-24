@@ -180,7 +180,9 @@ struct SidebarView: View {
                 }
                 #endif
                 if store.isSetUp, (isSearching ? found.isEmpty : store.conversations.isEmpty) {
-                    if !isSearching {
+                    if !isSearching, showsAlmostReady {
+                        KipAlmostReadyView()
+                    } else if !isSearching {
                         ContentUnavailableView("No Conversations Yet", systemImage: "bubble.left.and.bubble.right",
                                                description: Text("When you talk with Kip, your conversations show up here."))
                     } else {
@@ -188,6 +190,15 @@ struct SidebarView: View {
                     }
                 }
             }
+    }
+
+    /// On iPhone the list is all you see; elsewhere the detail column says it.
+    private var showsAlmostReady: Bool {
+        #if os(iOS)
+        sizeClass == .compact && store.waitsForTheMacsOwner
+        #else
+        false
+        #endif
     }
 
     #if os(iOS)

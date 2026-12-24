@@ -837,7 +837,7 @@ public struct DemoAgent: AgentService {
                 subscriptionSignedIn: claudeSubSignedIn,
                 methods: [
                     SignInMethod(id: "claude-subscription", kind: .subscription, title: "Claude subscription",
-                                 help: "Sign in with your Claude Pro or Max plan.", signedIn: claudeSubSignedIn),
+                                 help: "Sign in with your Claude plan.", signedIn: claudeSubSignedIn),
                     SignInMethod(id: "anthropic", kind: .key, title: "Anthropic API key",
                                  help: "Create one at console.anthropic.com.", prefix: "sk-ant-", signedIn: true),
                 ],

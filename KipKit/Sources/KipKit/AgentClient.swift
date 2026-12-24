@@ -184,11 +184,14 @@ public protocol AgentService: Sendable {
     func removeDevice(_ id: String) async throws
     /// Whose space this device works in, and whether it may add people (the owner's Mac).
     func me() async throws -> KipMe
-    /// Everyone with a space on the Mac, by name.
-    func people() async throws -> [KipPerson]
+    /// Everyone with a space on the Mac, by name, and which model each family member gets.
+    func family() async throws -> KipFamily
     /// Gives someone a space of their own on the Mac, with a code for their first device.
-    /// Only the owner's Mac may.
-    func addPerson(named name: String) async throws -> NewKipPerson
+    /// Only the owner's Mac may. `alias` is the model their Kip answers with; nil lets the Mac
+    /// pick one.
+    func addPerson(named name: String, alias: String?) async throws -> NewKipPerson
+    /// The model a family member's Kip answers with from now on.
+    func setModel(_ alias: String?, forPerson id: String) async throws
     /// Their devices stop working at once; their conversations and files stay on the Mac.
     func removePerson(_ id: String) async throws
     /// A code for another of that person's devices, such as their iPhone.
@@ -453,8 +456,9 @@ public extension AgentService {
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
     // A test double or a Mac from before family spaces: everything is the owner's.
     func me() async throws -> KipMe { KipMe(person: KipPerson(id: "owner", name: nil, owner: true, me: true), managesPeople: false) }
-    func people() async throws -> [KipPerson] { [] }
-    func addPerson(named name: String) async throws -> NewKipPerson { throw AgentError.needsUpdate }
+    func family() async throws -> KipFamily { KipFamily(people: []) }
+    func addPerson(named name: String, alias: String?) async throws -> NewKipPerson { throw AgentError.needsUpdate }
+    func setModel(_ alias: String?, forPerson id: String) async throws { throw AgentError.needsUpdate }
     func removePerson(_ id: String) async throws { throw AgentError.needsUpdate }
     func newPairingCode(forPerson id: String) async throws -> PairingOffer { throw AgentError.needsUpdate }
     func newOwnLoginCode() async throws -> PairingOffer { throw AgentError.needsUpdate }
@@ -1086,13 +1090,19 @@ public struct AgentClient: AgentService {
         }
     }
 
-    public func people() async throws -> [KipPerson] {
-        struct List: Decodable { var people: [KipPerson] }
-        return try await (get("v1/people") as List).people
+    public func family() async throws -> KipFamily {
+        try await get("v1/people")
     }
 
-    public func addPerson(named name: String) async throws -> NewKipPerson {
-        try await send("POST", "v1/people", body: ["name": name])
+    public func addPerson(named name: String, alias: String?) async throws -> NewKipPerson {
+        var body = ["name": name]
+        if let alias { body["alias"] = alias }
+        return try await send("POST", "v1/people", body: body)
+    }
+
+    public func setModel(_ alias: String?, forPerson id: String) async throws {
+        let safe = try Self.segment(id)
+        let _: Ignored = try await send("PUT", "v1/people/\(safe)/model", body: AliasBody(alias: alias))
     }
 
     public func removePerson(_ id: String) async throws {

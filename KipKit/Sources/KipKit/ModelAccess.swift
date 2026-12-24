@@ -100,10 +100,10 @@ public struct ModelPlan: Identifiable, Hashable, Sendable {
     public var summary: String
 
     public static let all: [ModelPlan] = [
-        ModelPlan(id: "claude", name: "Claude", summary: String(localized: "Pro or Max")),
+        ModelPlan(id: "claude", name: "Claude", summary: String(localized: "Pro, Max or Ultra")),
         ModelPlan(id: "codex", name: "ChatGPT", summary: String(localized: "Plus, Pro or Business")),
         ModelPlan(id: "grok", name: "Grok", summary: String(localized: "SuperGrok or X Premium")),
-        ModelPlan(id: "agy", name: "Google AI", summary: String(localized: "Google AI Ultra")),
+        ModelPlan(id: "agy", name: "Google AI", summary: String(localized: "Google AI Pro or Ultra")),
     ]
 
     public static func plan(_ agent: String?) -> ModelPlan? { all.first { $0.id == agent } }
@@ -139,6 +139,12 @@ public extension ModelList {
     /// The models a saved key brings.
     func models(fromKey id: String) -> [AgentModel] {
         models.filter { $0.kind == .api && ($0.providerSlug ?? $0.alias.split(separator: "/").first.map(String.init)) == id }
+    }
+
+    /// The models a family member can use: those behind a saved key. Never a plan's, which are
+    /// only for the person who signed in to it.
+    var forFamily: [AgentModel] {
+        models.filter { $0.kind == .api && $0.effectiveAvailable }
     }
 
     /// The models a plan brings.

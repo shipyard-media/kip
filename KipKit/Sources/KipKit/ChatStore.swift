@@ -69,6 +69,8 @@ public final class ChatStore {
     /// Whether this device works in the Mac owner's own space. True until the Mac says
     /// otherwise, so nothing the owner can change is hidden from them while it's read.
     public var isMacOwner: Bool { me?.isOwner ?? true }
+    /// Everyone who uses this Mac's Kip, for its owner (`loadFamily()`).
+    public private(set) var family = KipFamily(people: [])
     /// A profile event can arrive while a GET is waiting for its response.
     private var profileRevision = 0
     /// Today's model use and the daily limit, once Settings or a limit card has read it.
@@ -296,14 +298,42 @@ public final class ChatStore {
 
     // MARK: Family (the owner's Mac adds people)
 
-    public func people() async throws -> [KipPerson] {
-        guard let service else { throw AgentError.notConnected }
-        return try await service.people()
+    /// Reads who uses this Mac's Kip. An answer that doesn't come keeps what was known.
+    public func loadFamily() async {
+        guard let service, isMacOwner else {
+            family = KipFamily(people: [])
+            return
+        }
+        let generation = pairing
+        if let fresh = try? await service.family(), generation == pairing { family = fresh }
     }
 
-    public func addPerson(named name: String) async throws -> NewKipPerson {
+    public func addPerson(named name: String, alias: String?) async throws -> NewKipPerson {
         guard let service else { throw AgentError.notConnected }
-        return try await service.addPerson(named: name)
+        return try await service.addPerson(named: name, alias: alias)
+    }
+
+    public func setModel(_ alias: String?, forPerson id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.setModel(alias, forPerson: id)
+    }
+
+    /// A family member's Kip with nothing to answer with yet: only the person who set Kip up can
+    /// change that, on their Mac (kip#202).
+    public var waitsForTheMacsOwner: Bool {
+        guard let me else { return false }
+        return !me.isOwner && me.canChat == false
+    }
+
+    /// How the plans and keys stand together, for the sentences in Settings.
+    public func plansAndKeys(agents: CodingAgentList?) -> PlansAndKeys {
+        PlansAndKeys(
+            plans: ModelPlan.all.filter { $0.state(agents: agents, models: modelList) == .ready },
+            defaultPlan: ModelPlan.plan(defaultModel?.subscriptionAgentID),
+            savedKeys: modelKeys?.filter(\.saved) ?? [],
+            canSearch: searchKey.map { $0.saved && $0.usable } ?? false,
+            hasFamily: !family.members.isEmpty
+        )
     }
 
     public func removePerson(_ id: String) async throws {
@@ -371,6 +401,7 @@ public final class ChatStore {
         limitHits = [:]
         reauthNeeded = [:]
         codingAgentsCache = nil
+        family = KipFamily(people: [])
         take(keys: nil)
         searchService = nil
         modelList = ModelList(models: [], defaultAlias: nil)
@@ -735,6 +766,7 @@ public final class ChatStore {
         limitHits = [:]
         reauthNeeded = [:]
         codingAgentsCache = nil
+        family = KipFamily(people: [])
         take(keys: nil)
         searchService = nil
         modelList = ModelList(models: [], defaultAlias: nil)
@@ -2110,6 +2142,16 @@ public final class ChatStore {
         guard target < idx else { return }
         without.insert(msg, at: target)
         messages[conv] = without
+    }
+
+    /// The request an error in `conv` is about: your newest message that started something.
+    public func lastRequestRun(in conv: String) -> String? {
+        guard let message = messages[conv]?.last(where: {
+            $0.role == .user && $0.kind == .message && $0.run != nil && $0.status != .queued
+                && $0.disposition != .steered && $0.disposition != .stopped
+        }),
+              let run = message.run, request(for: run, in: conv) != nil else { return nil }
+        return run
     }
 
     /// Asks again for what started `run`, as a new message with the same words, for when a

@@ -16,6 +16,15 @@ struct WelcomeView: View {
     @ScaledMetric(relativeTo: .largeTitle) private var markSize: CGFloat = 52
 
     var body: some View {
+        if store.waitsForTheMacsOwner {
+            KipAlmostReadyView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            welcome
+        }
+    }
+
+    private var welcome: some View {
         ScrollView {
             VStack(spacing: 22) {
                 KipMark(size: markSize)

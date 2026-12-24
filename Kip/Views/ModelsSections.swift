@@ -15,13 +15,15 @@ struct ModelsPage: View {
             DefaultModelSection()
             if store.isMacOwner {
                 ModelPlansSection(agents: $agents)
-                ModelKeysSection()
+                ModelKeysSection(agents: agents)
             }
         }
         .formStyle(.grouped)
         .task(id: store.isConnected) {
             guard store.isConnected else { return }
-            await store.loadModelKeys()
+            // The notes on this page depend on who uses this Mac's Kip and on the search key.
+            await store.loadFamily()
+            await store.loadWebSearch()
         }
     }
 }
@@ -30,6 +32,7 @@ struct ModelsPage: View {
 struct ModelPlansSection: View {
     @Environment(ChatStore.self) private var store
     @Binding var agents: CodingAgentList?
+    var firstLaunch = false
     #if os(macOS)
     @Environment(LocalServicesController.self) private var services: LocalServicesController?
     @State private var signingIn: ModelPlan?
@@ -56,10 +59,13 @@ struct ModelPlansSection: View {
             if let problem {
                 Text(problem).foregroundStyle(.red)
             } else {
-                Text("Sign in to a plan you already pay for and Kip answers with it, at no extra cost, up to the plan\u{2019}s own limits.")
+                Text(note)
             }
             #else
-            Text("Sign in to a plan with Kip on your Mac.")
+            VStack(alignment: .leading, spacing: 6) {
+                Text(note)
+                Text("Sign in to a plan with Kip on your Mac.")
+            }
             #endif
         }
         #if os(macOS)
@@ -90,6 +96,10 @@ struct ModelPlansSection: View {
             .environment(store)
         }
         #endif
+    }
+
+    private var note: String {
+        firstLaunch ? PlansAndKeys.beforeAPlan : store.plansAndKeys(agents: agents).plansNote
     }
 
     private func row(_ plan: ModelPlan, state: ModelPlan.State) -> some View {
@@ -221,12 +231,18 @@ struct ModelPlansSection: View {
     #endif
 }
 
-/// The keys saved for model services. OpenRouter comes first. No coding tool is involved, and
-/// a key is never shown again.
+/// The keys saved for model services, in one closed row: one person with a plan never needs to
+/// look inside (kip#202). OpenRouter comes first. No coding tool is involved, and a key is never
+/// shown again.
 struct ModelKeysSection: View {
     @Environment(ChatStore.self) private var store
+    var agents: CodingAgentList?
+    var firstLaunch = false
+    @State private var isOpen = false
     #if os(macOS)
     @State private var editing: ModelKey?
+    /// Choosing which other service to add a key for.
+    @State private var addingAnother = false
     @State private var removing: ModelKey?
     @State private var problem: String?
     @State private var note: String?
@@ -235,10 +251,35 @@ struct ModelKeysSection: View {
     var body: some View {
         // nil when the Mac's Kip is older than this and doesn't know keys on their own.
         if let keys = store.modelKeys {
+            let saved = keys.filter(\.saved)
             Section {
-                ForEach(keys) { row($0) }
-            } header: {
-                Text("Keys")
+                DisclosureGroup(isExpanded: $isOpen) {
+                    if firstLaunch || saved.isEmpty {
+                        ForEach(keys) { row($0) }
+                    } else {
+                        ForEach(saved) { row($0) }
+                        #if os(macOS)
+                        if saved.count < keys.count {
+                            Button("Add Another Key…") { addAnother() }
+                                .buttonStyle(.borderless)
+                        }
+                        #endif
+                    }
+                } label: {
+                    LabeledContent {
+                        if !firstLaunch, let status = store.plansAndKeys(agents: agents).keysStatus {
+                            Text(status)
+                        }
+                    } label: {
+                        Text(firstLaunch ? "Use an API Key Instead" : "API Keys")
+                    }
+                    #if os(macOS)
+                    // The whole row opens it, not only the arrow. On iPhone it does already.
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation { isOpen.toggle() } }
+                    #endif
+                }
+                .accessibilityIdentifier("apiKeys")
             } footer: {
                 #if os(macOS)
                 VStack(alignment: .leading, spacing: 6) {
@@ -247,13 +288,31 @@ struct ModelKeysSection: View {
                     } else if let note {
                         Text(note)
                     }
-                    Text("With a key you pay the service for what you use. OpenRouter reaches models from many makers with one key. Keys stay on this Mac.")
+                    if !firstLaunch {
+                        Text(store.plansAndKeys(agents: agents).keysNote(onThisMac: true))
+                    } else if isOpen {
+                        Text("With a key you pay the service for what you use. OpenRouter reaches models from many makers with one key. Keys stay on this Mac.")
+                    }
                 }
                 #else
-                Text("Add a key with Kip on your Mac, so it never leaves it.")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(store.plansAndKeys(agents: agents).keysNote(onThisMac: false))
+                    Text("Add a key with Kip on your Mac, so it never leaves it.")
+                }
                 #endif
             }
+            // A key its service turned down needs a look, so the row doesn't hide it.
+            .onChange(of: saved.contains { !$0.usable }, initial: true) { _, refused in
+                if refused { isOpen = true }
+            }
             #if os(macOS)
+            .sheet(isPresented: $addingAnother) {
+                let others = keys.filter { !$0.saved }
+                if let first = others.first {
+                    ModelKeySheet(key: first, choices: others)
+                        .environment(store)
+                }
+            }
             .sheet(item: $editing) { key in
                 ModelKeySheet(key: key)
                     .environment(store)
@@ -314,6 +373,12 @@ struct ModelKeysSection: View {
     }
 
     #if os(macOS)
+    private func addAnother() {
+        problem = nil
+        note = nil
+        addingAnother = true
+    }
+
     private func edit(_ key: ModelKey) {
         problem = nil
         note = nil
@@ -342,7 +407,18 @@ struct ModelKeySheet: View {
     @Environment(DoctorController.self) private var doctor: DoctorController?
     @Environment(\.dismiss) private var dismiss
 
-    let key: ModelKey
+    /// The services to choose between, when it wasn't settled before the window opened.
+    private let choices: [ModelKey]
+    /// For someone in the family: your own Kip keeps its model, so the window asks nothing more
+    /// once the key is saved.
+    private let forFamily: Bool
+    @State private var key: ModelKey
+
+    init(key: ModelKey, choices: [ModelKey] = [], forFamily: Bool = false) {
+        self.choices = choices
+        self.forFamily = forFamily
+        _key = State(initialValue: key)
+    }
 
     @State private var value = ""
     @State private var working = false
@@ -372,7 +448,7 @@ struct ModelKeySheet: View {
                         } else if key.usedFor == .search {
                             Text("Kip can look things up with \(key.title) from your next message on.")
                                 .foregroundStyle(.secondary)
-                        } else {
+                        } else if !forFamily {
                             AnswerWithRow(name: key.title, models: store.modelList.models(fromKey: key.id))
                         }
                     } footer: {
@@ -380,6 +456,13 @@ struct ModelKeySheet: View {
                     }
                 } else {
                     Section {
+                        if choices.count > 1 {
+                            Picker("Service", selection: $key) {
+                                ForEach(choices) { Text($0.title).tag($0) }
+                            }
+                            .disabled(working)
+                            .accessibilityIdentifier("keyService")
+                        }
                         if !key.help.isEmpty {
                             Text(key.help)
                                 .foregroundStyle(.secondary)
@@ -435,6 +518,8 @@ struct ModelKeySheet: View {
                     await doctor?.allowWebSearch()
                 } else {
                     await doctor?.allowNewModels()
+                    // Straight back to the name field, unless there is something to read.
+                    if forFamily, warning == nil { dismiss() }
                 }
             } catch {
                 problem = Self.words(for: error)
