@@ -672,6 +672,8 @@ public struct RunInfo: Decodable, Hashable, Sendable {
     public var isCancelling: Bool { state == "cancelling" }
     public var isActive: Bool { isRunning || isCancelling }
     public var isTerminal: Bool { !isRunning && !isQueued && !isCancelling }
+    /// Done as it should be: not stopped, not failed, not out of today's limit.
+    public var endedWell: Bool { state == "success" || state == "done" }
 }
 
 /// Something waiting for you: a tool call planloop asks about, a question the agent put to

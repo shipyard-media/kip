@@ -21,7 +21,12 @@ public final class ChatStore {
     public private(set) var conversations: [ConversationSummary] = []
     public private(set) var messages: [String: [ChatMessage]] = [:]
     /// The run each conversation is waiting on.
-    public private(set) var activeRuns: [String: String] = [:]
+    public private(set) var activeRuns: [String: String] = [:] {
+        didSet { keepBoats(Set(oldValue.keys).symmetricDifference(activeRuns.keys)) }
+    }
+    /// When each conversation's boat rocks, and when it last stopped (kip#212). Here rather than in
+    /// a view, so the boat never starts over when one line takes another's place.
+    public private(set) var boats: [String: BoatClock] = [:]
     /// Runs seen starting or ending over the event stream, so a send receipt that arrives late
     /// doesn't mark a message queued after its run has already started or finished.
     @ObservationIgnored private var startedRuns: Set<String> = []
@@ -81,14 +86,18 @@ public final class ChatStore {
     /// the Mac, which runs it and says so in its next report.
     @ObservationIgnored public var onDoctorFixRequested: (@MainActor (String, String) -> Void)?
     /// Pending approvals and questions, oldest first.
-    public private(set) var approvals: [Approval] = []
+    public private(set) var approvals: [Approval] = [] {
+        didSet { keepBoats(Set((oldValue + approvals).compactMap(\.conv))) }
+    }
     /// Runs currently stopping (`Stop` tapped or `cancelling` event received).
     public private(set) var cancellingRuns: Set<String> = []
     @ObservationIgnored private var serverCancellingRuns: Set<String> = []
     /// Local message IDs whose send has exceeded `slowSendThreshold` without confirmation.
     public private(set) var slowSendingIDs: Set<String> = []
     /// Conversations where a non-busy optimistic send is awaiting its initial run.
-    public private(set) var optimisticWorkingConversations: Set<String> = []
+    public private(set) var optimisticWorkingConversations: Set<String> = [] {
+        didSet { keepBoats(oldValue.symmetricDifference(optimisticWorkingConversations)) }
+    }
     /// Maps a local temporary conversation ID (`local-conv-...`) to its promoted server ID.
     public private(set) var promotedConversations: [String: String] = [:]
     @ObservationIgnored private var slowSendingTasks: [String: Task<Void, Never>] = [:]
@@ -1840,6 +1849,8 @@ public final class ChatStore {
         messages[realID] = preRunLocal + existingReal + busyLocal
 
         if opened.remove(localID) != nil { opened.insert(realID) }
+        if let boat = boats.removeValue(forKey: localID) { boats[realID] = boat }
+        defer { keepBoats([realID]) }
         if let run = activeRuns.removeValue(forKey: localID), activeRuns[realID] == nil {
             activeRuns[realID] = run
         }
@@ -2518,6 +2529,18 @@ public final class ChatStore {
         )
     }
 
+    /// The boat rocks while Kip works, and not while it waits for your OK or your answer.
+    private func keepBoats(_ changed: Set<String>) {
+        let now = Date()
+        for conv in changed {
+            if isWorking(in: conv), approvals(in: conv).isEmpty {
+                if boats[conv] == nil { boats[conv] = BoatClock(workingSince: now) } else { boats[conv]?.work(at: now) }
+            } else if boats[conv]?.isWorking == true {
+                boats[conv]?.pause(at: now)
+            }
+        }
+    }
+
     /// What the agent did for one reply, oldest first.
     public func work(in conv: String, run: String) -> [WorkStep] {
         (work[conv] ?? []).filter { $0.run == run }
@@ -2655,6 +2678,7 @@ public final class ChatStore {
         promotedConversations.removeValue(forKey: conv)
         viewIdentities.removeValue(forKey: conv)
         optimisticWorkingConversations.remove(conv)
+        boats[conv] = nil
         messages[conv] = nil
         opened.remove(conv)
         activity[conv] = nil
@@ -2690,6 +2714,7 @@ public final class ChatStore {
         cancellingRuns = []
         serverCancellingRuns = []
         optimisticWorkingConversations = []
+        boats = [:]
         promotedConversations = [:]
         viewIdentities = [:]
         appliedSteers = [:]
@@ -3261,7 +3286,10 @@ public final class ChatStore {
                 serverCancellingRuns.remove(run.id)
                 pendingInterruptRuns.remove(run.id)
                 let wasActive = activeRuns[run.conv] == run.id
-                if wasActive { activeRuns[run.conv] = nil }
+                if wasActive {
+                    boats[run.conv]?.finish(well: run.endedWell, at: Date())
+                    activeRuns[run.conv] = nil
+                }
                 // A message of yours still shown as waiting for this run isn't waiting any more.
                 if var list = messages[run.conv] {
                     var changed = false

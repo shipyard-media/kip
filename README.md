@@ -193,7 +193,7 @@ scripts/test-screenshots.sh          # the screenshot script's own tests
 
 ### Demo mode
 
-`KIP_DEMO=1` swaps the agent for a pretend one with a few conversations, so you can see the app without a running agent. `KIP_DEMO_SCREEN` (`list`, `conversation`, `approvals`, `settings`) picks where it opens; `unpaired` and `pairing` start with nothing paired, on the first window and on Settings. `KIP_DEMO_WORK=1` plays a coding job in "Green title for my page". `KIP_DEMO_LONG_CHAT=40` adds a conversation with that many requests, to see how a long chat opens. `KIP_DEMO_PAGE` (`long`, `bar`, `inside`) makes the page in "Green title for my page" one whose end is easy to lose behind the message field. `scripts/screenshots.sh` uses it to take its screenshots.
+`KIP_DEMO=1` swaps the agent for a pretend one with a few conversations, so you can see the app without a running agent. `KIP_DEMO_SCREEN` (`list`, `conversation`, `approvals`, `settings`) picks where it opens; `unpaired` and `pairing` start with nothing paired, on the first window and on Settings. `pairedHello` plays what an iPhone or iPad shows the first time it pairs. `KIP_DEMO_WORK=1` plays a coding job in "Green title for my page". `KIP_DEMO_LONG_CHAT=40` adds a conversation with that many requests, to see how a long chat opens. `KIP_DEMO_PAGE` (`long`, `bar`, `inside`) makes the page in "Green title for my page" one whose end is easy to lose behind the message field. `scripts/screenshots.sh` uses it to take its screenshots.
 
 ## Layout
 

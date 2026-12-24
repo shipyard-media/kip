@@ -85,6 +85,11 @@ struct RootView: View {
         .onChange(of: navigator.showingSettings) { _, showing in
             if !showing { navigator.showingModelsAndConnections = false }
         }
+        .overlay {
+            if let arrived = navigator.arrived {
+                PairedHello(since: arrived) { navigator.arrived = nil }
+            }
+        }
         #endif
         .alert("Kip", isPresented: alertShown) {
             Button("OK", role: .cancel) {}

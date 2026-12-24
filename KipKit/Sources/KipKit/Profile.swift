@@ -90,6 +90,8 @@ public enum DemoScreen: String {
     case page
     /// "A bedtime story about a lighthouse": the story card and its Read button.
     case story
+    /// iPhone and iPad: what shows the first time a device pairs, over the list.
+    case pairedHello
 
     public init?(environment: [String: String]) {
         guard environment["KIP_DEMO"] == "1", let screen = environment["KIP_DEMO_SCREEN"] else { return nil }
