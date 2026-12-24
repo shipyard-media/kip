@@ -13,6 +13,9 @@ public enum ToolLabel {
         let verb = name.components(separatedBy: CharacterSet(charactersIn: ".")).last?
             .components(separatedBy: "__").last ?? name
 
+        if CommandAsk.isTool(tool) {
+            return String(localized: "Running a command on your Mac")
+        }
         // Apple Contacts, Notes and Reminders on the Mac. Checked before the general verbs:
         // reminders.list is not "Searching files", and Kip's own reminders are schedule.*.
         if let apple = AppleConnectionAsk.activity(tool) {
@@ -150,6 +153,11 @@ public enum ToolLabel {
     /// the same way.
     public static func approval(tool: String?, label: String?) -> (title: String, target: String?) {
         let label = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let tool, CommandAsk.isTool(tool) {
+            // "Run on Studio: df -h": the command is what it's about.
+            let command = label?.range(of: ": ").map { String(label![$0.upperBound...]) }
+            return (describe(tool), command)
+        }
         if let tool, !tool.isEmpty {
             var target: String?
             if let label, !label.isEmpty, label != tool {

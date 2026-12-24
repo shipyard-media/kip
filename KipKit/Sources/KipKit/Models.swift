@@ -218,6 +218,9 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     public var steerID: String?
     public var targetRun: String?
     public var steerState: SteerState?
+    /// Kip's line before long work, which only says what it's about to do (kip#215). It goes
+    /// once the answer is there.
+    public var isOpening = false
 
     public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent,
                 attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil, scheduled: String? = nil,
@@ -313,6 +316,8 @@ public struct ConversationHistory: Decodable, Sendable {
     public var ticks: [Tick] = []
     /// The better model Kip suggested under its last answer, while it waits for you.
     public var modelOffer: ModelOffer?
+    /// Replies in which a plan reached its own limit.
+    public var planLimits: [PlanLimit] = []
 
     /// A row of the history. Notes the agent sent mid-run, questions you answered and
     /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
@@ -340,6 +345,7 @@ public struct ConversationHistory: Decodable, Sendable {
         var steered: Lenient<Bool>?
         var steer_id: Lenient<String>?
         var target_run: Lenient<String>?
+        var opening: Lenient<Bool>?
 
         /// The row as Kip shows it, or nil for a kind this Kip doesn't know.
         func message(in conv: String) -> ChatMessage? {
@@ -387,7 +393,7 @@ public struct ConversationHistory: Decodable, Sendable {
             let clientMessageID = client_message_id?.value.flatMap { $0.isEmpty ? nil : $0 }
             let steerID = steer_id?.value.flatMap { $0.isEmpty ? nil : $0 }
             let targetRun = target_run?.value.flatMap { $0.isEmpty ? nil : $0 }
-            return ChatMessage(
+            var message = ChatMessage(
                 id: "\(conv)#\(seq)",
                 role: role,
                 text: content ?? "",
@@ -403,6 +409,8 @@ public struct ConversationHistory: Decodable, Sendable {
                 targetRun: targetRun,
                 steerState: resolvedSteerState
             )
+            message.isOpening = opening?.value ?? false
+            return message
         }
     }
 
@@ -443,6 +451,7 @@ public struct ConversationHistory: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, messages, queued, previews, work, steps, runs, ticks, carts
         case activeRun = "active_run"
+        case planLimits = "plan_limits"
         case plan
         case modelOffer = "model_offer"
     }
@@ -466,6 +475,7 @@ public struct ConversationHistory: Decodable, Sendable {
         runTimes = (try? c.decodeIfPresent([Lenient<RunTime>].self, forKey: .runs))?.compactMap(\.value) ?? []
         ticks = (try? c.decodeIfPresent([Lenient<Tick>].self, forKey: .ticks))?.compactMap(\.value) ?? []
         modelOffer = try? c.decodeIfPresent(ModelOffer.self, forKey: .modelOffer)
+        planLimits = (try? c.decodeIfPresent([Lenient<PlanLimit>].self, forKey: .planLimits))?.compactMap(\.value) ?? []
     }
 }
 
@@ -729,9 +739,12 @@ public struct Approval: Identifiable, Hashable, Sendable {
     public var deed: Deed?
     /// A request held near its amount, asking whether to go on (kip#219).
     public var spend: SpendAsk?
+    /// A command to run on your Mac (kip#226), with everything the card has to show.
+    public var command: CommandAsk?
 
-    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = [], thing: AskedThing? = nil, deed: Deed? = nil, spend: SpendAsk? = nil) {
+    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = [], thing: AskedThing? = nil, deed: Deed? = nil, spend: SpendAsk? = nil, command: CommandAsk? = nil) {
         self.spend = spend
+        self.command = command
         self.thing = thing
         self.deed = deed
         self.options = options
@@ -904,7 +917,8 @@ struct PlanloopApproval: Decodable {
                 : [],
             thing: thing,
             deed: isQuestion ? nil : Deed(tool: tool, name: plain.target ?? thing?.title ?? Deed.name(in: label)),
-            spend: isQuestion ? spend?.value : nil
+            spend: isQuestion ? spend?.value : nil,
+            command: isQuestion ? nil : CommandAsk(tool: tool, args: args)
         )
     }
 }

@@ -188,7 +188,9 @@ struct SidebarView: View {
                 #endif
                 if store.isSetUp, (isSearching ? found.isEmpty : store.conversations.isEmpty) {
                     if !isSearching, showsAlmostReady {
-                        KipAlmostReadyView()
+                        HowShouldKipAnswerView()
+                    } else if !isSearching, isCompact, let name = store.helloName {
+                        HelloView(name: name)
                     } else if !isSearching {
                         ContentUnavailableView("No Conversations Yet", systemImage: "bubble.left.and.bubble.right",
                                                description: Text("When you talk with Kip, your conversations show up here."))
@@ -201,8 +203,12 @@ struct SidebarView: View {
 
     /// On iPhone the list is all you see; elsewhere the detail column says it.
     private var showsAlmostReady: Bool {
+        isCompact && store.waitsForTheMacsOwner
+    }
+
+    private var isCompact: Bool {
         #if os(iOS)
-        sizeClass == .compact && store.waitsForTheMacsOwner
+        sizeClass == .compact
         #else
         false
         #endif

@@ -2,7 +2,8 @@ import Foundation
 import XCTest
 @testable import KipKit
 
-/// One person needs only a plan, a family needs a key, and Settings says why (kip#202).
+/// One person needs only a plan and reads nothing about other people; in a family everyone has a
+/// plan of their own or uses the key, and Settings says why (kip#202, kip#137).
 final class PlansAndKeysTests: XCTestCase {
     private func plan(_ id: String) -> ModelPlan { ModelPlan.plan(id)! }
     private let openRouter = ModelKey(id: "openrouter", title: "OpenRouter", saved: true)
@@ -10,80 +11,75 @@ final class PlansAndKeysTests: XCTestCase {
 
     func testOnePersonOnAPlanNeedsNoKey() {
         let claude = PlansAndKeys(plans: [plan("claude")])
-        XCTAssertEqual(claude.plansNote, "Your Claude plan is all you need when it’s just you.")
+        XCTAssertEqual(claude.plansNote, "Your Claude plan is all you need.")
         XCTAssertEqual(claude.keysStatus, "Not needed")
-        XCTAssertEqual(claude.keysNote(onThisMac: true), "You only need a key here to add family, or to use models your plan doesn’t have.")
+        XCTAssertEqual(claude.keysNote(onThisMac: true), "You only need a key to use models your plan doesn’t have.")
 
         let chatGPT = PlansAndKeys(plans: [plan("codex")])
-        XCTAssertEqual(chatGPT.plansNote, "Your ChatGPT plan is enough to chat when it’s just you. It doesn’t cover web search or photos you send. For web search, you can add a search key in Connections.")
+        XCTAssertEqual(chatGPT.plansNote, "Your ChatGPT plan is enough to chat. It doesn’t cover web search or photos you send. For web search, you can add a search key in Connections.")
         XCTAssertEqual(chatGPT.keysStatus, "Optional")
         XCTAssertEqual(PlansAndKeys(plans: [plan("grok")], canSearch: true).plansNote,
-                       "Your Grok plan is enough to chat when it’s just you. It doesn’t cover photos you send.")
-
+                       "Your Grok plan is enough to chat. It doesn’t cover photos you send.")
         XCTAssertEqual(PlansAndKeys(plans: [plan("agy")]).plansNote,
-                       "Your Google AI plan is enough to chat when it’s just you. It doesn’t cover web search. You can add a search key in Connections.")
-        XCTAssertEqual(PlansAndKeys(plans: [plan("agy")], canSearch: true).plansNote,
-                       "Your Google AI plan is enough to chat when it’s just you.")
+                       "Your Google AI plan is enough to chat. It doesn’t cover web search. You can add a search key in Connections.")
+        XCTAssertEqual(PlansAndKeys(plans: [plan("claude"), plan("codex")]).plansNote,
+                       "Kip picks the plan that suits the job, and uses the other one when a plan reaches its limit.")
+    }
+
+    /// 80% of people use Kip alone: nothing on their pages mentions anyone else.
+    func testOnYourOwnNothingMentionsOtherPeople() {
+        for plans in [[], ["claude"], ["codex"], ["agy"], ["claude", "grok"]] {
+            for keys in [[], [openRouter], [openRouter, groq]] {
+                let alone = PlansAndKeys(plans: plans.map(plan), savedKeys: keys)
+                for text in [alone.plansNote, alone.keysNote(onThisMac: true), alone.keysNote(onThisMac: false)] {
+                    for word in ["family", "just you", "anyone", "only for you"] {
+                        XCTAssertFalse(text.localizedCaseInsensitiveContains(word), text)
+                    }
+                }
+            }
+        }
     }
 
     func testWithNothingSetUpTheKeyRowSaysNothing() {
-        let none = PlansAndKeys()
-        XCTAssertEqual(none.plansNote, "Kip answers with your plan, up to the plan’s own limits.")
-        XCTAssertNil(none.keysStatus)
+        XCTAssertEqual(PlansAndKeys().plansNote, "Kip answers with your plan, up to the plan’s own limits.")
+        XCTAssertNil(PlansAndKeys().keysStatus)
     }
 
     func testTheNoteIsAboutThePlanBehindTheDefaultModel() {
-        let both = PlansAndKeys(plans: [plan("claude"), plan("codex")], defaultPlan: plan("codex"))
-        XCTAssertTrue(both.plansNote.hasPrefix("Your ChatGPT plan"))
         XCTAssertTrue(PlansAndKeys(plans: [plan("claude")], defaultPlan: plan("codex")).plansNote.hasPrefix("Your Claude plan"),
                       "a plan that's signed out isn't the one Kip answers with")
     }
 
-    func testWithFamilyYouKeepYourPlanAndTheyUseTheKey() {
-        let family = PlansAndKeys(plans: [plan("claude")], savedKeys: [openRouter], hasFamily: true)
-        XCTAssertEqual(family.plansNote, "You keep using your plan. Its rules don’t let anyone else use it, so your family uses the key below.")
-        XCTAssertEqual(family.keysStatus, "1 saved")
-        XCTAssertEqual(family.keysNote(onThisMac: true), "You pay OpenRouter for what your family uses, and for what you use if you pick one of its models. Keys stay on this Mac.")
-        XCTAssertFalse(family.keysNote(onThisMac: false).contains("this Mac"))
-
-        let alone = PlansAndKeys(plans: [plan("claude")], savedKeys: [openRouter])
-        XCTAssertEqual(alone.plansNote, "Your Claude plan is all you need when it’s just you.")
-        XCTAssertEqual(alone.keysNote(onThisMac: true), "You pay OpenRouter for what you use if you pick one of its models. Keys stay on this Mac.")
-        XCTAssertEqual(PlansAndKeys(savedKeys: [openRouter, groq]).keysStatus, "2 saved")
-
-        XCTAssertNil(PlansAndKeys(plans: [plan("claude")], hasFamily: true).keysStatus, "with family and no key, a key is needed")
-    }
-
-    func testWhyTheFamilyNeedsAKey() {
-        XCTAssertEqual(PlansAndKeys(plans: [plan("claude")]).familyNeedsAKey,
-                       "Your Claude plan is only for you. Its rules don’t let anyone else use it.\n\nWith a key, you pay the service for what your family uses. You keep using your plan.")
-        XCTAssertTrue(PlansAndKeys(plans: [plan("claude"), plan("grok")]).familyNeedsAKey
-            .hasPrefix("Your plans are only for you. Their rules don’t let anyone else use them."))
-        XCTAssertTrue(PlansAndKeys(plans: [plan("agy")]).familyNeedsAKey
-            .hasPrefix("Your Google AI sign-in is only for you. Google’s rules don’t let anyone else use it."))
-        XCTAssertEqual(PlansAndKeys().familyNeedsAKey, "With a key, you pay the service for what your family uses.")
-    }
-
-    func testWhatSomeoneBeingAddedUses() {
-        XCTAssertEqual(PlansAndKeys(plans: [plan("claude")]).whatTheyUse(name: "Sam", service: "OpenRouter"),
-                       "Sam uses your OpenRouter key, and you pay for what they use. They can’t use your Claude plan, because its rules allow only you.")
-        XCTAssertEqual(PlansAndKeys(plans: [plan("agy")]).whatTheyUse(name: "Sam", service: "OpenRouter"),
-                       "Sam uses your OpenRouter key, and you pay for what they use. They can’t use your Google AI sign-in, because its rules allow only you.")
-        XCTAssertEqual(PlansAndKeys().whatTheyUse(name: "Sam", service: "Groq"), "Sam uses your Groq key, and you pay for what they use.")
-    }
-
-    /// Google's rules are about the sign-in: with that plan alone, Kip never says the plan is
-    /// only for one person.
-    func testGooglesPlanIsNeverCalledYoursAlone() {
-        for family in [false, true] {
-            for keys in [[], [openRouter]] {
-                let google = PlansAndKeys(plans: [plan("agy")], savedKeys: keys, hasFamily: family)
-                for text in [google.plansNote, google.familyNeedsAKey, google.whatTheyUse(name: "Sam", service: "OpenRouter")] {
-                    XCTAssertFalse(text.contains("plan is only for you"), text)
-                    XCTAssertFalse(text.contains("Its rules"), text)
-                }
-            }
+    func testWithFamilyEveryoneHasTheirOwn() {
+        func note(_ ids: [String], keys: [ModelKey] = []) -> String {
+            PlansAndKeys(plans: ids.map(plan), savedKeys: keys, hasFamily: true).plansNote
         }
+        XCTAssertEqual(note(["claude"]),
+                       "Your Claude plan is all you need. Claude’s rules don’t let anyone else use it, so your family signs in to plans of their own.")
+        XCTAssertEqual(note(["claude"], keys: [openRouter]),
+                       "Your Claude plan is all you need. Claude’s rules don’t let anyone else use it, so your family signs in to plans of their own, or uses the key below.")
+        XCTAssertTrue(note(["agy"]).hasSuffix("Google’s rules don’t let anyone else use your sign-in, so your family uses their own."))
+        XCTAssertTrue(note(["claude", "codex"]).hasSuffix("Their rules don’t let anyone else use them, so your family signs in to plans of their own."))
+
+        let noKey = PlansAndKeys(plans: [plan("claude")], hasFamily: true)
+        XCTAssertEqual(noKey.keysStatus, "Optional")
+        XCTAssertEqual(noKey.keysNote(onThisMac: true), "A key is for models your plan doesn’t have, or for family without a plan.")
+        XCTAssertTrue(noKey.familyNote.hasSuffix("Anyone without one needs an API key, which you pay for."))
+        let withKey = PlansAndKeys(savedKeys: [openRouter], hasFamily: true)
+        XCTAssertTrue(withKey.familyNote.hasSuffix("Anyone without one uses your API key, which you pay for."))
+    }
+
+    /// A plan at its limit carries on with the key, so the page says that the key costs money then.
+    func testAKeySaysWhenItIsPaidFor() {
+        let plans = [plan("claude")]
+        XCTAssertEqual(PlansAndKeys(plans: plans, savedKeys: [openRouter]).keysNote(onThisMac: true),
+                       "You pay OpenRouter for what you use when you pick one of its models or your plan is at its limit. Keys stay on this Mac.")
+        XCTAssertEqual(PlansAndKeys(plans: plans, savedKeys: [openRouter], hasFamily: true).keysNote(onThisMac: false),
+                       "You pay OpenRouter for what your family uses, and for what you use when you pick one of its models or your plan is at its limit.")
+        XCTAssertEqual(PlansAndKeys(savedKeys: [openRouter, groq]).keysNote(onThisMac: false), "You pay each service for what you use.")
+        XCTAssertEqual(PlansAndKeys(savedKeys: [openRouter, groq]).keysStatus, "2 saved")
+        XCTAssertEqual(PlansAndKeys.paysFor(name: "Sam", service: "OpenRouter"),
+                       "Sam uses your OpenRouter key, which you pay for, unless they sign in to a plan of their own.")
     }
 
     func testAFamilyUsesOnlyModelsBehindAKey() {

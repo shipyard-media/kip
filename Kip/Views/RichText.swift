@@ -6,23 +6,37 @@ import SwiftUI
 /// so it reads like Notes rather than a terminal.
 struct RichText: View {
     let blocks: [MarkdownBlock]
+    /// Only as wide as its words, with this much free space beside it that a table or code may
+    /// use. nil: the whole width.
+    var reach: CGFloat?
 
     init(text: String) { blocks = Markdown.blocks(text) }
-    init(blocks: [MarkdownBlock]) { self.blocks = blocks }
+    init(blocks: [MarkdownBlock], reach: CGFloat? = nil) {
+        self.blocks = blocks
+        self.reach = reach
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 BlockView(block: block, isFirst: index == 0)
+                    .padding(.trailing, block.isWide ? -(reach ?? 0) : 0)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: reach == nil ? .infinity : nil, alignment: .leading)
     }
 
     /// Bold, italics, code and links; line breaks kept as written.
-    static func inline(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    static func inline(_ text: String) -> AttributedString { Markdown.inline(text) }
+}
+
+private extension MarkdownBlock {
+    /// Scrolls sideways when it doesn't fit, so it takes what room there is.
+    var isWide: Bool {
+        switch self {
+        case .table, .code: true
+        default: false
+        }
     }
 }
 
@@ -85,7 +99,6 @@ private struct ListBlock: View {
                     Text(RichText.inline(item.text))
                         .foregroundStyle(item.checked == true ? .secondary : .primary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.leading, CGFloat(item.depth) * indent)
             }

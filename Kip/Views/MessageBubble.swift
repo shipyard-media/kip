@@ -7,8 +7,8 @@ import UIKit
 #endif
 
 /// One message. Yours sit on the right in a bubble in the accent color, as in Messages. Kip's
-/// replies read as open text on the left, laid out with their headings, lists and code, the
-/// way a note reads rather than a chat log.
+/// short replies sit on the left in a gray one (kip#223). A long one reads as open text, laid
+/// out with its headings, lists and code, the way a note reads rather than a chat log.
 struct MessageBubble: View {
     let message: ChatMessage
     /// The conversation it's in, for fetching its photos and files.
@@ -25,6 +25,8 @@ struct MessageBubble: View {
 
     @Environment(ChatStore.self) private var store
     @State private var unfolded = false
+    /// It got too long for its bubble while Kip was writing it: the gray went, and stays away.
+    @State private var outgrown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isMine: Bool { message.role == .user }
@@ -123,29 +125,39 @@ struct MessageBubble: View {
         }
     }
 
-    /// Kip's side: no bubble, full Markdown, with a list to tick or a story as a card of its own.
+    /// Kip's side: its words, in a bubble while they're short, and under them a list to tick, a
+    /// few picks or a story as a card of its own.
     @ViewBuilder
     private var reply: some View {
-        let parts = parts
-        if ReplyPart.isWords(parts) {
-            plainReply
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
-                    switch part {
-                    case .words(let blocks): words(RichText(blocks: blocks))
-                    case .ticks(let list): tickCard(list)
-                    case .story(let story): StoryCard(story: story, isWriting: message.status == .streaming)
-                    }
+        let lead = lead
+        let pieces = parts(of: unfolded ? message.text : lead ?? message.text)
+        let isOpen = outgrown || !ReplyBubble.holds(pieces)
+        VStack(alignment: .leading, spacing: ReplyLook.cardGap) {
+            ForEach(Array(pieces.enumerated()), id: \.offset) { _, part in
+                switch part {
+                case .words(let blocks): words(blocks, isOpen: isOpen)
+                case .ticks(let list): tickCard(list)
+                case .picks(let list): PicksCard(list: list)
+                case .story(let story): StoryCard(story: story, isWriting: message.status == .streaming)
                 }
             }
+            if lead != nil { moreButton }
+        }
+        .onChange(of: isOpen, initial: true) {
+            if isOpen, message.status == .streaming { outgrown = true }
         }
     }
 
+    /// The first lines of a reply that comes with a page, when there's more of it.
+    private var lead: String? {
+        guard folds, let lead = ReplyFold.shown(of: message.text), ReplyPart.isWords(parts(of: message.text)) else { return nil }
+        return lead
+    }
+
     /// An older Mac keeps no ticks: then its lists stay text.
-    private var parts: [ReplyPart] {
-        let first = message.text.contains("[") ? conv.map { store.firstItem(of: message, in: $0) } ?? 0 : 0
-        return ReplyPart.parts(of: message.text, firstItem: first, ticks: store.canTick)
+    private func parts(of text: String) -> [ReplyPart] {
+        let first = text.contains("[") ? conv.map { store.firstItem(of: message, in: $0) } ?? 0 : 0
+        return ReplyPart.parts(of: text, firstItem: first, ticks: store.canTick, isStreaming: message.status == .streaming)
     }
 
     private func tickCard(_ list: TickList) -> some View {
@@ -159,37 +171,41 @@ struct MessageBubble: View {
                         } : nil)
     }
 
-    @ViewBuilder
-    private var plainReply: some View {
-        let lead = folds ? ReplyFold.shown(of: message.text) : nil
-        words(RichText(text: unfolded ? message.text : lead ?? message.text))
-        if lead != nil {
-            Button(unfolded ? "Less" : "More") {
-                withAnimation(reduceMotion ? nil : .snappy) { unfolded.toggle() }
-            }
-            .buttonStyle(.plain)
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 4)
-            #if os(iOS)
-            .frame(minHeight: 44, alignment: .center)
-            #else
-            .padding(.vertical, 4)
-            #endif
-            .contentShape(Rectangle())
-            .accessibilityHint(unfolded ? Text("Shows the first lines") : Text("Shows the whole reply"))
+    private var moreButton: some View {
+        Button(unfolded ? "Less" : "More") {
+            withAnimation(reduceMotion ? nil : .snappy) { unfolded.toggle() }
         }
+        .buttonStyle(.plain)
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(Color.accentColor)
+        .padding(.horizontal, ReplyLook.inset)
+        #if os(iOS)
+        .frame(minHeight: 44, alignment: .center)
+        #else
+        .padding(.vertical, 4)
+        #endif
+        .contentShape(Rectangle())
+        .accessibilityHint(unfolded ? Text("Shows the first lines") : Text("Shows the whole reply"))
     }
 
-    private func words(_ text: RichText) -> some View {
-        text
+    /// The same place, size and width with the gray and without it, so no word moves when a reply
+    /// outgrows its bubble.
+    private func words(_ blocks: [MarkdownBlock], isOpen: Bool) -> some View {
+        RichText(blocks: blocks, reach: ReplyLook.margin)
             .font(.body)
             .tint(Color.accentColor)
             #if os(macOS)
             .textSelection(.enabled)
             #endif
-            .padding(.horizontal, 4)
             .opacity(message.status == .streaming ? 0.96 : 1)
+            .padding(.horizontal, ReplyLook.inset)
+            .padding(.vertical, 8)
+            .background {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color("IncomingBubble"))
+                    .opacity(isOpen ? 0 : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: isOpen)
+            }
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") {
                     Clipboard.copy(message.text)
@@ -197,6 +213,7 @@ struct MessageBubble: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Text("Kip"))
+            .padding(.trailing, ReplyLook.margin)
     }
 
     private var bubble: some View {
@@ -229,10 +246,17 @@ struct MessageBubble: View {
     }
 
     /// Bold, italics, code and links; line breaks kept as written.
-    static func markdown(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
-    }
+    static func markdown(_ text: String) -> AttributedString { Markdown.inline(text) }
+}
+
+/// Where Kip's side of a conversation lines up. The numbers are those of your own bubble.
+enum ReplyLook {
+    /// From the left edge to the words, in a bubble or not, and to the line under a reply.
+    static let inset: CGFloat = 12
+    /// What stays free on the other side of the words.
+    static let margin: CGFloat = 56
+    /// Between the words and a card.
+    static let cardGap: CGFloat = 8
 }
 
 enum Clipboard {

@@ -45,7 +45,19 @@ struct ReplyFoot: View {
                 StepsDone(plan: plan, isWorking: false, rows: rows, run: run)
                     .padding(.leading, hasBoat ? FootBoat.indent : 0)
             }
+            SearchOffLine(conv: conv, run: run, reply: message?.text ?? "", steps: steps)
+            // A plan reached its limit here, and something else answered.
+            if let note = store.planLimits[run]?.note(isOwner: store.isMacOwner) {
+                Text(note)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
+                    .accessibilityIdentifier("planLimitNote")
+            }
         }
+        // In line with the reply's words.
+        .padding(.leading, ReplyLook.inset)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -97,6 +109,58 @@ struct ReplyFoot: View {
     }
 }
 
+/// Says that the reply wasn't checked online because search is off, with the way to turn it on
+/// (kip#225). It goes by itself once search works.
+private struct SearchOffLine: View {
+    @Environment(ChatStore.self) private var store
+    @Environment(Navigator.self) private var navigator
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #endif
+    let conv: String
+    let run: String
+    let reply: String
+    let steps: [WorkStep]
+
+    var body: some View {
+        let failed = steps.contains { $0.tool == "web.search" && $0.ok == false }
+        // One view whether it says something or not, so the question to your Mac is asked once.
+        VStack(alignment: .leading, spacing: 4) {
+            if failed, let line {
+                Text(line.words)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                #if os(macOS)
+                if line.canTurnOn {
+                    Button("Turn On Web Search") {
+                        navigator.settingsTab = .connections
+                        navigator.showsWebSearch = true
+                        openSettings()
+                    }
+                    .controlSize(.small)
+                }
+                #endif
+            }
+        }
+        .padding(.top, failed && line != nil ? 4 : 0)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("searchOffLine")
+        .task(id: failed) {
+            if failed { await store.loadSearchState() }
+        }
+    }
+
+    private var line: SearchOff? {
+        #if os(macOS)
+        let isMac = true
+        #else
+        let isMac = false
+        #endif
+        return SearchOff.line(for: reply, steps: steps, state: store.searchState, isOwner: store.isMacOwner, isMac: isMac)
+    }
+}
+
 /// The line at the end of the conversation while Kip works or waits for you, with the boat:
 /// what it's doing now, and the steps when you tap it. Once Kip is done, `ReplyFoot` takes its
 /// place under the reply.
@@ -136,6 +200,7 @@ struct LiveFoot: View {
                     .padding(.leading, FootBoat.indent)
             }
         }
+        .padding(.leading, ReplyLook.inset)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 

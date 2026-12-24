@@ -19,6 +19,8 @@ struct KipApp: App {
     #if os(macOS)
     /// Opens pages the agent made, out of sight, so it knows they work before showing them.
     @State private var pageChecker = PageChecker()
+    /// Runs the commands you allowed on this Mac.
+    @State private var macCommands = MacCommands()
     /// Starts and supervises Kip's local helpers (exeat, musterbook, planloopd) on this Mac.
     @State private var localServices = LocalServicesController()
     /// Checks Kip's own services, repairs what it can, and offers fixes in plain words.
@@ -41,6 +43,7 @@ struct KipApp: App {
             #if os(macOS)
             .environment(localServices)
             .environment(doctor)
+            .environment(macCommands)
             #endif
             .task {
                 // Before any clip plays, so Kip never pauses music playing in other apps.
@@ -58,6 +61,7 @@ struct KipApp: App {
                 Task { await away.returned(open: navigator.selectedConversation) { await store.lastLookedAnywhere() } }
                 #if os(macOS)
                 pageChecker.start(with: store)
+                macCommands.start(with: store)
                 MessagesReaderAgent.refreshAfterUpdate()
                 doctor.attach(services: localServices, network: network, store: store)
                 Task {
@@ -186,6 +190,7 @@ struct KipApp: App {
                 .environment(notices)
                 .environment(localServices)
                 .environment(doctor)
+                .environment(macCommands)
         }
         #endif
     }

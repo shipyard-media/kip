@@ -308,7 +308,7 @@ struct ConversationView: View {
     /// A question still waiting for you shows as its card below, not here. What the agent showed
     /// in a run comes just after its last reply in that run.
     private var rows: [Row] {
-        guard let conv, var messages = store.messages[conv] else { return [] }
+        guard let conv, var messages = store.messages[conv].map(ReplySegments.withoutAnsweredOpenings) else { return [] }
         let waiting = Set(store.approvals(in: conv).map(\.id))
         messages.removeAll { $0.kind == .question && waiting.contains($0.about ?? "") }
         var lastText: [String: Int] = [:]
@@ -364,7 +364,7 @@ struct ConversationView: View {
                 let made = previewAnchors[i] == nil ? [] : cards
                 // Folded from the start, so nothing you were reading goes away when Kip finishes.
                 let folds = message.run.map { lastText[$0] == i } == true && PageCards.foldsReply(cards)
-                rows.append(.message(message, bottomPadding: foot != nil || !made.isEmpty ? 6 : bottomPadding, folds: folds))
+                rows.append(.message(message, bottomPadding: !made.isEmpty ? ReplyLook.cardGap : foot != nil ? 4 : bottomPadding, folds: folds))
                 rows.append(contentsOf: made.map(Row.preview))
             }
             // A cart Kip filled comes after its last reply too, before the line at the end.
@@ -459,7 +459,8 @@ struct ConversationView: View {
                         },
                         onReauth: {
                             #if os(macOS)
-                            bubbleReauthRequirement = reauthReq
+                            // Someone in the family signs in from the card below.
+                            if store.isMacOwner { bubbleReauthRequirement = reauthReq }
                             #else
                             guard let conv else { return }
                             Task { await store.retryAfterReauth(in: conv) }
@@ -536,8 +537,12 @@ struct ConversationView: View {
     @ViewBuilder
     private func footer(for conv: String) -> some View {
         let early = store.earlyStop(in: conv)
-        // One card for one stop: an early stop has an answer and says more than the error does.
-        if let error = store.runErrors[conv], early == nil {
+        // One card for one stop: an early stop says more than the error does.
+        if let limit = store.limitThatStopped(conv) {
+            PlanAtItsLimitCard(limit: limit, conv: conv)
+                .id(limit.run)
+                .padding(.vertical, 6)
+        } else if let error = store.runErrors[conv], early == nil {
             if !store.isMacOwner, AgentWords.needsTheMac(error) {
                 KipCantAnswerCard(conv: conv)
                     .padding(.vertical, 6)
@@ -560,12 +565,16 @@ struct ConversationView: View {
             }
         }
         if let reauth = store.reauthNeeded[conv] {
-            if store.isMacOwner {
+            if let plan = ModelPlan.plan(reauth.agent), canSignIn {
+                PlanSignInNeededCard(plan: plan, conv: conv)
+                    .id(conv)
+                    .padding(.vertical, 6)
+            } else if store.isMacOwner {
                 SubscriptionReauthCard(requirement: reauth, conv: conv)
                     .id(conv)
                     .padding(.vertical, 6)
             } else {
-                // Signing in is for the Mac's owner.
+                // A Mac from before everyone had plans of their own.
                 KipCantAnswerCard(conv: conv)
                     .padding(.vertical, 6)
             }
@@ -579,6 +588,15 @@ struct ConversationView: View {
                 }
             }
             .padding(.vertical, 6)
+        }
+        if let ended = store.planSignInsEnded[conv], let plan = ModelPlan.plan(ended.plan), store.reauthNeeded[conv] == nil {
+            PlanSignInEndedCard(plan: plan, conv: conv)
+                .id(ended.run)
+                .padding(.vertical, 6)
+        }
+        if store.planOffers[conv] != nil, !store.isMacOwner, store.activeRuns[conv] == nil {
+            PlanOfferCard()
+                .padding(.vertical, 6)
         }
         ForEach(store.modelOffers(in: conv)) { offer in
             ModelOfferCard(offer: offer)
@@ -598,6 +616,15 @@ struct ConversationView: View {
                 .id("timed-out-\(approval.id)")
                 .padding(.vertical, 6)
         }
+    }
+
+    /// The owner's own Mac always could; anywhere else the Mac has to know everyone's own plans.
+    private var canSignIn: Bool {
+        #if os(macOS)
+        store.isMacOwner || store.ownPlans?.isEmpty == false
+        #else
+        store.ownPlans?.isEmpty == false
+        #endif
     }
 
     /// Changes whenever something new should scroll into view.
@@ -636,6 +663,9 @@ struct ConversationView: View {
             store.settingsOffers(in: conv).count,
             store.timedOut(in: conv).count,
             store.reauthNeeded[conv] != nil ? 1 : 0,
+            store.planOffers[conv] != nil ? 1 : 0,
+            store.planSignInsEnded[conv] != nil ? 1 : 0,
+            store.limitThatStopped(conv) != nil ? 1 : 0,
         ]
     }
 
@@ -832,6 +862,7 @@ struct StoppedLine: View {
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 2)
+            .padding(.leading, ReplyLook.inset)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Text("Reply stopped"))
     }

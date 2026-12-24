@@ -194,18 +194,7 @@ private struct PairingCodeSheet: View {
                 }
                 .opacity(shown)
             } else {
-                Text(whyNoCode)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(.secondary)
-                switch network.phase {
-                case .off, .failed:
-                    Button("Sign In with Tailscale…") { network.join() }
-                case .starting, .needsSignIn, .needsApproval:
-                    ProgressView().controlSize(.small)
-                case .connected, .unavailable:
-                    EmptyView()
-                }
+                NoCodeYet(offer: offer)
             }
             Button("Done", action: done)
                 .keyboardShortcut(.defaultAction)
@@ -257,27 +246,6 @@ private struct PairingCodeSheet: View {
         return offer.usableLink
     }
 
-    private var whyNoCode: String {
-        switch network.phase {
-        case .off, .failed:
-            return String(localized: "To pair an iPhone or iPad, sign in with Tailscale here and in Kip on that device, with the same account. Then they can reach this Mac from anywhere.")
-        case .starting, .needsSignIn:
-            return String(localized: "Finish signing in with Tailscale, and the code appears here.")
-        case .needsApproval:
-            return String(localized: "Your Tailscale account needs to approve this Mac first. The code appears here once it has.")
-        case .connected, .unavailable:
-            break
-        }
-        switch offer.problem {
-        case "tailscale_https_off":
-            return String(localized: "Turn on HTTPS Certificates in Tailscale's admin console, then show the code again.")
-        case "tailscale_off", "tailscale_missing":
-            return String(localized: "Open Tailscale on this Mac and sign in, then show the code again.")
-        default:
-            return String(localized: "Your iPhone or iPad can't reach this Mac yet.")
-        }
-    }
-
     /// Checks twice a second whether a device has paired, so the boat leaves here before it arrives
     /// there. Says so when one has, and closes.
     private func waitForTheNewDevice() async {
@@ -301,6 +269,50 @@ private struct PairingCodeSheet: View {
         #else
         UIPasteboard.general.string = text
         #endif
+    }
+}
+
+/// In place of the code while no iPhone could reach this Mac with it: why, and what helps.
+struct NoCodeYet: View {
+    @Environment(PrivateNetworkController.self) private var network
+    let offer: PairingOffer
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(whyNoCode)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(.secondary)
+            switch network.phase {
+            case .off, .failed:
+                Button("Sign In with Tailscale…") { network.join() }
+            case .starting, .needsSignIn, .needsApproval:
+                ProgressView().controlSize(.small)
+            case .connected, .unavailable:
+                EmptyView()
+            }
+        }
+    }
+
+    private var whyNoCode: String {
+        switch network.phase {
+        case .off, .failed:
+            return String(localized: "To pair an iPhone or iPad, sign in with Tailscale here and in Kip on that device, with the same account. Then they can reach this Mac from anywhere.")
+        case .starting, .needsSignIn:
+            return String(localized: "Finish signing in with Tailscale, and the code appears here.")
+        case .needsApproval:
+            return String(localized: "Your Tailscale account needs to approve this Mac first. The code appears here once it has.")
+        case .connected, .unavailable:
+            break
+        }
+        switch offer.problem {
+        case "tailscale_https_off":
+            return String(localized: "Turn on HTTPS Certificates in Tailscale's admin console, then show the code again.")
+        case "tailscale_off", "tailscale_missing":
+            return String(localized: "Open Tailscale on this Mac and sign in, then show the code again.")
+        default:
+            return String(localized: "Your iPhone or iPad can't reach this Mac yet.")
+        }
     }
 }
 

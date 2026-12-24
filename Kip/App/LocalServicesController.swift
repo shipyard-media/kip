@@ -157,6 +157,21 @@ final class LocalServicesController {
         membership.setJoinedAnotherLogin(false)
     }
 
+    /// Whether the Kip of another login answers on this Mac.
+    private(set) var anotherLoginRunsKip = false
+
+    /// Asks the address where a Mac's Kip listens. One that this login doesn't run, and that
+    /// doesn't know this login, is another login's.
+    func lookForAnotherLoginsKip() async {
+        guard !isDemo, !membership.joinedAnotherLogin, let url = localAgentURL else { return }
+        await refresh()
+        if case .running(ownership: let who) = status.state(for: .planloopd), who != .external {
+            anotherLoginRunsKip = false
+            return
+        }
+        anotherLoginRunsKip = await FamilyMembership.kipThatDoesntKnowMe(at: url)
+    }
+
     /// Where the agent listens on this Mac, for joining another login's Kip.
     var localAgentURL: URL? {
         LocalMacPairing.localURL(listen: DaemonConfiguration.standard(environment: ProcessInfo.processInfo.environment).planloopListen)

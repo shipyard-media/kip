@@ -101,11 +101,7 @@ public struct Story: Hashable, Sendable {
     }
 
     /// A page's words with no Markdown in them.
-    public static func plain(_ page: String) -> String {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        guard let words = try? AttributedString(markdown: page, options: options) else { return page }
-        return String(words.characters)
-    }
+    public static func plain(_ page: String) -> String { Markdown.plain(page) }
 
     /// Which of `count` covers it gets: always the same one for the same title.
     public func cover(of count: Int) -> Int {
@@ -116,18 +112,23 @@ public struct Story: Hashable, Sendable {
     }
 }
 
-/// A reply split into what it holds: words, a list to tick, a story.
+/// A reply split into what it holds: words, a list to tick, a few picks, a story.
 public enum ReplyPart: Hashable, Sendable {
     case words([MarkdownBlock])
     case ticks(TickList)
+    case picks(PickList)
     case story(Story)
 
     /// `firstItem` is how many things there were to tick in the request's earlier replies.
-    /// Without `ticks`, a list to tick stays with the words.
-    public static func parts(of text: String, firstItem: Int = 0, ticks: Bool = true) -> [ReplyPart] {
+    /// Without `ticks`, a list to tick stays with the words. While the reply `isStreaming`, its
+    /// last line is left out for as long as it could still become part of a card, so nothing
+    /// shows as text first.
+    public static func parts(of text: String, firstItem: Int = 0, ticks: Bool = true, isStreaming: Bool = false) -> [ReplyPart] {
         func words(_ text: String) -> [ReplyPart] {
             if text.isEmpty { return [] }
-            return ticks ? parts(ofWords: text, firstItem: firstItem) : [.words(Markdown.blocks(text))]
+            var blocks = Markdown.blocks(text)
+            if isStreaming { blocks = settled(blocks) }
+            return parts(ofWords: blocks, firstItem: firstItem, ticks: ticks, isStreaming: isStreaming)
         }
         if let found = Story.find(in: text) {
             return words(found.before) + [.story(found.story)]
@@ -135,9 +136,59 @@ public enum ReplyPart: Hashable, Sendable {
         return words(text)
     }
 
-    /// Whether it's words alone, with nothing to tick or open.
+    /// Whether it's words alone, with nothing to tick, pick or open.
     public static func isWords(_ parts: [ReplyPart]) -> Bool {
         parts.allSatisfy { if case .words = $0 { return true } else { return false } }
+    }
+
+    /// The blocks of a reply that's still being written, without a last line that may yet turn
+    /// into something else: a bullet with nothing after it, the first letters of a pick or a box,
+    /// or the heading of what comes next.
+    static func settled(_ blocks: [MarkdownBlock]) -> [MarkdownBlock] {
+        var blocks = blocks
+        guard let end = blocks.last else { return blocks }
+        switch end {
+        case .list(var items):
+            guard let last = items.last else { return blocks }
+            if let line = last.text.range(of: "\n", options: .backwards), isOnlyAMarker(String(last.text[line.upperBound...])) {
+                // The next item's bullet, which reads as more of this one until its first letter.
+                items[items.count - 1].text = String(last.text[..<line.lowerBound])
+                blocks[blocks.count - 1] = .list(items)
+                return blocks
+            }
+            guard mayChange(last, after: items.dropLast()) else { return blocks }
+            items.removeLast()
+            blocks.removeLast()
+            if !items.isEmpty {
+                blocks.append(.list(items))
+                return blocks
+            }
+        case .paragraph(let text):
+            var lines = text.components(separatedBy: "\n")
+            guard let last = lines.last, isOnlyAMarker(last) else { break }
+            lines.removeLast()
+            blocks.removeLast()
+            if !lines.isEmpty { blocks.append(.paragraph(lines.joined(separator: "\n"))) }
+        default:
+            break
+        }
+        while let last = blocks.last, title(of: last) != nil { blocks.removeLast() }
+        return blocks
+    }
+
+    private static func mayChange(_ item: MarkdownListItem, after others: ArraySlice<MarkdownListItem>) -> Bool {
+        if item.text.isEmpty, item.checked == nil { return true }
+        if others.allSatisfy({ $0.checked != nil }), item.checked == nil, ["[", "[ ", "[ ]", "[x", "[x]"].contains(item.text) { return true }
+        return PickList.Pick(item.text) == nil && PickList.Pick.couldBecomeOne(item.text)
+            && others.allSatisfy { PickList.Pick($0.text) != nil }
+    }
+
+    /// "-", "1." or "##" with nothing after it yet.
+    private static func isOnlyAMarker(_ line: String) -> Bool {
+        if ["-", "*", "+"].contains(line) { return true }
+        if !line.isEmpty, line.count <= 6, line.allSatisfy({ $0 == "#" }) { return true }
+        let number = line.hasSuffix(".") ? line.dropLast() : line[...]
+        return (1...2).contains(number.count) && number.allSatisfy { $0.isASCII && $0.isNumber }
     }
 
     /// How many things to tick a text holds.
@@ -150,14 +201,21 @@ public enum ReplyPart: Hashable, Sendable {
         }
     }
 
-    private static func parts(ofWords text: String, firstItem: Int) -> [ReplyPart] {
-        let blocks = Markdown.blocks(text)
+    private static func parts(ofWords blocks: [MarkdownBlock], firstItem: Int, ticks: Bool, isStreaming: Bool) -> [ReplyPart] {
         var parts: [ReplyPart] = []
         var words: [MarkdownBlock] = []
         var next = firstItem
         var i = 0
         while i < blocks.count {
-            guard let items = boxes(in: blocks[i]) else {
+            if let (list, end) = picks(in: blocks, from: i, title: words.last.flatMap(title(of:)), isStreaming: isStreaming) {
+                if list.groups[0].title != nil { words.removeLast() }
+                if !words.isEmpty { parts.append(.words(words)) }
+                words = []
+                parts.append(.picks(list))
+                i = end
+                continue
+            }
+            guard ticks, let items = boxes(in: blocks[i]) else {
                 words.append(blocks[i])
                 i += 1
                 continue
@@ -190,6 +248,25 @@ public enum ReplyPart: Hashable, Sendable {
         }
         if !words.isEmpty { parts.append(.words(words)) }
         return parts
+    }
+
+    /// The picks from block `start` on, with those under headings of their own right after them,
+    /// and the block they end before. nil when they don't make a card.
+    private static func picks(in blocks: [MarkdownBlock], from start: Int, title: String?, isStreaming: Bool) -> (list: PickList, end: Int)? {
+        func group(at i: Int, title: String?) -> PickList.Group? {
+            guard i < blocks.count, case .list(let items) = blocks[i], let picks = PickList.picks(in: items) else { return nil }
+            return PickList.Group(title: title, picks: picks)
+        }
+        guard let first = group(at: start, title: title) else { return nil }
+        var list = PickList(groups: [first])
+        var end = start + 1
+        while end < blocks.count, let title = Self.title(of: blocks[end]), let next = group(at: end + 1, title: title) {
+            list.groups.append(next)
+            end += 2
+        }
+        // The first of them shows as soon as it's written, if others may follow it.
+        let isUnfinished = isStreaming && end == blocks.count && list.picks.count <= PickList.count.upperBound
+        return list.isCard || isUnfinished ? (list, end) : nil
     }
 
     /// The items of a list that has something to tick.

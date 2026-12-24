@@ -28,6 +28,10 @@ struct SettingsView: View {
     /// Scan Code's camera is open (iPhone and iPad).
     @State private var scanning = false
     #if os(iOS)
+    /// Scan Code for allowing commands on a Mac, on the Devices page.
+    @State private var scanningCommands = false
+    #endif
+    #if os(iOS)
     @State private var showingDemoGeneral = DemoScreen(environment: ProcessInfo.processInfo.environment) == .settings
     @State private var showingDemoSkills = DemoScreen(environment: ProcessInfo.processInfo.environment) == .skillsList
     #endif
@@ -70,6 +74,7 @@ struct SettingsView: View {
                     if let fresh = await ConnectionsSection.load(from: store) { github = fresh }
                     if let fresh = await AppleConnectionsSection.load(from: store) { apple = fresh }
                     await store.loadWebSearch()
+                    await store.loadSiteAccess()
                 } else {
                     github = nil
                     gitHubSignIn = nil
@@ -94,6 +99,8 @@ struct SettingsView: View {
             .onChange(of: navigator.pairing) { takePairing() }
     }
 
+    private static let webSearch = "webSearch"
+
     @ViewBuilder
     private var content: some View {
         #if os(macOS)
@@ -111,6 +118,7 @@ struct SettingsView: View {
                         LocalServicesSection()
                     }
                     PrivateNetworkSection()
+                    MacCommandsSection()
                     DictationSection()
                     disconnect
                 }
@@ -146,28 +154,43 @@ struct SettingsView: View {
                         .tabItem { Label("Skills", systemImage: "book") }
                         .tag(SettingsTab.skills)
                 }
-                Form {
-                    // GitHub, Google, Apple and online connectors on this Mac are the owner's.
-                    if store.isMacOwner {
-                        ConnectionsSection(github: $github, signIn: $gitHubSignIn)
-                        AppleConnectionsSection(status: $apple)
-                        ConnectorsSection()
-                        WebSearchSection()
+                ScrollViewReader { proxy in
+                    Form {
+                        // GitHub, Google, Apple and online connectors on this Mac are the owner's.
+                        if store.isMacOwner {
+                            ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                            AppleConnectionsSection(status: $apple)
+                            ConnectorsSection()
+                            WebSearchSection()
+                                .id(Self.webSearch)
+                            NewWebsitesSection()
+                        }
+                        AllowedSitesSection(sites: $sites)
+                        AllowedSoftwareSection(software: $software)
                     }
-                    AllowedSitesSection(sites: $sites)
-                    AllowedSoftwareSection(software: $software)
+                    .formStyle(.grouped)
+                    .task(id: navigator.showsWebSearch) {
+                        guard navigator.showsWebSearch else { return }
+                        // The sections above it get their rows as your Mac answers.
+                        for pause in [100, 400, 700] {
+                            try? await Task.sleep(for: .milliseconds(pause))
+                            withAnimation { proxy.scrollTo(Self.webSearch, anchor: .top) }
+                        }
+                        navigator.showsWebSearch = false
+                    }
                 }
-                .formStyle(.grouped)
                 .gitHubCodeSheet(signIn: $gitHubSignIn, github: $github)
                 .tabItem { Label("Connections", systemImage: "link") }
                 .tag(SettingsTab.connections)
-                Form { PairedDevicesSection(devices: $devices) }
+                Form {
+                    PairedDevicesSection(devices: $devices)
+                    if store.me?.managesPeople == true, !services.joinedAnotherLogin { OwnLoginSection() }
+                }
                     .formStyle(.grouped)
                     .tabItem { Label("Devices", systemImage: "iphone") }
                     .tag(SettingsTab.devices)
                 if store.me?.managesPeople == true {
-                    Form { FamilySection(agents: agents) }
-                        .formStyle(.grouped)
+                    FamilyPage()
                         .tabItem { Label("Family", systemImage: "person.2") }
                         .tag(SettingsTab.family)
                 }
@@ -190,6 +213,7 @@ struct SettingsView: View {
                 DictationSection()
             }
             .formStyle(.grouped)
+            .task { await services.lookForAnotherLoginsKip() }
             .frame(width: 460)
             // As tall as the settings need, but never taller than the screen: the rest scrolls.
             .frame(maxHeight: min(640, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
@@ -259,6 +283,7 @@ struct SettingsView: View {
                                 AppleConnectionsSection(status: $apple)
                                 ConnectorsSection()
                                 WebSearchSection()
+                                NewWebsitesSection()
                             }
                             AllowedSitesSection(sites: $sites)
                             AllowedSoftwareSection(software: $software)
@@ -270,7 +295,9 @@ struct SettingsView: View {
                         Form {
                             ThisDeviceSection()
                             PairedDevicesSection(devices: $devices)
+                            CommandLinksSection(scanning: $scanningCommands)
                         }
+                        .commandCodeScanner(isPresented: $scanningCommands) { CommandKeys.shared.add($0) }
                         .navigationTitle("Devices")
                     }
                     SettingsLink(title: "Doctor", symbol: "stethoscope", color: .pink) {

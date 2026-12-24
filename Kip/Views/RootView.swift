@@ -14,6 +14,8 @@ struct RootView: View {
     @State private var showingWorkspaceSetup = false
     #endif
     @State private var newName = ""
+    /// A plan the Mac got ready while its sheet was closed.
+    @State private var signingInToPlan: ModelPlan?
 
     var body: some View {
         @Bindable var navigator = navigator
@@ -96,6 +98,13 @@ struct RootView: View {
         } message: {
             Text(store.alert ?? "")
         }
+        .alert("\(store.planNowReady?.name ?? "") Is Ready", isPresented: planReadyShown, presenting: store.planNowReady) { plan in
+            Button("Sign In…") { signingInToPlan = plan }
+            Button("Not Now", role: .cancel) {}
+        } message: { _ in
+            Text("Sign in and Kip can use your plan.")
+        }
+        .planSignIn($signingInToPlan)
         .alert("Rename Conversation", isPresented: renameShown, presenting: navigator.renaming) { conversation in
             TextField("Name", text: $newName)
             Button("Rename") {
@@ -171,6 +180,10 @@ struct RootView: View {
                 }
             }
         }
+    }
+
+    private var planReadyShown: Binding<Bool> {
+        Binding(get: { store.planNowReady != nil }, set: { if !$0 { store.planNowReady = nil } })
     }
 
     private var alertShown: Binding<Bool> {

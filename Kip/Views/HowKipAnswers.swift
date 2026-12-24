@@ -20,7 +20,7 @@ struct HowKipAnswersSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("How Should Kip Answer?")
                     .font(.title2.bold())
-                Text("When it\u{2019}s just you, a plan you already pay for is enough to chat. Sign in to yours. You can change this later in Settings.")
+                Text("Sign in to a plan you already pay for, and you can start chatting. You can change this later in Settings.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

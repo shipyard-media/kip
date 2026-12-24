@@ -20,6 +20,8 @@ final class Navigator {
     var compactColumn: NavigationSplitViewColumn = .sidebar
     /// iPhone and iPad show Settings as a sheet; the Mac has its own Settings window.
     var settingsTab: SettingsTab = .general
+    /// Settings › Connections goes to Web Search when it opens, from the line under a reply.
+    var showsWebSearch = false
     var showingProfileMenu = false
     var showingModelsAndConnections = false
     var showingSettings = false
