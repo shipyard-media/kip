@@ -95,6 +95,40 @@ final class UsageTests: XCTestCase {
         XCTAssertEqual(store.earlyStop(in: "a")?.limit?.limit, 400_000)
     }
 
+    private let held = #"{"type":"approval","conv":"a","run":"run_1","approval":{"id":"tc_1","kind":"question","question":"Keep going?","options":["Add $5","Remove Limit","Finish Now"],"state":"STATE","timeout_secs":1800,"spend":{"used_usd":4.6,"limit_usd":5,"add_usd":5,"guessed":false,"min_usd":0.5,"max_usd":1000}}}"#
+
+    func testAHeldRequestAsksWithItsAmounts() async throws {
+        let (store, _) = await storeWithOneRequest()
+        store.apply(try XCTUnwrap(AgentEvent.decode(held.replacingOccurrences(of: "STATE", with: "pending"))))
+        let ask = try XCTUnwrap(store.approvals(in: "a").first)
+        let spend = try XCTUnwrap(ask.spend)
+        XCTAssertEqual(spend.used, 4.6)
+        XCTAssertEqual(spend.words(for: .add), "Add $5")
+        XCTAssertEqual(spend.words(for: .total(12.5)), "$12.50")
+        XCTAssertEqual(spend.words(for: .total(20)), "$20")
+        XCTAssertFalse(spend.allows(total: 4))
+        XCTAssertFalse(spend.allows(total: 5_000))
+        XCTAssertTrue(spend.allows(total: 8))
+
+        // Nobody answered: the card under the answer says so, not a second one.
+        store.apply(try XCTUnwrap(AgentEvent.decode(held.replacingOccurrences(of: "STATE", with: "expired"))))
+        XCTAssertTrue(store.approvals(in: "a").isEmpty)
+        XCTAssertTrue(store.timedOut(in: "a").isEmpty)
+    }
+
+    func testTheRequestLimitReadsWithAndWithoutAnAmount() throws {
+        func read(_ usd: String) throws -> RequestLimit? {
+            let json = #"{"available":true,"request_limit":{"usd":\#(usd),"standard_usd":5,"min_usd":0.5,"max_usd":1000}}"#
+            return try JSONDecoder().decode(UsageSummary.self, from: Data(json.utf8)).requestLimit
+        }
+        XCTAssertEqual(try read("12.5")?.usd, 12.5)
+        XCTAssertEqual(try read("12.5")?.choices, [1, 2, 5, 10, 12.5, 20, 50, 100])
+        let off = try XCTUnwrap(read("null"))
+        XCTAssertNil(off.usd)
+        // An older Mac has none, and Settings shows nothing for it.
+        XCTAssertNil(try JSONDecoder().decode(UsageSummary.self, from: Data(sample.utf8)).requestLimit)
+    }
+
     func testAReasonThisKipDoesNotKnowStillReads() throws {
         let stop = try JSONDecoder().decode(EarlyStop.self, from: Data(#"{"why":"steps"}"#.utf8))
         XCTAssertEqual(stop.why, .other)

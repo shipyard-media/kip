@@ -32,9 +32,12 @@ public struct UsageSummary: Decodable, Hashable, Sendable {
     /// About what a million tokens costs, for showing a limit in dollars.
     public var usdPerMillionTokens: Double?
     public var models: [UsageModel]
+    /// How much one request may use before Kip asks. nil from a Mac too old to have it.
+    public var requestLimit: RequestLimit?
 
     enum CodingKeys: String, CodingKey {
         case available, used, limit, models
+        case requestLimit = "request_limit"
         case dailyLimit = "daily_limit"
         case standardLimit = "standard_limit"
         case raisedToday = "raised_today"
@@ -49,7 +52,8 @@ public struct UsageSummary: Decodable, Hashable, Sendable {
     public init(available: Bool = true, used: Int = 0, limit: Int? = nil, dailyLimit: Int? = nil,
                 standardLimit: Int? = nil, raisedToday: Int = 0, resetsAt: Date? = nil,
                 minTokens: Int = 10_000, maxTokens: Int = 1_000_000_000, costUSD: Double? = nil,
-                costComplete: Bool = true, usdPerMillionTokens: Double? = nil, models: [UsageModel] = []) {
+                costComplete: Bool = true, usdPerMillionTokens: Double? = nil, models: [UsageModel] = [],
+                requestLimit: RequestLimit? = nil) {
         self.available = available
         self.used = used
         self.limit = limit
@@ -63,6 +67,7 @@ public struct UsageSummary: Decodable, Hashable, Sendable {
         self.costComplete = costComplete
         self.usdPerMillionTokens = usdPerMillionTokens
         self.models = models
+        self.requestLimit = requestLimit
     }
 
     public init(from decoder: Decoder) throws {
@@ -80,6 +85,7 @@ public struct UsageSummary: Decodable, Hashable, Sendable {
         costComplete = try c.decodeIfPresent(Bool.self, forKey: .costComplete) ?? true
         usdPerMillionTokens = try c.decodeIfPresent(Double.self, forKey: .usdPerMillionTokens)
         models = (try? c.decodeIfPresent([Lenient<UsageModel>].self, forKey: .models))?.compactMap(\.value) ?? []
+        requestLimit = try? c.decodeIfPresent(RequestLimit.self, forKey: .requestLimit)
     }
 
     /// How much of today's limit is used, 0 to 1. Zero with no limit.

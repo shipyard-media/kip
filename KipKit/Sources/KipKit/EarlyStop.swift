@@ -7,7 +7,7 @@ public struct EarlyStop: Decodable, Hashable, Sendable {
     public enum Why: String, Sendable {
         /// Today's usage limit was reached.
         case usage
-        /// No daily limit is set, and this one request used a lot.
+        /// This one request reached its amount, and nobody said to go on.
         case spend
         /// No room was left in the model's memory.
         case memory
@@ -34,7 +34,7 @@ public enum EarlyStopWords {
     public static func title(_ why: EarlyStop.Why) -> String {
         switch why {
         case .usage: String(localized: "Kip reached today\u{2019}s limit")
-        case .spend: String(localized: "This is using a lot")
+        case .spend: String(localized: "This request reached its limit")
         case .memory: String(localized: "Kip ran out of room")
         case .repeating: String(localized: "Kip got stuck")
         case .other: String(localized: "Kip stopped early")
@@ -50,8 +50,8 @@ public enum EarlyStopWords {
                 : String(localized: "It stopped before finishing. Whoever set Kip up on the Mac can raise the limit.")
         case .spend:
             isOwner
-                ? String(localized: "You haven\u{2019}t set a daily limit, so Kip checks with you before one request uses more.")
-                : String(localized: "Kip checks with you before one request uses more.")
+                ? String(localized: "It used the amount you set for one request, so Kip finished with what it had.")
+                : String(localized: "It used the amount set for one request, so Kip finished with what it had.")
         case .memory:
             String(localized: "This got too long for the model to keep in mind. A new chat has room, and can start from what\u{2019}s here.")
         case .repeating:
