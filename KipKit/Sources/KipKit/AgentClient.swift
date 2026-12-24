@@ -1173,7 +1173,7 @@ public struct AgentClient: AgentService {
 
     public func planSignIn(_ id: String) async throws -> PlanSignIn {
         let safe = try Self.segment(id)
-        try await get("v1/plans/\(safe)/sign-in")
+        return try await get("v1/plans/\(safe)/sign-in")
     }
 
     public func startPlanSignIn(_ id: String) async throws -> PlanSignIn {
