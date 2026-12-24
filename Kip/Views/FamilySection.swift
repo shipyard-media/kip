@@ -159,7 +159,7 @@ struct FamilySection: View {
     /// The model the person being added gets: the one picked, else the one your Mac suggests.
     private var chosenModel: (alias: String, service: String?)? {
         if let newAlias, let picked = familyModels.first(where: { $0.alias == newAlias }) {
-            return (newAlias, picked.providerName ?? store.modelKeys?.first { $0.id == picked.providerSlug }?.title)
+            return (newAlias, picked.provider ?? store.modelKeys?.first { $0.id == picked.providerSlug }?.title)
         }
         guard let suggested = store.family.newPersonModel, let alias = suggested.alias else { return nil }
         return (alias, suggested.provider == nil ? nil : suggested.providerName)
