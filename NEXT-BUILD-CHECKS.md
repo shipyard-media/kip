@@ -125,3 +125,11 @@ These branches add no iPhone permission, entitlement or App ID capability. What 
 - Words jump as the gray goes: `RichText`'s `reach` and `MessageBubble.words`.
 - The search line never shows: `state` in `GET /v1/web-search`, then `SearchOff.line`.
 - A paused or stopped request shows two cards: `ConversationView.footer`.
+
+---
+
+READY FOR THE MAC
+
+- exeat `ac0e2beff1fc07a2f9b0424a5edfa6e9373b0f58`
+- planloop `f08f0fbdf67081c406623a3ca2ca87d30b19802f`
+- kip `d5f6f3bf3dce295a2c180907bcf8029837b1d79b`, the commit before the one that added these lines
