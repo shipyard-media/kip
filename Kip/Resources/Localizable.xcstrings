@@ -1,6 +1,18 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%1$@" : {
+      "comment" : "The title and the words of a notification that says Kip needs you or is done. They come ready to show, in the notification itself.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@"
+          }
+        }
+      }
+    },
     "%@, %@" : {
 
     },

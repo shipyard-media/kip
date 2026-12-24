@@ -107,6 +107,8 @@ public enum AgentEvent: Sendable, Equatable {
     case doctor(DoctorReport)
     /// Another device asked Kip on the Mac to run a fix from its Doctor (`doctor.fix`).
     case doctorFix(id: String, fix: String)
+    /// Someone has the conversation on screen, on any device (`seen`).
+    case seen(conv: String)
 
     struct Raw: Decodable {
         var type: String
@@ -372,6 +374,9 @@ public enum AgentEvent: Sendable, Equatable {
         case "doctor.fix":
             guard let id = raw.id?.value, let fix = raw.fix?.value, !id.isEmpty, !fix.isEmpty else { return nil }
             return .doctorFix(id: id, fix: fix)
+        case "seen":
+            guard let conv = raw.conv, !conv.isEmpty else { return nil }
+            return .seen(conv: conv)
         default:
             return nil
         }

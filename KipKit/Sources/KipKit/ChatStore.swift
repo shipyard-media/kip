@@ -709,6 +709,7 @@ public final class ChatStore {
                 if a.run == nil { a.run = known[a.id]?.run }
                 return a
             }.sorted { ($0.created ?? .distantPast) < ($1.created ?? .distantPast) }
+            onRefreshed?()
             for conv in convs {
                 if let run = conv.activeRun { activeRuns[conv.id] = run } else { activeRuns[conv.id] = nil }
             }
@@ -836,6 +837,19 @@ public final class ChatStore {
     public func look() async {
         guard let service, keepsLooks else { return }
         try? await service.look()
+    }
+
+    // MARK: Notices for closed devices (kip#134)
+
+    /// Hears each event once the store has taken it in, window open or not.
+    @ObservationIgnored public var onEvent: (@MainActor (AgentEvent) -> Void)?
+    /// The list, and what waits for you, were read again.
+    @ObservationIgnored public var onRefreshed: (@MainActor () -> Void)?
+
+    /// Tells your other devices that this one has the conversation on screen.
+    public func seen(_ conv: String) async {
+        guard let service, agent?.capabilities.contains("seen") == true, !isLocalConversation(conv) else { return }
+        try? await service.seen(conv)
     }
 
     // MARK: Models
@@ -3003,6 +3017,7 @@ public final class ChatStore {
             connection = .offline(why)
         case .event(let event):
             apply(event)
+            onEvent?(event)
         }
     }
 
@@ -3305,6 +3320,9 @@ public final class ChatStore {
             doctorReport = report
         case .doctorFix(let id, let fix):
             onDoctorFixRequested?(id, fix)
+        case .seen:
+            // For the notices that go to closed devices (`onEvent`).
+            break
         case .reminder(let conv, let run, let id, let text, let late):
             guard opened.contains(conv) else { return }
             messages[conv, default: []].append(

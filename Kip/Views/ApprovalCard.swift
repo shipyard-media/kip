@@ -6,6 +6,9 @@ import SwiftUI
 struct ApprovalCard: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
+    #if os(iOS)
+    @Environment(Notifications.self) private var notifications
+    #endif
     let approval: Approval
     /// In the Approvals list, a link back to the conversation it came from.
     var showsConversation = false
@@ -162,6 +165,13 @@ struct ApprovalCard: View {
                 .buttonStyle(.borderless)
                 .font(.callout)
             }
+            #if os(iOS)
+            // The first time Kip needs you is when a notification makes sense (kip#134).
+            if CloudNotices.isOn, let offer = notifications.cardOffer {
+                Divider()
+                NotificationOffer(offer: offer, forRequests: true)
+            }
+            #endif
         }
         .padding(14)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))

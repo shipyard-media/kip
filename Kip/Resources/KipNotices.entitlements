@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Disabled on macOS so Kip can start and supervise local helper daemons (exeat,
+	     musterbook, planloopd) and access their standalone user paths (~/.exeat, ~/Musterbook,
+	     ~/Library/Application Support/Planloop/planloop.sock) outside an app container. -->
+	<key>com.apple.security.app-sandbox</key>
+	<false/>
+	<!-- The microphone, only while you dictate. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<!-- Apple Contacts, Notes and Reminders, once you turn them on in Settings › Connections.
+	     Needed with the hardened runtime; macOS still asks you first. -->
+	<key>com.apple.security.personal-information.addressbook</key>
+	<true/>
+	<key>com.apple.security.personal-information.calendars</key>
+	<true/>
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+	<!-- Everything above is Kip.entitlements; keep the two the same. Below: Kip's own part of
+	     your iCloud, to notify your closed iPhone and iPad. -->
+	<key>com.apple.developer.icloud-services</key>
+	<array>
+		<string>CloudKit</string>
+	</array>
+	<key>com.apple.developer.icloud-container-identifiers</key>
+	<array>
+		<string>$(KIP_ICLOUD_CONTAINER)</string>
+	</array>
+	<key>com.apple.developer.icloud-container-environment</key>
+	<string>$(KIP_ICLOUD_ENVIRONMENT)</string>
+</dict>
+</plist>
