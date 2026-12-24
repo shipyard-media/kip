@@ -2855,6 +2855,45 @@ public final class ChatStore {
         await send(String(localized: "Try that again."), in: conv)
     }
 
+    /// What you allowed on this device's own screen, by the ask's id, as the card showed it: the
+    /// Mac that runs a command checks it against what it's asked to run (kip#226). In memory
+    /// only, and taken once.
+    @ObservationIgnored private var commandsAllowedHere: [String: CommandAsk] = [:]
+
+    public func takeCommandAllowedHere(_ id: String) -> CommandAsk? {
+        commandsAllowedHere.removeValue(forKey: id)
+    }
+
+    /// Allow, on a command for a Mac. `way` is how this device can (`CommandAsk.way`).
+    public func allow(_ ask: CommandAsk, of approval: Approval, way: CommandAsk.Way) async {
+        switch way {
+        case .here:
+            // First, because the agent hands the command over as soon as it hears.
+            commandsAllowedHere[ask.id] = ask
+            await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
+            // It didn't go through, and the card is back.
+            if approvals.contains(where: { $0.id == approval.id }) { commandsAllowedHere[ask.id] = nil }
+        case .agent:
+            await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
+        case .linked(let key):
+            guard let proof = ask.proof(key: key) else { return }
+            await decide(approval, keeping: .allowed) { try await $0.approve(approval.id, proof: proof) }
+        case .notFromHere:
+            break
+        }
+    }
+
+    /// For Kip on the Mac: the next thing asked of it, and what came of one.
+    public func nextMacJob(_ hello: MacHello) async throws -> MacJob? {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.nextMacJob(hello)
+    }
+
+    public func reportMacJob(_ id: String, result: Data) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.reportMacJob(id, result: result)
+    }
+
     public func approve(_ approval: Approval) async {
         await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
     }

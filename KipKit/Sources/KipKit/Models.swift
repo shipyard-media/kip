@@ -717,8 +717,11 @@ public struct Approval: Identifiable, Hashable, Sendable {
     /// What you're saying yes to, drawn as what it is, when Kip knows how (kip#158).
     public var thing: AskedThing?
     public var deed: Deed?
+    /// A command to run on your Mac (kip#226), with everything the card has to show.
+    public var command: CommandAsk?
 
-    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = [], thing: AskedThing? = nil, deed: Deed? = nil) {
+    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = [], thing: AskedThing? = nil, deed: Deed? = nil, command: CommandAsk? = nil) {
+        self.command = command
         self.thing = thing
         self.deed = deed
         self.options = options
@@ -889,7 +892,8 @@ struct PlanloopApproval: Decodable {
                     .filter { !$0.isEmpty }.prefix(6).map { $0 }
                 : [],
             thing: thing,
-            deed: isQuestion ? nil : Deed(tool: tool, name: plain.target ?? thing?.title ?? Deed.name(in: label))
+            deed: isQuestion ? nil : Deed(tool: tool, name: plain.target ?? thing?.title ?? Deed.name(in: label)),
+            command: isQuestion ? nil : CommandAsk(tool: tool, args: args)
         )
     }
 }

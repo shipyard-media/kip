@@ -202,6 +202,8 @@ public protocol AgentService: Sendable {
     /// Allow a website for good ("Always Allow"), not only for this run. Only a `.site` ask
     /// takes `always`; for anything else it is the same as `approve(_:)`.
     func approve(_ id: String, always: Bool) async throws
+    /// Allow a command on a Mac this iPhone was linked to, with the proof that Mac checks.
+    func approve(_ id: String, proof: String) async throws
     /// The websites you always allow, like "linkedin.com", sorted.
     func allowedSites() async throws -> [String]
     /// Today's model use and the daily limit.
@@ -269,6 +271,10 @@ public protocol AgentService: Sendable {
     /// The next page the agent wants Kip on the Mac to look at, or nil when none came in a
     /// while. Only the Mac itself may ask.
     func nextPageCheck() async throws -> PageCheckRequest?
+    /// The next thing the agent asks of Kip on this Mac, or nil when nothing came in a while.
+    func nextMacJob(_ hello: MacHello) async throws -> MacJob?
+    /// What came of one: a JSON object.
+    func reportMacJob(_ id: String, result: Data) async throws
     /// What Kip on the Mac saw, with the picture it took.
     func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws
     /// The models your Mac can answer with, and the default.
@@ -430,6 +436,7 @@ public extension AgentService {
     func deleteConversation(_ conv: String) async throws { throw AgentError.needsUpdate }
     func reorderConversations(_ ids: [String]) async throws -> [ConversationSummary] { throw AgentError.needsUpdate }
     func approve(_ id: String, always: Bool) async throws { try await approve(id) }
+    func approve(_ id: String, proof: String) async throws { try await approve(id) }
     func allowedSites() async throws -> [String] { [] }
     // A test double or a Mac too old to keep a limit Kip can change.
     func profile() async throws -> UserProfile? { nil }
@@ -484,6 +491,8 @@ public extension AgentService {
     func share(_ path: String, in conv: String?) async throws -> SharedLink { throw AgentError.notAllowed }
     func stopSharing(_ id: String) async throws { throw AgentError.notAllowed }
     func nextPageCheck() async throws -> PageCheckRequest? { throw AgentError.notAllowed }
+    func nextMacJob(_ hello: MacHello) async throws -> MacJob? { throw AgentError.needsUpdate }
+    func reportMacJob(_ id: String, result: Data) async throws { throw AgentError.needsUpdate }
     func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws { throw AgentError.notAllowed }
     func gitHub() async throws -> GitHubConnection { throw AgentError.notAllowed }
     func startGitHubSignIn() async throws -> GitHubConnection { throw AgentError.notAllowed }
@@ -886,6 +895,12 @@ public struct AgentClient: AgentService {
         struct Always: Encodable { var always = true }
         struct Anything: Decodable {}
         let _: Anything = try await send("POST", "v1/approvals/\(safe)/approve", body: Always())
+    }
+
+    public func approve(_ id: String, proof: String) async throws {
+        let safe = try Self.segment(id)
+        struct Anything: Decodable {}
+        let _: Anything = try await send("POST", "v1/approvals/\(safe)/approve", body: ["proof": proof])
     }
 
     public func deny(_ id: String) async throws {
@@ -1534,7 +1549,7 @@ public struct AgentClient: AgentService {
     }
 
     /// An id this install of Kip made for itself the first time it paired, and keeps.
-    static func installID(defaults: UserDefaults = .standard) -> String {
+    public static func installID(defaults: UserDefaults = .standard) -> String {
         let key = "KipInstallID"
         if let id = defaults.string(forKey: key), !id.isEmpty { return id }
         let id = UUID().uuidString
@@ -1631,6 +1646,42 @@ public struct AgentClient: AgentService {
             return try JSONDecoder().decode(PageCheckRequest.self, from: data)
         } catch {
             throw AgentError.badResponse
+        }
+    }
+
+    public func nextMacJob(_ hello: MacHello) async throws -> MacJob? {
+        // Held for up to 25 seconds when there's nothing to do, like a page check.
+        var request = makeRequest("POST", "v1/macs/next", timeout: 40)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(hello)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await urlSession().data(for: request)
+        } catch let error as URLError {
+            throw AgentError.couldNotReach(error, at: address.url)
+        }
+        guard let http = response as? HTTPURLResponse else { throw AgentError.badResponse }
+        if http.statusCode == 204 { return nil }
+        if http.statusCode == 404 { throw AgentError.needsUpdate }
+        try Self.check(response, body: data)
+        do {
+            return try JSONDecoder().decode(MacJob.self, from: data)
+        } catch {
+            throw AgentError.badResponse
+        }
+    }
+
+    public func reportMacJob(_ id: String, result: Data) async throws {
+        let safe = try Self.segment(id)
+        var request = makeRequest("POST", "v1/macs/jobs/\(safe)")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = result
+        do {
+            let (data, response) = try await urlSession().data(for: request)
+            try Self.check(response, body: data)
+        } catch let error as URLError {
+            throw AgentError.couldNotReach(error, at: address.url)
         }
     }
 

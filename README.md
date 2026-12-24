@@ -98,6 +98,17 @@ Settings › Connections › On Your Mac has a switch for each of Contacts, Note
 
 How it fits together: Kip for Mac bundles a small helper, `Kip.app/Contents/Helpers/kip-connections` (`KipKit/Sources/KipConnections`, the stores in `AppleStores.swift`). The agent starts it once per connection that's on, as a local tool server over stdio, and Kip tells the agent where it is (`KIP_CONNECTIONS_BIN`). It has no network and no keys, and never asks macOS for access itself: Kip does that in the foreground. Because Kip starts the agent, which starts the helper, macOS counts the helper as Kip, so Kip's access covers it. Notes is reached through Apple events with a fixed, compiled script; what the agent sends is passed in as typed values, never as script. An agent started from Terminal instead counts as Terminal, and macOS asks for Terminal. Builds signed ad hoc get a new identity each build, so macOS may ask again after a rebuild.
 
+## Commands on the Mac
+
+Ask for something on the Mac itself ("how full is my disk?", "restart the Dock") and Kip can ask to run a command there. Its workspace stays the place for everything else. Each time, a card shows the exact command, the folder, the Mac, what it's for, and what Kip had read before it asked, with **Allow** and **Don't Allow** and no Always Allow.
+
+- **Where it runs:** in Kip for Mac's own login, on the Mac of the person who asked. Someone with Kip only on an iPhone has nowhere to run one, and Kip says so. A family member's commands never run in the owner's login.
+- **Who checks your OK:** the Mac that runs it, not the agent. Kip for Mac (`Kip/App/MacCommands.swift`) waits for work from the agent (`POST /v1/macs/next`) and hands an allowed command to a short-lived program inside Kip.app, `planloopd run-on-this-mac`, which runs it only with one of these: Allow pressed on that Mac's own screen, for exactly that command; a proof made by an iPhone that scanned that Mac's code once (**Settings › General › Commands on This Mac › Allow from iPhone or iPad…**); or, in the login the agent itself runs in, the agent's own proof of the owner's answer. An OK works once, for that command only, for at most 20 minutes.
+- **Limits:** no administrator commands, nothing to type into, 5 minutes, a capped reply with known kinds of secrets removed, and Kip's own folders, keys and local ports closed to it. Stop, quitting Kip or losing the agent ends it. **Show What Ran** lists every one.
+- **What this can't prevent:** a command you allow can do what you can do on that Mac, including to your files, and macOS counts it as Kip for the access Kip has in Privacy & Security. A program written to get around the limits can ask another app to do something for it. Read the command before you allow it.
+
+`KipKit/Sources/KipKit/CommandAsk.swift` holds the request, the proofs and what is said both ways; planloop's `mac_command.rs` checks it, and both test the same example.
+
 ## Building
 
 You need Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).

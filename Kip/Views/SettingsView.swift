@@ -28,6 +28,10 @@ struct SettingsView: View {
     /// Scan Code's camera is open (iPhone and iPad).
     @State private var scanning = false
     #if os(iOS)
+    /// Scan Code for allowing commands on a Mac, on the Devices page.
+    @State private var scanningCommands = false
+    #endif
+    #if os(iOS)
     @State private var showingDemoGeneral = DemoScreen(environment: ProcessInfo.processInfo.environment) == .settings
     @State private var showingDemoSkills = DemoScreen(environment: ProcessInfo.processInfo.environment) == .skillsList
     #endif
@@ -111,6 +115,7 @@ struct SettingsView: View {
                         LocalServicesSection()
                     }
                     PrivateNetworkSection()
+                    MacCommandsSection()
                     DictationSection()
                     disconnect
                 }
@@ -272,7 +277,9 @@ struct SettingsView: View {
                         Form {
                             ThisDeviceSection()
                             PairedDevicesSection(devices: $devices)
+                            CommandLinksSection(scanning: $scanningCommands)
                         }
+                        .commandCodeScanner(isPresented: $scanningCommands) { CommandKeys.shared.add($0) }
                         .navigationTitle("Devices")
                     }
                     SettingsLink(title: "Doctor", symbol: "stethoscope", color: .pink) {

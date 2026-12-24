@@ -127,6 +127,7 @@ public struct Deed: Hashable, Sendable {
         case addContact
         case sendEmail, trashEmail
         case addEvent, changeEvent, deleteEvent
+        case runCommand
 
         /// Nil for a tool with no words of its own here.
         init?(tool: String?) {
@@ -144,6 +145,7 @@ public struct Deed: Hashable, Sendable {
             case "google.calendar_create": self = .addEvent
             case "google.calendar_update": self = .changeEvent
             case "google.calendar_delete": self = .deleteEvent
+            case CommandAsk.tool: self = .runCommand
             default: return nil
             }
         }
@@ -191,6 +193,7 @@ public struct Deed: Hashable, Sendable {
         case .addEvent: return String(localized: "Add this to your calendar?")
         case .changeEvent: return String(localized: "Change this event?")
         case .deleteEvent: return String(localized: "Delete this event?")
+        case .runCommand: return String(localized: "Run this on your Mac?")
         }
     }
 
@@ -200,6 +203,8 @@ public struct Deed: Hashable, Sendable {
         let it = name.map { "\u{201C}\($0)\u{201D}" } ?? String(localized: "it")
         switch (outcome, worked) {
         case (.allowed, true?): return done(it)
+        // It may have run and ended with an error, or not run at all: the reply says which.
+        case (.allowed, false?) where kind == .runCommand: return String(localized: "\(it) didn\u{2019}t work")
         case (.allowed, false?): return String(localized: "Couldn\u{2019}t \(verb(it))")
         case (.allowed, nil): return String(localized: "You said yes to: \(verb(it))")
         case (.denied, _), (.declined, _): return String(localized: "Didn\u{2019}t \(verb(it))")
@@ -219,6 +224,7 @@ public struct Deed: Hashable, Sendable {
         case .sendEmail: return String(localized: "send \(it)")
         case .trashEmail: return String(localized: "move \(it) to the trash")
         case .addEvent: return String(localized: "add \(it) to your calendar")
+        case .runCommand: return String(localized: "run \(it)")
         }
     }
 
@@ -234,6 +240,7 @@ public struct Deed: Hashable, Sendable {
         case .sendEmail: return String(localized: "Sent \(it)")
         case .trashEmail: return String(localized: "Moved \(it) to the trash")
         case .addEvent: return String(localized: "Added \(it) to your calendar")
+        case .runCommand: return String(localized: "Ran \(it) on your Mac")
         }
     }
 }
