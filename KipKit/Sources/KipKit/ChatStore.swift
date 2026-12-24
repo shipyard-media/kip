@@ -102,6 +102,8 @@ public final class ChatStore {
     private var pendingInterruptRuns: Set<String> = []
     /// What the agent showed you in each conversation, oldest first.
     public private(set) var previews: [String: [AgentPreview]] = [:]
+    /// Carts the agent filled for you, per conversation.
+    public private(set) var carts: [String: [AgentCart]] = [:]
     /// Media, files and links in each conversation, for the inspector: what your Mac listed,
     /// with what `assets.updated` added since. The inspector reads `assets(in:)`.
     public private(set) var assets: [String: ConversationAssets] = [:]
@@ -347,6 +349,7 @@ public final class ChatStore {
         conversations = []
         messages = [:]
         previews = [:]
+        carts = [:]
         clearAssets()
         pictures = [:]
         htmlTitles = [:]
@@ -643,6 +646,7 @@ public final class ChatStore {
         conversations = []
         messages = [:]
         previews = [:]
+        carts = [:]
         clearAssets()
         pictures = [:]
         htmlTitles = [:]
@@ -1488,6 +1492,8 @@ public final class ChatStore {
             if let plan = history.plan { plans[conv] = plan }
             let shown = history.previews
             previews[conv] = shown + (previews[conv] ?? []).filter { p in !shown.contains { $0.id == p.id } }
+            let filled = history.carts
+            carts[conv] = filled + (carts[conv] ?? []).filter { c in !filled.contains { $0.id == c.id } }
             let done = history.work.filter { !Self.isQuiet($0.tool) }
             if !done.isEmpty || work[conv] == nil {
                 // Keep steps of a run that's still going which the history doesn't have yet.
@@ -1706,6 +1712,10 @@ public final class ChatStore {
         }
         if let localPlan = plans.removeValue(forKey: localID), plans[realID] == nil {
             plans[realID] = localPlan
+        }
+        if let localCarts = carts.removeValue(forKey: localID) {
+            let existingIDs = Set((carts[realID] ?? []).map(\.id))
+            carts[realID] = localCarts + (carts[realID] ?? []).filter { !existingIDs.contains($0.id) }
         }
         if let localPreviews = previews.removeValue(forKey: localID) {
             let existingIDs = Set((previews[realID] ?? []).map(\.id))
@@ -2504,6 +2514,7 @@ public final class ChatStore {
         timedOut.removeAll { $0.conv == conv }
         plans[conv] = nil
         previews[conv] = nil
+        carts[conv] = nil
         ticked[conv] = nil
         unsentTicks.forget(conv)
         made.removeAll { $0.conv == conv }
@@ -2643,6 +2654,23 @@ public final class ChatStore {
     public func previewsWithoutReply(in conv: String) -> [AgentPreview] {
         let runs = Set((messages[conv] ?? []).filter { $0.role == .assistant }.compactMap(\.run))
         return (previews[conv] ?? []).filter { $0.run == nil || !runs.contains($0.run!) }
+    }
+
+    /// The carts for one run, in the order the agent showed them.
+    public func carts(in conv: String, run: String?) -> [AgentCart] {
+        (carts[conv] ?? []).filter { $0.run == run }
+    }
+
+    /// Carts whose run has no reply in the conversation (yet), so they still get a place.
+    public func cartsWithoutReply(in conv: String) -> [AgentCart] {
+        let runs = Set((messages[conv] ?? []).filter { $0.role == .assistant }.compactMap(\.run))
+        return (carts[conv] ?? []).filter { $0.run == nil || !runs.contains($0.run!) }
+    }
+
+    /// What Kip needs to open a cart for you: its page and the store's cookies, from your Mac.
+    public func cartHandoff(for cart: AgentCart, in conv: String) async throws -> CartHandoff {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.cartHandoff(cart.id, in: conv)
     }
 
     /// A file from a conversation's folder, or from the shared one when `conv` is nil.
@@ -3233,6 +3261,14 @@ public final class ChatStore {
             }
             previews[conv] = list
             Task { await refreshMade() }
+        case .cart(let conv, let cart):
+            var list = carts[conv] ?? []
+            if let i = list.firstIndex(where: { $0.id == cart.id }) {
+                list[i] = cart
+            } else {
+                list.append(cart)
+            }
+            carts[conv] = list
         case .lagged:
             Task { await refresh() }
         case .plan(let conv, _, let plan):
