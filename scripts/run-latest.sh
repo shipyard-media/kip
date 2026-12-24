@@ -29,6 +29,7 @@
 #   KIP_TEAM          the Apple team to sign with, when the installed Kip doesn't show one
 #   KIP_DEVICE        install only on this iPhone or iPad (its name or UDID)
 #   KIP_NOTIFICATIONS 1 builds Kip with notifications for a closed iPhone, 0 without; remembered.
+#                     production does it on the side of iCloud that TestFlight copies use.
 #                     Needs the iCloud container in Config/Notices.xcconfig (see the README)
 #
 # It never signs in to anything, never reads or changes Kip's sign-ins or keys, and never
@@ -356,12 +357,16 @@ EOF
   SIGNED_WITH_TEAM=1
   note "Signing with team $team"
   case "${KIP_NOTIFICATIONS:-}" in
-    1) touch "$ROOT/notifications-on" ;;
+    1) : > "$ROOT/notifications-on" ;;
+    production) echo production > "$ROOT/notifications-on" ;;
     0) rm -f "$ROOT/notifications-on" ;;
   esac
   WITH_NOTICES=0
   if [ -f "$ROOT/notifications-on" ]; then
     echo '#include "Notices.xcconfig"' >> "$config"
+    if grep -qx production "$ROOT/notifications-on"; then
+      echo 'KIP_ICLOUD_ENVIRONMENT = Production' >> "$config"
+    fi
     WITH_NOTICES=1
     note "With notifications for a closed iPhone or iPad (KIP_NOTIFICATIONS=0 turns them off)"
   fi

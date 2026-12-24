@@ -92,11 +92,15 @@ A closed iPhone or iPad gets a notification when the agent needs your OK, asks a
 
 It's off unless the build is signed for iCloud, because macOS won't open an app that asks for it without that. To turn it on, once:
 
-1. In your Apple developer account, under Certificates, Identifiers & Profiles, make an iCloud container. Kip's is `iCloud.com.toddw.Kip`; with another account, choose your own and put it in `Config/Notices.xcconfig`. A container can't be deleted.
-2. Open Kip's app ID there, turn on iCloud with CloudKit, choose that container, and turn on Push Notifications.
+1. In your Apple developer account, under Certificates, Identifiers & Profiles, make an iCloud container. Kip's is `iCloud.media.shipyard.kip`; with another account, choose your own and put it in `Config/Notices.xcconfig`. A container can't be deleted.
+2. The Mac app and the iPhone app may have different app IDs. Open each one there, turn on iCloud with CloudKit and choose that same container. The iPhone's also needs Push Notifications.
 3. Build with `KIP_NOTIFICATIONS=1 scripts/run-latest.sh` (it remembers), or add `#include "Notices.xcconfig"` to the end of `Config/Signing.local.xcconfig`. The Mac app needs a provisioning profile that names the Mac, which Xcode makes.
 
-Builds you sign for development use CloudKit's development environment on both devices, which learns the record by itself. A copy for other people uses production: run a development build first so both subscriptions exist, then choose Deploy Schema Changes in CloudKit Console, even if it lists none.
+iCloud has two sides, Development and Production, and a notification only reaches a device on the side it was sent from. Builds you sign yourself use Development, which learns the record by itself. TestFlight and App Store copies always use Production, so to reach those:
+
+1. Run a Development build on both devices first, so the record and both subscriptions exist.
+2. In CloudKit Console choose Deploy Schema Changes, even if it lists none.
+3. Build the Mac app with `KIP_NOTIFICATIONS=production scripts/run-latest.sh`, or add `KIP_ICLOUD_ENVIRONMENT = Production` after the include. That moves the iPhones it installs to over Wi-Fi as well, so every device is on the same side.
 
 ## Contacts, Notes and Reminders
 

@@ -6,3 +6,4 @@ ENABLE_HARDENED_RUNTIME = YES
 
 // Notifications on a closed iPhone, once your team has an iCloud container for Kip (README).
 // #include "Notices.xcconfig"
+// KIP_ICLOUD_ENVIRONMENT = Production  // to reach TestFlight copies too (README)

@@ -3,7 +3,7 @@
 //
 // The container belongs to the developer account that signs Kip, so with another account put
 // your own here. Its name must start with "iCloud.", it has to exist in that account and be
-// ticked for Kip's app ID, and it can never be deleted.
-KIP_ICLOUD_CONTAINER = iCloud.com.toddw.Kip
+// ticked for both of Kip's app IDs (the Mac's and the iPhone's), and it can never be deleted.
+KIP_ICLOUD_CONTAINER = iCloud.media.shipyard.kip
 KIP_MAC_ENTITLEMENTS = Kip/Resources/KipNotices.entitlements
 KIP_PHONE_ENTITLEMENTS = Kip/Resources/KipPhone.entitlements

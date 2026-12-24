@@ -14,6 +14,9 @@ ENABLE_HARDENED_RUNTIME = NO
 // signed for it: macOS won't open an ad hoc build that asks. So they're off here, and
 // Notices.xcconfig turns them on.
 KIP_ICLOUD_CONTAINER =
+// iCloud has two sides that never see each other. A Mac and an iPhone have to use the same one:
+// Development, or Production, the only one TestFlight and App Store copies can use.
+KIP_ICLOUD_ENVIRONMENT = Development
 KIP_MAC_ENTITLEMENTS = Kip/Resources/Kip.entitlements
 KIP_PHONE_ENTITLEMENTS =
 
