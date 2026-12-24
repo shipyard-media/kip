@@ -263,6 +263,8 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
             self = ["click", "type", "select"].contains(action) ? .website : .webPage
             return
         }
+        // A store's own catalog and cart.
+        if verb.hasPrefix("shop_") || name.hasPrefix("shop__") { self = .website; return }
         if name.hasPrefix("user.") { self = .ask; return }
         if verb.contains("fetch") || verb.contains("browse") || name == "web.get" { self = .webPage; return }
         if name == "web.search" { self = .webSearch; return }

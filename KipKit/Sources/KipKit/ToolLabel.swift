@@ -62,6 +62,13 @@ public enum ToolLabel {
             default: return String(localized: "Looking at a web page")
             }
         }
+        // A store's own catalog and cart: `exeat.shop_search`, or `shop__search` as the model calls it.
+        if verb.hasPrefix("shop_") || name.hasPrefix("shop__") {
+            let action = verb.hasPrefix("shop_") ? String(verb.dropFirst("shop_".count)) : verb
+            return action == "cart"
+                ? String(localized: "Filling the cart")
+                : String(localized: "Searching a store")
+        }
         if name.hasPrefix("user.") {
             return verb == "notify"
                 ? String(localized: "Letting you know")

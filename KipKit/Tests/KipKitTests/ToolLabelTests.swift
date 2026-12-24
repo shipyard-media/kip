@@ -12,6 +12,12 @@ final class ToolLabelTests: XCTestCase {
         XCTAssertEqual(ToolLabel.describe("user.show_cart"), "Showing you the cart")
         XCTAssertEqual(WorkKind(tool: "exeat.browser_open"), .webPage)
         XCTAssertEqual(WorkKind(tool: "exeat.browser_click"), .website)
+        XCTAssertEqual(ToolLabel.describe("exeat.shop_search"), "Searching a store")
+        XCTAssertEqual(ToolLabel.describe("shop__search"), "Searching a store")
+        XCTAssertEqual(ToolLabel.describe("exeat.shop_cart"), "Filling the cart")
+        XCTAssertEqual(ToolLabel.describe("shop__cart"), "Filling the cart")
+        XCTAssertEqual(WorkKind(tool: "exeat.shop_cart"), .website)
+        XCTAssertEqual(WorkKind(tool: "shop__search"), .website)
         XCTAssertEqual(WorkKind(tool: "user.show_cart"), .show)
     }
 
