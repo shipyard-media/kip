@@ -145,6 +145,11 @@ public final class ChatStore {
     /// The model services that take a key, and whether your Mac has one. nil until Settings has
     /// asked, and when this Mac doesn't say: it's older, or it isn't yours.
     public private(set) var modelKeys: [ModelKey]?
+    /// The services Kip can look things up with, and whether each has a key. nil when your Mac
+    /// can't say.
+    public private(set) var searchKeys: [ModelKey]?
+    /// The one it looks things up with, by id.
+    public private(set) var searchService: String?
     /// Switch cards the agent offered, by conversation, until you tap Switch or Not Now.
     public private(set) var modelOffers: [String: [ModelOffer]] = [:]
     /// Conversations where coding work started on a Mac with no coding tool, until answered.
@@ -366,7 +371,8 @@ public final class ChatStore {
         limitHits = [:]
         reauthNeeded = [:]
         codingAgentsCache = nil
-        modelKeys = nil
+        take(keys: nil)
+        searchService = nil
         modelList = ModelList(models: [], defaultAlias: nil)
         toolClosedMessages = []
         subscriptionAgentRuns = []
@@ -644,13 +650,13 @@ public final class ChatStore {
 
     public func loadModelKeys() async {
         guard let service, isMacOwner else {
-            modelKeys = nil
+            take(keys: nil)
             return
         }
         do {
-            modelKeys = try await service.modelKeys()
+            take(keys: try await service.modelKeys())
         } catch AgentError.needsUpdate, AgentError.notAllowed {
-            modelKeys = nil
+            take(keys: nil)
         } catch {
             // Out of reach for a moment: keep what was known.
         }
@@ -660,16 +666,47 @@ public final class ChatStore {
     /// at once.
     public func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange {
         let change = try await macService().saveModelKey(id, value: value)
-        if let keys = change.keys { modelKeys = ModelKey.ordered(keys) }
+        if let keys = change.keys { take(keys: keys) }
         await loadModels()
         return change
     }
 
     public func removeModelKey(_ id: String) async throws -> ModelKeyChange {
         let change = try await macService().removeModelKey(id)
-        if let keys = change.keys { modelKeys = ModelKey.ordered(keys) }
+        if let keys = change.keys { take(keys: keys) }
         await loadModels()
         return change
+    }
+
+    private func take(keys: [ModelKey]?) {
+        modelKeys = keys.map { ModelKey.ordered($0.filter { $0.usedFor == .models }) }
+        searchKeys = keys.map { $0.filter { $0.usedFor == .search } }
+    }
+
+    // MARK: Web search
+
+    /// The service Kip looks things up with and its key, or nil when your Mac can't say.
+    public var searchKey: ModelKey? {
+        searchKeys?.first { $0.id == searchService }
+    }
+
+    public func loadWebSearch() async {
+        await loadModelKeys()
+        guard let service, isMacOwner else {
+            searchService = nil
+            return
+        }
+        do {
+            searchService = try await service.webSearch().provider
+        } catch AgentError.needsUpdate, AgentError.notAllowed {
+            searchService = nil
+        } catch {
+            // Out of reach for a moment: keep what was known.
+        }
+    }
+
+    public func setSearchService(_ id: String) async throws {
+        searchService = try await macService().setWebSearch(id).provider
     }
 
     /// Forgets the token and stops listening.
@@ -698,7 +735,8 @@ public final class ChatStore {
         limitHits = [:]
         reauthNeeded = [:]
         codingAgentsCache = nil
-        modelKeys = nil
+        take(keys: nil)
+        searchService = nil
         modelList = ModelList(models: [], defaultAlias: nil)
         activeRuns = [:]
         activity = [:]

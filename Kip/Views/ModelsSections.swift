@@ -335,7 +335,7 @@ struct ModelKeysSection: View {
 }
 
 #if os(macOS)
-/// Pastes one service's key, then offers the models it brings.
+/// Pastes one service's key, then offers the models it brings, or says that Kip can search.
 struct ModelKeySheet: View {
     @Environment(ChatStore.self) private var store
     @Environment(LocalServicesController.self) private var services: LocalServicesController?
@@ -363,8 +363,15 @@ struct ModelKeySheet: View {
                         if working {
                             HStack {
                                 ProgressView().controlSize(.small)
-                                Text("Getting its models…").foregroundStyle(.secondary)
+                                if key.usedFor == .search {
+                                    Text("Turning on web search…").foregroundStyle(.secondary)
+                                } else {
+                                    Text("Getting its models…").foregroundStyle(.secondary)
+                                }
                             }
+                        } else if key.usedFor == .search {
+                            Text("Kip can look things up with \(key.title) from your next message on.")
+                                .foregroundStyle(.secondary)
                         } else {
                             AnswerWithRow(name: key.title, models: store.modelList.models(fromKey: key.id))
                         }
@@ -424,7 +431,11 @@ struct ModelKeySheet: View {
                 value = ""
                 saved = true
                 // A Mac set up by an earlier Kip may turn some of its models down.
-                await doctor?.allowNewModels()
+                if key.usedFor == .search {
+                    await doctor?.allowWebSearch()
+                } else {
+                    await doctor?.allowNewModels()
+                }
             } catch {
                 problem = Self.words(for: error)
             }

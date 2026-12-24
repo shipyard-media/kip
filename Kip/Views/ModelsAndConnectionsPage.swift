@@ -26,6 +26,7 @@ struct ModelsAndConnectionsPage: View {
             ConnectionsSection(github: $github, signIn: $gitHubSignIn)
             AppleConnectionsSection(status: $apple)
             ConnectorsSection()
+            if store.isMacOwner { WebSearchSection() }
         }
         .gitHubCodeSheet(signIn: $gitHubSignIn, github: $github)
         .navigationTitle("Models & Connections")
@@ -39,6 +40,7 @@ struct ModelsAndConnectionsPage: View {
                 // A failed reload keeps the last status; being disconnected clears it.
                 if let fresh = await ConnectionsSection.load(from: store) { github = fresh }
                 if let fresh = await AppleConnectionsSection.load(from: store) { apple = fresh }
+                await store.loadWebSearch()
             } else {
                 github = nil
                 apple = nil

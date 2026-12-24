@@ -204,13 +204,23 @@ final class DoctorController {
     /// to date and restarts the background services, once per Mac. While Kip is working on
     /// something it waits: the Doctor then offers the same change as Update.
     func allowNewModels() async {
+        await bringUpToDate { PolicyUpgrade.modelsPlan(stateDir: $0) }
+    }
+
+    /// The same for a search key: a Mac set up before Kip could search doesn't allow it yet
+    /// (kip#201).
+    func allowWebSearch() async {
+        await bringUpToDate { PolicyUpgrade.searchPlan(stateDir: $0) }
+    }
+
+    private func bringUpToDate(_ find: @escaping @Sendable (URL) -> PolicyUpgrade.Plan?) async {
         guard let services, let store,
               let configuration = services.configuration,
               let executable = services.locate(.exeat),
               !store.conversations.contains(where: { store.isWorking(in: $0.id) }) else { return }
         let stateDir = configuration.exeatStateDir
         let applied = await Task.detached(priority: .userInitiated) {
-            guard let plan = PolicyUpgrade.modelsPlan(stateDir: stateDir) else { return false }
+            guard let plan = find(stateDir) else { return false }
             return PolicyUpgrade.apply(plan, executable: executable)
         }.value
         guard applied else { return }

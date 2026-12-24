@@ -91,6 +91,25 @@ final class PolicyUpgradeTests: XCTestCase {
         }
     }
 
+    #if os(macOS)
+    /// A search key saved on a Mac set up before Kip could search (kip#201).
+    func testASearchKeyBringsOnlyTheSearchServices() throws {
+        let state = FileManager.default.temporaryDirectory.appendingPathComponent("kip-search-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: state) }
+        let file = ExeatPlanloopPolicy.managedPolicyURL(stateDir: state)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        XCTAssertNil(PolicyUpgrade.searchPlan(stateDir: state), "no file yet")
+        func write(_ providers: String) throws {
+            let yaml = ExeatPlanloopPolicy.managedHeader + "\nversion: 1\nclients:\n  planloopd:\n    providers: [\(providers)]\n"
+            try Data(yaml.utf8).write(to: file)
+        }
+        try write("anthropic")
+        XCTAssertEqual(PolicyUpgrade.searchPlan(stateDir: state)?.providers, ["tavily", "exa", "brave"], "not GitHub or the rest")
+        try write("anthropic, tavily, exa, brave")
+        XCTAssertNil(PolicyUpgrade.searchPlan(stateDir: state))
+    }
+    #endif
+
     func testTheDoctorOffersTheUpdateInPlainWords() {
         let report = KipDoctor.evaluate(DoctorInputs(services: .allRunning, settingsUpdate: ["github", "tavily", "exa", "mcp"]))
         let check = try! XCTUnwrap(report.checks.first { $0.id == "settings" })

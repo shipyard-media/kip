@@ -69,6 +69,7 @@ struct SettingsView: View {
                     // A failed reload keeps the last status; being disconnected clears it.
                     if let fresh = await ConnectionsSection.load(from: store) { github = fresh }
                     if let fresh = await AppleConnectionsSection.load(from: store) { apple = fresh }
+                    await store.loadWebSearch()
                 } else {
                     github = nil
                     gitHubSignIn = nil
@@ -151,6 +152,7 @@ struct SettingsView: View {
                         ConnectionsSection(github: $github, signIn: $gitHubSignIn)
                         AppleConnectionsSection(status: $apple)
                         ConnectorsSection()
+                        WebSearchSection()
                     }
                     AllowedSitesSection(sites: $sites)
                     AllowedSoftwareSection(software: $software)
@@ -255,6 +257,7 @@ struct SettingsView: View {
                                 ConnectionsSection(github: $github, signIn: $gitHubSignIn)
                                 AppleConnectionsSection(status: $apple)
                                 ConnectorsSection()
+                                WebSearchSection()
                             }
                             AllowedSitesSection(sites: $sites)
                             AllowedSoftwareSection(software: $software)

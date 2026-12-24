@@ -81,4 +81,28 @@ final class ModelAccessTests: XCTestCase {
         XCTAssertEqual(list.models(fromKey: "anthropic").map(\.alias), ["anthropic/claude-x"])
         XCTAssertEqual(list.models(fromPlan: "claude").map(\.alias), ["agent/claude/x"])
     }
+
+    func testAKeySaysWhatItIsFor() throws {
+        let json = #"""
+        {"keys":[
+          {"id":"openrouter","title":"OpenRouter","used_for":"model","saved":false},
+          {"id":"groq","title":"Groq","saved":false},
+          {"id":"tavily","title":"Tavily","used_for":"search","saved":true},
+          {"id":"later","title":"Later","used_for":"pictures","saved":true}
+        ]}
+        """#
+        let keys = try JSONDecoder().decode(ModelKeyList.self, from: Data(json.utf8)).keys
+        XCTAssertEqual(keys.map(\.usedFor), [.models, .models, .search, .other])
+    }
+
+    /// A search key is not something to answer with, and never shows among the models' keys.
+    @MainActor
+    func testSearchServicesStayApartFromModels() async throws {
+        let store = ChatStore.live(environment: ["KIP_DEMO": "1"])
+        await store.refresh()
+        await store.loadWebSearch()
+        XCTAssertEqual(store.searchKeys?.map(\.id), ["tavily", "exa", "brave"])
+        XCTAssertEqual(store.searchKey?.id, "tavily")
+        XCTAssertFalse(try XCTUnwrap(store.modelKeys).contains { $0.usedFor != .models })
+    }
 }

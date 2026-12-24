@@ -868,6 +868,9 @@ public struct DemoAgent: AgentService {
             ModelKey(id: "xai", title: "xAI", help: "Create one at console.x.ai.", prefix: "xai-", saved: true),
             ModelKey(id: "gemini", title: "Google Gemini", help: "Create one at aistudio.google.com.", prefix: "AIza"),
             ModelKey(id: "groq", title: "Groq", help: "Create one at console.groq.com.", prefix: "gsk_"),
+            ModelKey(id: "tavily", title: "Tavily", help: "Create one at app.tavily.com.", prefix: "tvly-", usedFor: .search),
+            ModelKey(id: "exa", title: "Exa", help: "Create one at dashboard.exa.ai.", usedFor: .search),
+            ModelKey(id: "brave", title: "Brave Search", help: "Create one at api-dashboard.search.brave.com.", usedFor: .search),
         ]
     }
 
@@ -887,6 +890,10 @@ public struct DemoAgent: AgentService {
             return key
         })
     }
+
+    public func webSearch() async throws -> WebSearchChoice { WebSearchChoice(provider: "tavily") }
+
+    public func setWebSearch(_ provider: String) async throws -> WebSearchChoice { WebSearchChoice(provider: provider) }
 
     public func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus {
         let url: URL? = switch id {

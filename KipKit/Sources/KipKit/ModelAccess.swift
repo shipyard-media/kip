@@ -1,7 +1,8 @@
 import Foundation
 
-/// A model service that takes an API key, such as OpenRouter: `GET /v1/keys`. A key is only ever
-/// sent, never received: no field here holds one.
+/// A service that takes an API key: one for models, such as OpenRouter, or one for web search,
+/// such as Tavily. `GET /v1/keys`. A key is only ever sent, never received: no field here holds
+/// one.
 public struct ModelKey: Decodable, Identifiable, Hashable, Sendable {
     public var id: String
     public var title: String
@@ -12,16 +13,27 @@ public struct ModelKey: Decodable, Identifiable, Hashable, Sendable {
     public var saved: Bool
     /// False when the service turned the saved key down.
     public var usable: Bool
+    public var usedFor: Use
 
-    enum CodingKeys: String, CodingKey { case id, title, help, prefix, saved, usable }
+    public enum Use: Equatable, Hashable, Sendable {
+        case models, search
+        /// Something this Kip doesn't know yet, so no page lists it.
+        case other
+    }
 
-    public init(id: String, title: String, help: String = "", prefix: String? = nil, saved: Bool = false, usable: Bool? = nil) {
+    enum CodingKeys: String, CodingKey {
+        case id, title, help, prefix, saved, usable
+        case usedFor = "used_for"
+    }
+
+    public init(id: String, title: String, help: String = "", prefix: String? = nil, saved: Bool = false, usable: Bool? = nil, usedFor: Use = .models) {
         self.id = id
         self.title = title
         self.help = help
         self.prefix = prefix
         self.saved = saved
         self.usable = usable ?? saved
+        self.usedFor = usedFor
     }
 
     public init(from decoder: Decoder) throws {
@@ -33,6 +45,11 @@ public struct ModelKey: Decodable, Identifiable, Hashable, Sendable {
         prefix = (p?.isEmpty ?? true) ? nil : p
         saved = try c.decodeIfPresent(Bool.self, forKey: .saved) ?? false
         usable = try c.decodeIfPresent(Bool.self, forKey: .usable) ?? saved
+        switch try c.decodeIfPresent(String.self, forKey: .usedFor) {
+        case nil, "model": usedFor = .models
+        case "search": usedFor = .search
+        default: usedFor = .other
+        }
     }
 
     /// OpenRouter first: one key reaches models from many makers. The rest in a steady order,
@@ -65,6 +82,13 @@ public struct ModelKeyChange: Decodable, Sendable, Equatable {
         self.note = note
         self.keys = keys
     }
+}
+
+/// The service Kip looks things up with: `GET /v1/web-search` (kip#201).
+public struct WebSearchChoice: Decodable, Sendable, Equatable {
+    /// The id of one of the keys used for search, such as "tavily".
+    public var provider: String
+    public init(provider: String) { self.provider = provider }
 }
 
 /// A plan a person may already pay for, that Kip can answer with. Each one signs in through the

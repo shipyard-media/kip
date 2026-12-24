@@ -18,6 +18,9 @@ public enum PolicyUpgrade {
         "github", "google", "tavily", "exa", "brave", "mcp",
     ]
 
+    /// The ones that look things up on the web (kip#201).
+    static let searchProviders: Set<String> = ["tavily", "exa", "brave"]
+
     /// The local agent's providers in a policy, or nil when it has no such rule.
     public static func planloopdProviders(in yaml: String) -> [String]? {
         guard let root = ExeatPlanloopPolicy.parseRoot(yaml),
@@ -194,6 +197,17 @@ public extension PolicyUpgrade {
               let yaml = String(data: data, encoding: .utf8),
               isKipsOwn(yaml), updatingModels(in: yaml) != nil else { return nil }
         return Plan(file: file, providers: [], models: true)
+    }
+
+    /// Only the web search services, for a search key that was just saved: nil when there's
+    /// nothing to do. `apply` checks the result with the sandbox, as always.
+    static func searchPlan(stateDir: URL, fileManager: FileManager = .default) -> Plan? {
+        let file = ExeatPlanloopPolicy.managedPolicyURL(stateDir: stateDir)
+        guard let data = fileManager.contents(atPath: file.path),
+              let yaml = String(data: data, encoding: .utf8),
+              isKipsOwn(yaml) else { return nil }
+        let missing = missingProviders(in: yaml).filter { searchProviders.contains($0) }
+        return missing.isEmpty ? nil : Plan(file: file, providers: missing)
     }
 
     /// Looks at Kip's own policy and checks each missing provider with the sandbox's policy

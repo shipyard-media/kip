@@ -337,6 +337,10 @@ public protocol AgentService: Sendable {
     func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange
     /// Forgets a service's key, for conversations and coding agents alike.
     func removeModelKey(_ id: String) async throws -> ModelKeyChange
+    /// The service Kip looks things up with. Its key is one of `modelKeys()`.
+    func webSearch() async throws -> WebSearchChoice
+    /// Picks another, from the next search on.
+    func setWebSearch(_ provider: String) async throws -> WebSearchChoice
     /// Kip on the Mac's latest Doctor report, and the fixes waiting for it.
     func doctor() async throws -> DoctorSnapshot
     /// Kip on the Mac hands over its Doctor report; `handled` lists requests it ran.
@@ -486,6 +490,8 @@ public extension AgentService {
     func modelKeys() async throws -> [ModelKey] { throw AgentError.needsUpdate }
     func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange { throw AgentError.needsUpdate }
     func removeModelKey(_ id: String) async throws -> ModelKeyChange { throw AgentError.needsUpdate }
+    func webSearch() async throws -> WebSearchChoice { throw AgentError.needsUpdate }
+    func setWebSearch(_ provider: String) async throws -> WebSearchChoice { throw AgentError.needsUpdate }
     func signIn(_ id: String, method: String, value: String) async throws -> SignInChange { throw AgentError.notAllowed }
     func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus { throw AgentError.notAllowed }
     func submitSignInCode(_ id: String, method: String, code: String) async throws -> SignInStatus { throw AgentError.notAllowed }
@@ -1401,6 +1407,20 @@ public struct AgentClient: AgentService {
         struct Nothing: Encodable {}
         let safe = try Self.segment(id)
         return try await signInDoor().send("DELETE", "v1/keys/\(safe)", body: Nothing())
+    }
+
+    // MARK: Web search
+
+    public func webSearch() async throws -> WebSearchChoice {
+        do {
+            return try await get("v1/web-search")
+        } catch AgentError.server(404, _) {
+            throw AgentError.needsUpdate
+        }
+    }
+
+    public func setWebSearch(_ provider: String) async throws -> WebSearchChoice {
+        try await send("PUT", "v1/web-search", body: ["provider": provider])
     }
 
     /// Trades a one-time code from your Mac's QR code for this device's own token, and returns
