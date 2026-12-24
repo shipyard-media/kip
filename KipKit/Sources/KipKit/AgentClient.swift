@@ -361,6 +361,13 @@ public protocol AgentService: Sendable {
     func webSearch() async throws -> WebSearchChoice
     /// Picks another, from the next search on.
     func setWebSearch(_ provider: String) async throws -> WebSearchChoice
+    /// What Kip's assistant may reach, and what a Mac set up earlier still lacks.
+    func siteAccess() async throws -> SiteAccess
+    /// Ask about new websites, or open any. Kip on the owner's Mac only.
+    func setNewSites(_ choice: NewSitesChoice) async throws -> SiteAccess
+    /// Lets the assistant use everything `SiteAccess.update` names, at once. Kip on the owner's
+    /// Mac only.
+    func updateAccess() async throws -> SiteAccess
     /// Kip on the Mac's latest Doctor report, and the fixes waiting for it.
     func doctor() async throws -> DoctorSnapshot
     /// Kip on the Mac hands over its Doctor report; `handled` lists requests it ran.
@@ -523,6 +530,9 @@ public extension AgentService {
     func removeModelKey(_ id: String) async throws -> ModelKeyChange { throw AgentError.needsUpdate }
     func webSearch() async throws -> WebSearchChoice { throw AgentError.needsUpdate }
     func setWebSearch(_ provider: String) async throws -> WebSearchChoice { throw AgentError.needsUpdate }
+    func siteAccess() async throws -> SiteAccess { throw AgentError.needsUpdate }
+    func setNewSites(_ choice: NewSitesChoice) async throws -> SiteAccess { throw AgentError.needsUpdate }
+    func updateAccess() async throws -> SiteAccess { throw AgentError.needsUpdate }
     func signIn(_ id: String, method: String, value: String) async throws -> SignInChange { throw AgentError.notAllowed }
     func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus { throw AgentError.notAllowed }
     func submitSignInCode(_ id: String, method: String, code: String) async throws -> SignInStatus { throw AgentError.notAllowed }
@@ -1517,6 +1527,25 @@ public struct AgentClient: AgentService {
 
     public func setWebSearch(_ provider: String) async throws -> WebSearchChoice {
         try await send("PUT", "v1/web-search", body: ["provider": provider])
+    }
+
+    // MARK: What Kip may reach
+
+    public func siteAccess() async throws -> SiteAccess {
+        do {
+            return try await get("v1/access")
+        } catch AgentError.server(404, _) {
+            throw AgentError.needsUpdate
+        }
+    }
+
+    public func setNewSites(_ choice: NewSitesChoice) async throws -> SiteAccess {
+        try await send("PUT", "v1/access/new-sites", body: ["choice": choice.rawValue])
+    }
+
+    public func updateAccess() async throws -> SiteAccess {
+        struct Nothing: Encodable {}
+        return try await send("POST", "v1/access/update", body: Nothing())
     }
 
     /// Trades a one-time code from your Mac's QR code for this device's own token, and returns

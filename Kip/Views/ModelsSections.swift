@@ -418,7 +418,6 @@ struct ModelKeysSection: View {
 struct ModelKeySheet: View {
     @Environment(ChatStore.self) private var store
     @Environment(LocalServicesController.self) private var services: LocalServicesController?
-    @Environment(DoctorController.self) private var doctor: DoctorController?
     @Environment(\.dismiss) private var dismiss
 
     /// The services to choose between, when it wasn't settled before the window opened.
@@ -527,14 +526,8 @@ struct ModelKeySheet: View {
                 warning = try await store.saveModelKey(key.id, value: typed).warning
                 value = ""
                 saved = true
-                // A Mac set up by an earlier Kip may turn some of its models down.
-                if key.usedFor == .search {
-                    await doctor?.allowWebSearch()
-                } else {
-                    await doctor?.allowNewModels()
-                    // Straight back to the name field, unless there is something to read.
-                    if forFamily, warning == nil { dismiss() }
-                }
+                // Straight back to the name field, unless there is something to read.
+                if key.usedFor != .search, forFamily, warning == nil { dismiss() }
             } catch {
                 problem = Self.words(for: error)
             }

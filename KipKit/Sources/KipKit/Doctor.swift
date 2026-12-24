@@ -361,9 +361,16 @@ public struct DoctorInputs: Equatable, Sendable {
     public var agents: [Agent]
     /// Services Kip is restarting by itself right now.
     public var autoRepairing: Bool
-    /// What Kip's own settings on this Mac could turn on, as the sandbox names it
-    /// (`github`, `tavily`, `mcp`…). Empty when they're up to date.
+    /// What Kip's assistant on this Mac could be allowed to use, as the sandbox names it
+    /// (`github`, `tavily`, `mcp`…). Empty when it's up to date.
     public var settingsUpdate: [String]
+    /// Services with a saved key that a settings file on this Mac keeps off. Kip never changes
+    /// that file.
+    public var settingsBlocked: [String]
+    /// That file also blocks every website it doesn't list, and no choice in Kip says otherwise.
+    public var newSitesBlocked: Bool
+    /// The workspace is too old for Kip to let its assistant use anything new.
+    public var workspaceOutdated: Bool
     /// Kip on the Mac is connected to the assistant on this Mac: nil when that doesn't apply
     /// (it isn't running, or Kip is paired with another Mac).
     public var thisMacConnected: Bool?
@@ -386,6 +393,9 @@ public struct DoctorInputs: Equatable, Sendable {
         agents: [Agent] = [],
         autoRepairing: Bool = false,
         settingsUpdate: [String] = [],
+        settingsBlocked: [String] = [],
+        newSitesBlocked: Bool = false,
+        workspaceOutdated: Bool = false,
         thisMacConnected: Bool? = nil,
         connectionProblem: String? = nil,
         agentsLeftOut: [String] = [],
@@ -401,6 +411,9 @@ public struct DoctorInputs: Equatable, Sendable {
         self.agents = agents
         self.autoRepairing = autoRepairing
         self.settingsUpdate = settingsUpdate
+        self.settingsBlocked = settingsBlocked
+        self.newSitesBlocked = newSitesBlocked
+        self.workspaceOutdated = workspaceOutdated
         self.thisMacConnected = thisMacConnected
         self.connectionProblem = connectionProblem
         self.agentsLeftOut = agentsLeftOut
@@ -488,6 +501,7 @@ public enum KipDoctor {
         if let settings = settingsCheck(inputs.settingsUpdate) {
             checks.append(settings)
         }
+        checks.append(contentsOf: keptOffChecks(inputs))
         checks.append(contentsOf: agentChecks(inputs.agents, defaultModelNeeds: inputs.defaultModelNeedsSignIn))
         checks.append(networkCheck(inputs.network))
         return DoctorReport(checks: checks, checkedAt: date)
@@ -662,13 +676,61 @@ public enum KipDoctor {
         let what = joined(features(for: providers))
         return DoctorCheck(
             id: "settings", title: "Kip\u{2019}s settings", status: .notice, summary: "Update available",
-            explanation: "This Mac was set up before Kip\u{2019}s assistant could use \(what). Updating turns them on and keeps any changes you made.",
+            explanation: "This Mac was set up before Kip\u{2019}s assistant could use \(what). Updating lets it. A settings file you wrote yourself stays as it is.",
             fix: DoctorFix(
                 action: .updateSettings, label: "Update", needsApproval: true,
-                approvalMessage: "Kip will update its own settings on your Mac so its assistant can use \(what), then restart its background services. Your limits stay as they are.",
+                approvalMessage: "Kip will let its assistant on your Mac use \(what). Your limits and any settings file you wrote yourself stay as they are.",
                 remote: true
             )
         )
+    }
+
+    /// What Update can't bring, because it isn't Kip's to change, and what the person can do.
+    private static func keptOffChecks(_ inputs: DoctorInputs) -> [DoctorCheck] {
+        var checks: [DoctorCheck] = []
+        if inputs.workspaceOutdated {
+            checks.append(DoctorCheck(
+                id: "workspace-old", title: "Kip\u{2019}s settings", status: .notice, summary: "Can\u{2019}t be updated",
+                explanation: "The workspace running on this Mac is older than Kip, so Kip can\u{2019}t turn on newer features such as web search. Update Kip, then open it again."
+            ))
+        }
+        if !inputs.settingsBlocked.isEmpty {
+            let names = joined(inputs.settingsBlocked.map(serviceName(for:)))
+            let one = inputs.settingsBlocked.count == 1
+            let search = inputs.settingsBlocked.contains { ["tavily", "exa", "brave"].contains($0) }
+            let instead = search ? ", or choose another service under Web Search in Settings \u{203A} Connections" : ""
+            checks.append(DoctorCheck(
+                id: "settings-blocked", title: "Blocked services", status: .notice,
+                summary: "\(names) \(one ? "is" : "are") blocked",
+                explanation: "A rule in your own settings file on this Mac blocks \(names). Kip never changes that file. Take the rule out to use \(one ? "it" : "them")\(instead)."
+            ))
+        }
+        if inputs.newSitesBlocked {
+            checks.append(DoctorCheck(
+                id: "new-sites", title: "New websites", status: .notice, summary: "Blocked",
+                explanation: "Your own settings file on this Mac blocks every website it doesn\u{2019}t list, so Kip can\u{2019}t open new ones or ask you about them. To change that, choose Ask About New Sites or Open Any Site in Settings \u{203A} Connections on this Mac."
+            ))
+        }
+        return checks
+    }
+
+    /// What people call a service.
+    static func serviceName(for id: String) -> String {
+        switch id {
+        case "tavily": return "Tavily"
+        case "exa": return "Exa"
+        case "brave": return "Brave Search"
+        case "github": return "GitHub"
+        case "google": return "Google"
+        case "mcp": return "Connectors"
+        case "anthropic": return "Anthropic"
+        case "openai": return "OpenAI"
+        case "openrouter": return "OpenRouter"
+        case "xai": return "xAI"
+        case "groq": return "Groq"
+        case "gemini": return "Gemini"
+        default: return id
+        }
     }
 
     private static func joined(_ words: [String]) -> String {

@@ -893,6 +893,10 @@ public struct DemoAgent: AgentService {
 
     public func webSearch() async throws -> WebSearchChoice { WebSearchChoice(provider: "tavily") }
 
+    public func siteAccess() async throws -> SiteAccess { SiteAccess(newSites: .ask) }
+
+    public func setNewSites(_ choice: NewSitesChoice) async throws -> SiteAccess { SiteAccess(newSites: choice) }
+
     public func setWebSearch(_ provider: String) async throws -> WebSearchChoice { WebSearchChoice(provider: provider) }
 
     public func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus {
