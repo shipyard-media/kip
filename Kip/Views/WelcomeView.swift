@@ -39,6 +39,11 @@ struct WelcomeView: View {
                 }
                 .multilineTextAlignment(.center)
 
+                if store.needsSomethingToAnswer {
+                    NeedsAModelCard()
+                        .frame(maxWidth: 440)
+                }
+
                 if let away {
                     AwayCard(news: away, greets: false)
                         .frame(maxWidth: 440)

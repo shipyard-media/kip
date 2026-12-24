@@ -450,6 +450,14 @@ public struct ModelList: Decodable, Hashable, Sendable {
     /// Optional summary of subscription coding agents.
     public var subscriptionAgents: [SubscriptionAgentSummary]
 
+    /// No model here can answer, and nobody has chosen one: Kip needs a plan, a key, or a model
+    /// running on the Mac (kip#184). A chosen model that can't answer has words of its own, such
+    /// as Sign In. An older agent calls every local model available, so this stays false there.
+    public var nothingAnswers: Bool {
+        guard let defaultModel, defaultModel.kind == .local else { return false }
+        return !models.contains(where: \.effectiveAvailable)
+    }
+
     enum CodingKeys: String, CodingKey {
         case models = "aliases"
         case defaultAlias = "default"

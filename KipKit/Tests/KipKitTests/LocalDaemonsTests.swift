@@ -1194,6 +1194,48 @@ final class LocalDaemonsTests: XCTestCase {
         await manager.stopAll()
     }
 
+    /// The first start on a Mac downloads what the workspace is built from, which takes longer
+    /// than an ordinary start may. Kip waits for it, and only for the one it started (exeat#76).
+    @MainActor
+    func testFirstStartWaitsWhileTheWorkspaceIsBeingBuilt() async throws {
+        for (own, started) in [(true, true), (false, false)] {
+            let root = try makeTempDir()
+            let bundle = try makeBundledHelpers(in: root)
+            let probe = FakeHealthProbe()
+            let launcher = FakeLauncher()
+            launcher.healthProbe = probe
+            launcher.neverHealthyKinds = [.exeat]
+            let cfg = makeTestConfig(root: root)
+            let marker = cfg.exeatPreparingURL
+            launcher.onLaunchHook = { kind, handle, _ in
+                guard kind == .exeat else { return }
+                try? FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let pid = own ? handle.processIdentifier : handle.processIdentifier + 1000
+                try? "\(pid)".write(to: marker, atomically: true, encoding: .utf8)
+                // Three times as long as an ordinary start may take (makeTestConfig).
+                Task {
+                    try? await Task.sleep(for: .milliseconds(900))
+                    try? FileManager.default.removeItem(at: marker)
+                    if handle.isRunning { probe.setHealthy(.exeat, true) }
+                }
+            }
+            let manager = LocalDaemonManager(
+                configuration: cfg,
+                locator: DaemonBinaryLocator(bundleURL: bundle, homeDirectory: root, environment: ["PATH": ""]),
+                healthProbe: probe,
+                launcher: launcher
+            )
+            await manager.startAll()
+            if started {
+                XCTAssertEqual(manager.states[.exeat], .running(ownership: .managed))
+                XCTAssertEqual(launcher.launchCount(for: .exeat), 1)
+            } else {
+                XCTAssertEqual(manager.states[.exeat]?.hasProblem, true, "a file left by another one says nothing about this one")
+            }
+            await manager.stopAll()
+        }
+    }
+
     func testMusterbookCommandMatchingUsesWholeTokens() {
         XCTAssertTrue(LiveDaemonProcessInspector.commandLine("/opt/homebrew/bin/musterbook watch", matches: ["musterbook", "watch"]))
         XCTAssertTrue(LiveDaemonProcessInspector.commandLine("musterbook --root /Users/example/Musterbook watch", matches: ["musterbook", "watch"]))

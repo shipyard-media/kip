@@ -306,6 +306,9 @@ public struct DaemonConfiguration: Sendable {
     public let planloopSocket: URL?
     public let runtimeDir: URL
     public let healthTimeout: Duration
+    /// The longest a first start may take while the workspace says it's still building what it
+    /// needs. That is a download, so it takes minutes on a slow connection (exeat#76).
+    public let firstStartTimeout: Duration
     public let healthPollInterval: Duration
     public let processSettleDelay: Duration
     public let preflightTimeout: Duration
@@ -332,7 +335,8 @@ public struct DaemonConfiguration: Sendable {
         maxRestartAttempts: Int = 5,
         restartBackoffBase: Duration = .seconds(1),
         maxRestartBackoff: Duration = .seconds(30),
-        stabilityWindow: Duration = .seconds(30)
+        stabilityWindow: Duration = .seconds(30),
+        firstStartTimeout: Duration = .seconds(20 * 60)
     ) {
         self.exeatStateDir = exeatStateDir
         self.exeatHealthURL = exeatHealthURL
@@ -346,6 +350,7 @@ public struct DaemonConfiguration: Sendable {
         self.planloopSocket = planloopSocket
         self.runtimeDir = runtimeDir
         self.healthTimeout = healthTimeout
+        self.firstStartTimeout = firstStartTimeout
         self.healthPollInterval = healthPollInterval
         self.processSettleDelay = processSettleDelay
         self.preflightTimeout = preflightTimeout
@@ -391,6 +396,12 @@ public struct DaemonConfiguration: Sendable {
             planloopSocket: planloopSocket,
             runtimeDir: runtimeDir
         )
+    }
+
+    /// There while the workspace builds what it needs before it can answer; holds the process id
+    /// of the one building.
+    public var exeatPreparingURL: URL {
+        exeatStateDir.appendingPathComponent("preparing", isDirectory: false)
     }
 
     public var exeatSocketURL: URL {
@@ -1428,8 +1439,15 @@ public final class LocalDaemonManager {
         }
 
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: configuration.healthTimeout)
+        let started = clock.now
+        var deadline = started.advanced(by: configuration.healthTimeout)
         while clock.now < deadline {
+            // Its first start on a Mac isn't stuck, only busy: the time to answer counts from
+            // when it's done.
+            if kind == .exeat, clock.now < started.advanced(by: configuration.firstStartTimeout),
+               LiveDaemonHealthProbe.readPID(from: configuration.exeatPreparingURL) == handle.processIdentifier {
+                deadline = clock.now.advanced(by: configuration.healthTimeout)
+            }
             if !isCurrentGeneration(generation) || activeLaunches[kind]?.id != launchID || !handle.isRunning {
                 return false
             }

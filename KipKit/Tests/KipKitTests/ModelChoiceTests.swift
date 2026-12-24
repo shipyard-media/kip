@@ -631,4 +631,19 @@ extension ModelChoiceTests {
         XCTAssertNil(list.model("agent/grok/grok-build")?.signInAgentID)
         XCTAssertNil(list.model("local/qwen")?.signInAgentID)
     }
+
+    func testNothingAnswersOnlyBeforeAnyoneChose() {
+        func list(default alias: String, _ models: AgentModel...) -> ModelList {
+            ModelList(models: models, defaultAlias: alias)
+        }
+        let stopped = AgentModel(alias: "local/coder", name: "qwen2.5-coder:7b", available: false, kind: .local)
+        let running = AgentModel(alias: "local/chat", name: "Qwen", available: true, kind: .local)
+        let signedOut = AgentModel(alias: "agent/claude", name: "Claude", available: false, needs: "sign_in", kind: .subscription, agent: "claude")
+
+        XCTAssertTrue(list(default: "local/coder", stopped, signedOut).nothingAnswers)
+        XCTAssertFalse(list(default: "local/coder", stopped, running).nothingAnswers)
+        // A plan someone chose says Sign In instead, also while the Mac is still starting.
+        XCTAssertFalse(list(default: "agent/claude", stopped, signedOut).nothingAnswers)
+        XCTAssertFalse(ModelList(models: [], defaultAlias: nil).nothingAnswers, "not loaded yet")
+    }
 }

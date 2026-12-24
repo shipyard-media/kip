@@ -325,6 +325,12 @@ public final class ChatStore {
         return !me.isOwner && me.canChat == false
     }
 
+    /// Your own Kip has nothing to answer with yet, so it says what it needs before a message
+    /// fails (kip#184).
+    public var needsSomethingToAnswer: Bool {
+        isConnected && isMacOwner && canChooseModels && modelList.nothingAnswers
+    }
+
     /// How the plans and keys stand together, for the sentences in Settings.
     public func plansAndKeys(agents: CodingAgentList?) -> PlansAndKeys {
         PlansAndKeys(

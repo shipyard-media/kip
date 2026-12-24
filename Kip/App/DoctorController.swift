@@ -158,6 +158,7 @@ final class DoctorController {
            let list = try? await store.codingAgents() {
             inputs.agents = DoctorInputs.Agent.from(list.agents)
             inputs.defaultModelNeedsSignIn = store.defaultModel?.signInAgentID
+            inputs.nothingAnswers = store.needsSomethingToAnswer
         }
         if !services.isDemo, let store, store.persistsAddress, services.localAgentRunning {
             if let url = store.address?.url {
@@ -361,8 +362,9 @@ final class DoctorController {
         case .buildWorkspace:
             return await buildWorkspace() ? "Kip\u{2019}s workspace is set up." : Self.buildFailed
         case .signInAgent:
-            // A plan is signed in under Models; a coding tool with no plan of its own, under Coding.
-            navigator?.settingsTab = ModelPlan.plan(fix.target) == nil ? .coding : .models
+            // A plan is signed in under Models; a coding tool with no plan of its own, under
+            // Coding. With no target, Kip has nothing to answer with, which is for Models too.
+            navigator?.settingsTab = fix.target != nil && ModelPlan.plan(fix.target) == nil ? .coding : .models
             return nil
         case .reinstallAgent:
             guard let store, let target = fix.target else { return nil }

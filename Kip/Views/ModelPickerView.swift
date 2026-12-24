@@ -10,9 +10,9 @@ struct ModelPickerPresenter: ViewModifier {
         var id: String { agent }
     }
 
-    @Environment(ChatStore.self) private var store
     @State private var signingInTarget: SignInTarget?
     #endif
+    @Environment(ChatStore.self) private var store
 
     @Binding var isPresented: Bool
     let models: [AgentModel]
@@ -27,8 +27,13 @@ struct ModelPickerPresenter: ViewModifier {
     func body(content: Content) -> some View {
         content
         .onChange(of: isPresented) { _, shown in
-            // Each time it opens, it starts with every model again.
-            if !shown { searchText = "" }
+            if shown {
+                // A model on the Mac comes and goes with the app that runs it.
+                Task { await store.refreshModels() }
+            } else {
+                // Each time it opens, it starts with every model again.
+                searchText = ""
+            }
         }
         #if os(macOS)
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {

@@ -374,6 +374,8 @@ public struct DoctorInputs: Equatable, Sendable {
     public var agentsLeftOut: [String]
     /// The agent whose subscription the default model runs on, when it isn't signed in.
     public var defaultModelNeedsSignIn: String?
+    /// No model can answer, and nobody has chosen one yet.
+    public var nothingAnswers: Bool
 
     public init(
         services: LocalServicesStatus,
@@ -389,7 +391,8 @@ public struct DoctorInputs: Equatable, Sendable {
         thisMacConnected: Bool? = nil,
         connectionProblem: String? = nil,
         agentsLeftOut: [String] = [],
-        defaultModelNeedsSignIn: String? = nil
+        defaultModelNeedsSignIn: String? = nil,
+        nothingAnswers: Bool = false
     ) {
         self.services = services
         self.missingParts = missingParts
@@ -405,6 +408,7 @@ public struct DoctorInputs: Equatable, Sendable {
         self.connectionProblem = connectionProblem
         self.agentsLeftOut = agentsLeftOut
         self.defaultModelNeedsSignIn = defaultModelNeedsSignIn
+        self.nothingAnswers = nothingAnswers
     }
 }
 
@@ -487,6 +491,13 @@ public enum KipDoctor {
         }
         if let settings = settingsCheck(inputs.settingsUpdate) {
             checks.append(settings)
+        }
+        if inputs.nothingAnswers {
+            checks.append(DoctorCheck(
+                id: "model", title: "Model", status: .problem, summary: "Nothing to answer with",
+                explanation: "Kip needs a plan you already pay for, such as Claude, or an API key. A model that runs on this Mac works too, while the app that runs it is open.",
+                fix: DoctorFix(action: .signInAgent, label: "Choose\u{2026}")
+            ))
         }
         checks.append(contentsOf: agentChecks(inputs.agents, defaultModelNeeds: inputs.defaultModelNeedsSignIn))
         checks.append(networkCheck(inputs.network))

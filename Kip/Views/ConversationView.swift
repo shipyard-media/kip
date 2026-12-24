@@ -510,6 +510,9 @@ struct ConversationView: View {
             if !store.isMacOwner, AgentWords.needsTheMac(error) {
                 KipCantAnswerCard(conv: conv)
                     .padding(.vertical, 6)
+            } else if store.needsSomethingToAnswer {
+                NeedsAModelCard()
+                    .padding(.vertical, 6)
             } else {
                 RunErrorCard(error: error, conv: conv)
                     .padding(.vertical, 6)

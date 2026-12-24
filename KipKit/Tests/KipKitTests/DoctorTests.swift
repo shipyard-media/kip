@@ -209,6 +209,16 @@ final class DoctorTests: XCTestCase {
         assertPlain(needed)
     }
 
+    func testNothingToAnswerWith() {
+        XCTAssertNil(KipDoctor.evaluate(DoctorInputs(services: .allRunning)).checks.first { $0.id == "model" })
+        let report = KipDoctor.evaluate(DoctorInputs(services: .allRunning, nothingAnswers: true))
+        let model = report.checks.first { $0.id == "model" }!
+        XCTAssertEqual(model.status, .problem)
+        XCTAssertEqual(model.fix?.action, .signInAgent)
+        XCTAssertNil(model.fix?.target)
+        assertPlain(report)
+    }
+
     func testPrivateNetworkNotUsedIsFine() {
         let report = KipDoctor.evaluate(DoctorInputs(services: .allRunning))
         let network = report.checks.first { $0.id == "network" }!
