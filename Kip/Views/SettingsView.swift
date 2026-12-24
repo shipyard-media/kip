@@ -173,7 +173,8 @@ struct SettingsView: View {
                 }
             }
             // Wide enough for all nine tabs, so none hides behind the toolbar's >> menu.
-            .frame(width: 660, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
+            // Tall enough that a fresh Models page (no plan, no key) shows its API Keys row whole.
+            .frame(width: 660, height: min(560, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
         } else {
             Form {
                 if services.canRunAgent {
