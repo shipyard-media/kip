@@ -3,6 +3,15 @@
 <plist version="1.0">
 <dict>
 	<!-- Added to the generated Info.plist (GENERATE_INFOPLIST_FILE). -->
+	<!-- Where notices for a closed iPhone go (Kip/App/CloudNotices.swift). Empty, and off, unless
+	     the build is signed for it: Config/Notices.xcconfig. -->
+	<key>KipCloudContainer</key>
+	<string>$(KIP_ICLOUD_CONTAINER)</string>
+	<!-- iPhone and iPad: wake for a moment when a notice was answered on another device. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<!-- planloopd's listener is plain HTTP on a home network or a tailnet (Tailscale encrypts

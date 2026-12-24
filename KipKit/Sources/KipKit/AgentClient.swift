@@ -252,6 +252,8 @@ public protocol AgentService: Sendable {
     func lastLooked() async throws -> Date?
     /// You looked just now.
     func look() async throws
+    /// This device has the conversation on screen, so your others needn't notify you about it.
+    func seen(_ conv: String) async throws
 
     // What the agent made (see `AgentPreview`).
 
@@ -448,6 +450,7 @@ public extension AgentService {
     func made(before: String?) async throws -> MadePage { throw AgentError.needsUpdate }
     func lastLooked() async throws -> Date? { throw AgentError.needsUpdate }
     func look() async throws { throw AgentError.needsUpdate }
+    func seen(_ conv: String) async throws { throw AgentError.needsUpdate }
     func models() async throws -> ModelList { ModelList(models: [], defaultAlias: nil) }
     func setDefaultModel(_ alias: String?) async throws { throw AgentError.notAllowed }
     func setModel(_ alias: String?, for conv: String) async throws { throw AgentError.notAllowed }
@@ -940,6 +943,10 @@ public struct AgentClient: AgentService {
 
     public func look() async throws {
         try await sendWithoutBody("PUT", "v1/looked")
+    }
+
+    public func seen(_ conv: String) async throws {
+        try await sendWithoutBody("PUT", "v1/conversations/\(Self.segment(conv))/seen")
     }
 
     public func cancelScheduled(_ id: String) async throws {

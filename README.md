@@ -85,7 +85,28 @@ The microphone in the message field turns what you say into text as you speak. N
 
 Ask Kip to remind you of something, or to do something later or on a schedule ("every weekday at 8:30 remind me to stand up", "every morning at 7, check the weather"). The agent on your Mac keeps them (`GET /v1/schedule`) and fires them itself, so they go off with Kip closed: a reminder is written into its conversation, and a task posts its request there as a new message marked **Scheduled**. Each one shows as a card in the conversation with **Cancel**, and **Settings › Reminders** lists them all.
 
-Notifications are local, with no push server or Apple setup: each device puts every upcoming time on its own clock (`UNTimeIntervalNotificationTrigger`, up to 60 at once) and keeps that list in step with the Mac's whenever it hears of a change (`Kip/App/Notifications.swift`). So a reminder rings on the iPhone even when it can't reach the Mac. The cost is that one cancelled on another device while this one was closed can still ring here once. Kip never asks for notifications out of the blue: the first reminder's card says why and offers **Turn On Notifications** and **Not Now**, and only that tap brings up the system's question. With notifications off in Settings, the card says so and offers **Open Settings**.
+Notifications for reminders are local, with no push server or Apple setup: each device puts every upcoming time on its own clock (`UNTimeIntervalNotificationTrigger`, up to 60 at once) and keeps that list in step with the Mac's whenever it hears of a change (`Kip/App/Notifications.swift`). So a reminder rings on the iPhone even when it can't reach the Mac. The cost is that one cancelled on another device while this one was closed can still ring here once. Kip never asks for notifications out of the blue: the first reminder's card says why and offers **Turn On Notifications** and **Not Now**, and only that tap brings up the system's question. With notifications off in Settings, the card says so and offers **Open Settings**.
+
+## Notifications when Kip needs you
+
+A closed iPhone or iPad gets a notification when the agent needs your OK, asks a question, is done or couldn't finish. There is no server: Kip on the Mac writes a small record into its own part of your iCloud (CloudKit, the private database), and the iPhone has asked iCloud to show a notification for each new one.
+
+- **What it says:** only what kind of news it is ("Kip would like your OK"), never a conversation's name or words, so nothing private is on a lock screen or passes through Apple. The record's name holds the conversation's id, which a tap opens.
+- **When:** once for each request and each finished run, after a few seconds. A device that has the conversation on screen says so in that time (`PUT /v1/conversations/{id}/seen`), and then nothing rings. On the Mac that counts only while somebody is using it. Answering or opening it anywhere takes the record out again, which clears the notification on the other devices. iOS doesn't pass that on to an app you closed in the app switcher, so there it goes when Kip opens.
+- **Who it works for:** each person who has Kip open on a Mac, and an iPhone or iPad with the same Apple Account in iCloud. Someone in a family who only has an iPhone isn't covered.
+- **Code:** `KipKit/Sources/KipKit/Notices.swift` decides (`NoticeDesk`), `Kip/App/CloudNotices.swift` is the iCloud part, and `Kip/App/DeviceNotices.swift` connects them to the app.
+
+It's off unless the build is signed for iCloud, because macOS won't open an app that asks for it without that. To turn it on, once:
+
+1. In your Apple developer account, under Certificates, Identifiers & Profiles, make an iCloud container. Kip's is `iCloud.media.shipyard.kip`; with another account, choose your own and put it in `Config/Notices.xcconfig`. A container can't be deleted.
+2. The Mac app and the iPhone app may have different app IDs. Open each one there, turn on iCloud with CloudKit and choose that same container. The iPhone's also needs Push Notifications.
+3. Build with `KIP_NOTIFICATIONS=1 scripts/run-latest.sh` (it remembers), or add `#include "Notices.xcconfig"` to the end of `Config/Signing.local.xcconfig`. The Mac app needs a provisioning profile that names the Mac, which Xcode makes.
+
+iCloud has two sides, Development and Production, and a notification only reaches a device on the side it was sent from. Builds you sign yourself use Development, which learns the record by itself. TestFlight and App Store copies always use Production, so to reach those:
+
+1. Run a Development build on both devices first, so the record and both subscriptions exist.
+2. In CloudKit Console choose Deploy Schema Changes, even if it lists none.
+3. Build the Mac app with `KIP_NOTIFICATIONS=production scripts/run-latest.sh`, or add `KIP_ICLOUD_ENVIRONMENT = Production` after the include. That moves the iPhones it installs to over Wi-Fi as well, so every device is on the same side.
 
 ## Contacts, Notes and Reminders
 

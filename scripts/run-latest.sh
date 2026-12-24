@@ -28,6 +28,9 @@
 #   KIP_LATEST_DIR    where the checkouts and caches live (default ~/.kip-latest)
 #   KIP_TEAM          the Apple team to sign with, when the installed Kip doesn't show one
 #   KIP_DEVICE        install only on this iPhone or iPad (its name or UDID)
+#   KIP_NOTIFICATIONS 1 builds Kip with notifications for a closed iPhone, 0 without; remembered.
+#                     production does it on the side of iCloud that TestFlight copies use.
+#                     Needs the iCloud container in Config/Notices.xcconfig (see the README)
 #
 # It never signs in to anything, never reads or changes Kip's sign-ins or keys, and never
 # installs developer tools: when one is missing it says what to install and stops.
@@ -45,7 +48,7 @@ main() {
       --no-open) no_open=1 ;;
       --no-tools-image) no_tools_image=1 ;;
       --status) status_only=1 ;;
-      -h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+      -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
       *) die "Unknown option $arg (try --help)" ;;
     esac
   done
@@ -122,10 +125,13 @@ main() {
   write_signing_config
   (cd "$kip" && xcodegen generate --quiet)
   local derived="$ROOT/DerivedData"
+  # With iCloud in it, the Mac app needs a provisioning profile that names this Mac.
+  local register_mac=()
+  [ "${WITH_NOTICES:-0}" = 1 ] && register_mac=(-allowProvisioningDeviceRegistration)
   KIP_BUNDLE_DAEMONS_DIR="$helpers" run_quiet "$ROOT/logs/xcodebuild-mac.log" \
     xcodebuild -project "$kip/Kip.xcodeproj" -scheme Kip -configuration Release \
       -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$derived" \
-      -allowProvisioningUpdates ONLY_ACTIVE_ARCH=YES build
+      -allowProvisioningUpdates ${register_mac[@]+"${register_mac[@]}"} ONLY_ACTIVE_ARCH=YES build
   local built="$derived/Build/Products/Release/Kip.app"
   local helper
   for helper in exeat musterbook planloopd; do
@@ -351,6 +357,20 @@ ENABLE_HARDENED_RUNTIME = YES
 EOF
   SIGNED_WITH_TEAM=1
   note "Signing with team $team"
+  case "${KIP_NOTIFICATIONS:-}" in
+    1) : > "$ROOT/notifications-on" ;;
+    production) echo production > "$ROOT/notifications-on" ;;
+    0) rm -f "$ROOT/notifications-on" ;;
+  esac
+  WITH_NOTICES=0
+  if [ -f "$ROOT/notifications-on" ]; then
+    echo '#include "Notices.xcconfig"' >> "$config"
+    if grep -qx production "$ROOT/notifications-on"; then
+      echo 'KIP_ICLOUD_ENVIRONMENT = Production' >> "$config"
+    fi
+    WITH_NOTICES=1
+    note "With notifications for a closed iPhone or iPad (KIP_NOTIFICATIONS=0 turns them off)"
+  fi
 }
 
 install_app() {
