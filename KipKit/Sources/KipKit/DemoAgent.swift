@@ -314,6 +314,17 @@ public struct DemoAgent: AgentService {
             ]
         default:
             lines = [
+                (.user, "run_demo_gift", "A present for Mom and Dad, around $150?", 60 * 27),
+                (.assistant, "run_demo_gift", """
+                I'd take the pottery class: it's something to do together, and it's within ~$150.
+
+                ### Together
+                - \u{1F3A8} **[Pottery class](https://example.com/pottery)** \u{00B7} ~$140 \u{00B7} an evening for two
+                - \u{1F37D}\u{FE0F} **Dinner on the pier** \u{00B7} ~$120 \u{00B7} if they'd rather go out
+
+                ### One each
+                - \u{1F4DA} **A book and a scarf** \u{00B7} ~$90 \u{00B7} something to unwrap
+                """, 60 * 27 - 1),
                 (.user, "run_demo_0", "Pack list for the camping trip", 60 * 26 + 10),
                 (.assistant, "run_demo_0", """
                 Here's a start.

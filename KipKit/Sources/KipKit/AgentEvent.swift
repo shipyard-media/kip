@@ -5,7 +5,8 @@ public enum AgentEvent: Sendable, Equatable {
     /// A run started, changed state or ended.
     case run(RunInfo)
     /// Part of an assistant reply segment (`delta`), or the finished text that closes one segment (`content`).
-    case message(conv: String, run: String, delta: String?, content: String?, segment: Int? = nil)
+    /// `opening`: it only says what the agent is about to do, before long work.
+    case message(conv: String, run: String, delta: String?, content: String?, segment: Int? = nil, opening: Bool = false)
     /// A user message written to the conversation trace when a run starts (including a queued run promoted to running).
     case userMessage(
         conv: String,
@@ -63,7 +64,7 @@ public enum AgentEvent: Sendable, Equatable {
     /// The agent sent you a picture, video or file, with a line about it.
     case file(conv: String, run: String?, tc: String?, text: String, attachments: [Attachment])
     /// The agent sent you a note mid-run.
-    case notify(conv: String?, run: String?, message: String)
+    case notify(conv: String?, run: String?, message: String, opening: Bool = false)
     /// The steps the agent is working through changed.
     case plan(conv: String, run: String?, plan: AgentPlan)
     /// The agent put something it made in front of you: a page, a picture, a document.
@@ -127,6 +128,7 @@ public enum AgentEvent: Sendable, Equatable {
         var role: String?
         var delta: String?
         var content: String?
+        var opening: Lenient<Bool>?
         var tool: String?
         var state: String?
         var ok: Bool?
@@ -214,7 +216,8 @@ public enum AgentEvent: Sendable, Equatable {
             guard let conv = raw.conv, let run = raw.run?.id else { return nil }
             switch raw.role ?? "assistant" {
             case "assistant":
-                return .message(conv: conv, run: run, delta: raw.delta, content: raw.content, segment: raw.segment?.value)
+                return .message(conv: conv, run: run, delta: raw.delta, content: raw.content, segment: raw.segment?.value,
+                                opening: raw.opening?.value ?? false)
             case "user":
                 let clientMessageID = raw.client_message_id?.value.flatMap { $0.isEmpty ? nil : $0 }
                 let steerID = raw.steer_id?.value.flatMap { $0.isEmpty ? nil : $0 }
@@ -308,7 +311,7 @@ public enum AgentEvent: Sendable, Equatable {
             return .file(conv: conv, run: raw.run?.id, tc: raw.tc, text: raw.content ?? "", attachments: attachments)
         case "notify":
             guard let m = raw.message else { return nil }
-            return .notify(conv: raw.conv, run: raw.run?.id, message: m)
+            return .notify(conv: raw.conv, run: raw.run?.id, message: m, opening: raw.opening?.value ?? false)
         case "preview":
             guard let conv = raw.conv, var p = raw.preview?.value else { return nil }
             if p.run == nil { p.run = raw.run?.id }

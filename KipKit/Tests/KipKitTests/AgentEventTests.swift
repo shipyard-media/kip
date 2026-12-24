@@ -34,6 +34,10 @@ final class AgentEventTests: XCTestCase {
             .message(conv: "c", run: "r", delta: nil, content: "Hi there")
         )
         XCTAssertEqual(
+            AgentEvent.decode(#"{"type":"message","conv":"c","run":"r","role":"assistant","content":"I'll look into that.","opening":true}"#),
+            .message(conv: "c", run: "r", delta: nil, content: "I'll look into that.", opening: true)
+        )
+        XCTAssertEqual(
             AgentEvent.decode(#"{"type":"message","conv":"c","run":"r","role":"assistant","content":"Hi there","segment":1}"#),
             .message(conv: "c", run: "r", delta: nil, content: "Hi there", segment: 1)
         )

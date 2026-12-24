@@ -152,6 +152,8 @@ public final class ChatStore {
     public private(set) var searchKeys: [ModelKey]?
     /// The one it looks things up with, by id.
     public private(set) var searchService: String?
+    /// Whether web search works (`WebSearchChoice.state`), once something asked for it.
+    public private(set) var searchState: String?
     /// Switch cards the agent offered, by conversation, until you tap Switch or Not Now.
     public private(set) var modelOffers: [String: [ModelOffer]] = [:]
     /// Conversations where coding work started on a Mac with no coding tool, until answered.
@@ -418,6 +420,7 @@ public final class ChatStore {
         family = KipFamily(people: [])
         take(keys: nil)
         searchService = nil
+        searchState = nil
         modelList = ModelList(models: [], defaultAlias: nil)
         toolClosedMessages = []
         subscriptionAgentRuns = []
@@ -821,6 +824,7 @@ public final class ChatStore {
         let change = try await macService().saveModelKey(id, value: value)
         if let keys = change.keys { take(keys: keys) }
         await loadModels()
+        if searchKeys?.contains(where: { $0.id == id }) == true { await loadSearchState() }
         return change
     }
 
@@ -828,6 +832,7 @@ public final class ChatStore {
         let change = try await macService().removeModelKey(id)
         if let keys = change.keys { take(keys: keys) }
         await loadModels()
+        if searchKeys?.contains(where: { $0.id == id }) == true { await loadSearchState() }
         return change
     }
 
@@ -850,7 +855,9 @@ public final class ChatStore {
             return
         }
         do {
-            searchService = try await service.webSearch().provider
+            let choice = try await service.webSearch()
+            searchService = choice.provider
+            searchState = choice.state
         } catch AgentError.needsUpdate, AgentError.notAllowed {
             searchService = nil
         } catch {
@@ -860,6 +867,13 @@ public final class ChatStore {
 
     public func setSearchService(_ id: String) async throws {
         searchService = try await macService().setWebSearch(id).provider
+        await loadSearchState()
+    }
+
+    /// Only whether search works, which anyone on the Mac may ask.
+    public func loadSearchState() async {
+        guard let service, let choice = try? await service.webSearch() else { return }
+        searchState = choice.state
     }
 
     /// Forgets the token and stops listening.
@@ -891,6 +905,7 @@ public final class ChatStore {
         family = KipFamily(people: [])
         take(keys: nil)
         searchService = nil
+        searchState = nil
         modelList = ModelList(models: [], defaultAlias: nil)
         activeRuns = [:]
         activity = [:]
@@ -3386,8 +3401,14 @@ public final class ChatStore {
                 }
                 bump(run.conv, title: nil)
             }
-        case .message(let conv, let run, let delta, let content, let segment):
+        case .message(let conv, let run, let delta, let content, let segment, let opening):
             receive(conv: conv, run: run, delta: delta, content: content, segment: segment)
+            if opening, let content,
+               let i = messages[conv]?.lastIndex(where: {
+                   $0.run == run && ReplySegments.isReplyText($0) && Self.matchesNormalizedReply($0.text, content)
+               }) {
+                messages[conv]?[i].isOpening = true
+            }
         case .userMessage(let conv, let run, let content, let attachments, let scheduled, let clientMessageID, let disposition, let steered, let steerID, let targetRun):
             receiveUserMessage(
                 conv: conv,
@@ -3482,10 +3503,11 @@ public final class ChatStore {
         case .file(let conv, let run, let tc, let text, let attachments):
             receiveFile(conv: conv, run: run, tc: tc, text: text, attachments: attachments)
             Task { await refreshMade() }
-        case .notify(let conv, let run, let text):
+        case .notify(let conv, let run, let text, let opening):
             guard let conv else { return }
             var list = messages[conv] ?? []
-            let note = ChatMessage(id: "note-\(UUID().uuidString)", role: .assistant, text: text, run: run, date: Date(), kind: .note)
+            var note = ChatMessage(id: "note-\(UUID().uuidString)", role: .assistant, text: text, run: run, date: Date(), kind: .note)
+            note.isOpening = opening
             list.insert(note, at: insertionIndex(for: run, in: list))
             messages[conv] = list
         case .preview(let conv, let preview):

@@ -305,7 +305,7 @@ struct ConversationView: View {
     /// A question still waiting for you shows as its card below, not here. What the agent showed
     /// in a run comes just after its last reply in that run.
     private var rows: [Row] {
-        guard let conv, var messages = store.messages[conv] else { return [] }
+        guard let conv, var messages = store.messages[conv].map(ReplySegments.withoutAnsweredOpenings) else { return [] }
         let waiting = Set(store.approvals(in: conv).map(\.id))
         messages.removeAll { $0.kind == .question && waiting.contains($0.about ?? "") }
         var lastText: [String: Int] = [:]
@@ -361,7 +361,7 @@ struct ConversationView: View {
                 let made = previewAnchors[i] == nil ? [] : cards
                 // Folded from the start, so nothing you were reading goes away when Kip finishes.
                 let folds = message.run.map { lastText[$0] == i } == true && PageCards.foldsReply(cards)
-                rows.append(.message(message, bottomPadding: foot != nil || !made.isEmpty ? 6 : bottomPadding, folds: folds))
+                rows.append(.message(message, bottomPadding: !made.isEmpty ? ReplyLook.cardGap : foot != nil ? 4 : bottomPadding, folds: folds))
                 rows.append(contentsOf: made.map(Row.preview))
             }
             if let foot { rows.append(foot) }
@@ -815,6 +815,7 @@ struct StoppedLine: View {
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 2)
+            .padding(.leading, ReplyLook.inset)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Text("Reply stopped"))
     }

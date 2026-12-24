@@ -218,6 +218,9 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     public var steerID: String?
     public var targetRun: String?
     public var steerState: SteerState?
+    /// Kip's line before long work, which only says what it's about to do (kip#215). It goes
+    /// once the answer is there.
+    public var isOpening = false
 
     public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent,
                 attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil, scheduled: String? = nil,
@@ -338,6 +341,7 @@ public struct ConversationHistory: Decodable, Sendable {
         var steered: Lenient<Bool>?
         var steer_id: Lenient<String>?
         var target_run: Lenient<String>?
+        var opening: Lenient<Bool>?
 
         /// The row as Kip shows it, or nil for a kind this Kip doesn't know.
         func message(in conv: String) -> ChatMessage? {
@@ -385,7 +389,7 @@ public struct ConversationHistory: Decodable, Sendable {
             let clientMessageID = client_message_id?.value.flatMap { $0.isEmpty ? nil : $0 }
             let steerID = steer_id?.value.flatMap { $0.isEmpty ? nil : $0 }
             let targetRun = target_run?.value.flatMap { $0.isEmpty ? nil : $0 }
-            return ChatMessage(
+            var message = ChatMessage(
                 id: "\(conv)#\(seq)",
                 role: role,
                 text: content ?? "",
@@ -401,6 +405,8 @@ public struct ConversationHistory: Decodable, Sendable {
                 targetRun: targetRun,
                 steerState: resolvedSteerState
             )
+            message.isOpening = opening?.value ?? false
+            return message
         }
     }
 

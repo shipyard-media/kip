@@ -306,7 +306,7 @@ final class ChatStoreTests: XCTestCase {
         store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
         store.apply(.message(conv: "c", run: "r", delta: "I'll read through ", content: nil))
         store.apply(.message(conv: "c", run: "r", delta: "this codebase.", content: nil))
-        store.apply(.message(conv: "c", run: "r", delta: nil, content: "I'll read through this codebase."))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "I'll read through this codebase.", opening: true))
         XCTAssertEqual(store.messages["c"]?.map(\.status), [.sent], "the line is done while the work goes on")
         store.apply(.step(conv: "c", WorkStep(id: "t1", run: "r", tool: "files.read", target: "README.md")))
         store.apply(.message(conv: "c", run: "r", delta: "It's a small ", content: nil))
@@ -316,6 +316,7 @@ final class ChatStoreTests: XCTestCase {
 
         let msgs = store.messages["c"] ?? []
         XCTAssertEqual(msgs.map(\.text), ["I'll read through this codebase.", "It's a small web app."])
+        XCTAssertEqual(msgs.map(\.isOpening), [true, false])
         XCTAssertEqual(msgs.map(\.status), [.sent, .sent])
         XCTAssertEqual(store.work(in: "c", run: "r").map(\.role), [.tool])
     }

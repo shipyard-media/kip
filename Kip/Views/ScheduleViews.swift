@@ -308,7 +308,7 @@ struct ReminderLine: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, ReplyLook.inset)
         .accessibilityElement(children: .combine)
     }
 }

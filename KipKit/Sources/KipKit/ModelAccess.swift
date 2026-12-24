@@ -88,7 +88,13 @@ public struct ModelKeyChange: Decodable, Sendable, Equatable {
 public struct WebSearchChoice: Decodable, Sendable, Equatable {
     /// The id of one of the keys used for search, such as "tavily".
     public var provider: String
-    public init(provider: String) { self.provider = provider }
+    /// Whether it works: "on", "no_key", "key_refused", "blocked" or "unavailable". nil from an
+    /// older Mac.
+    public var state: String?
+    public init(provider: String, state: String? = nil) {
+        self.provider = provider
+        self.state = state
+    }
 }
 
 /// A plan a person may already pay for, that Kip can answer with. Each one signs in through the

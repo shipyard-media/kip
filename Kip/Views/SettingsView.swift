@@ -94,6 +94,8 @@ struct SettingsView: View {
             .onChange(of: navigator.pairing) { takePairing() }
     }
 
+    private static let webSearch = "webSearch"
+
     @ViewBuilder
     private var content: some View {
         #if os(macOS)
@@ -146,18 +148,30 @@ struct SettingsView: View {
                         .tabItem { Label("Skills", systemImage: "book") }
                         .tag(SettingsTab.skills)
                 }
-                Form {
-                    // GitHub, Google, Apple and online connectors on this Mac are the owner's.
-                    if store.isMacOwner {
-                        ConnectionsSection(github: $github, signIn: $gitHubSignIn)
-                        AppleConnectionsSection(status: $apple)
-                        ConnectorsSection()
-                        WebSearchSection()
+                ScrollViewReader { proxy in
+                    Form {
+                        // GitHub, Google, Apple and online connectors on this Mac are the owner's.
+                        if store.isMacOwner {
+                            ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                            AppleConnectionsSection(status: $apple)
+                            ConnectorsSection()
+                            WebSearchSection()
+                                .id(Self.webSearch)
+                        }
+                        AllowedSitesSection(sites: $sites)
+                        AllowedSoftwareSection(software: $software)
                     }
-                    AllowedSitesSection(sites: $sites)
-                    AllowedSoftwareSection(software: $software)
+                    .formStyle(.grouped)
+                    .task(id: navigator.showsWebSearch) {
+                        guard navigator.showsWebSearch else { return }
+                        // The sections above it get their rows as your Mac answers.
+                        for pause in [100, 400, 700] {
+                            try? await Task.sleep(for: .milliseconds(pause))
+                            withAnimation { proxy.scrollTo(Self.webSearch, anchor: .top) }
+                        }
+                        navigator.showsWebSearch = false
+                    }
                 }
-                .formStyle(.grouped)
                 .gitHubCodeSheet(signIn: $gitHubSignIn, github: $github)
                 .tabItem { Label("Connections", systemImage: "link") }
                 .tag(SettingsTab.connections)
