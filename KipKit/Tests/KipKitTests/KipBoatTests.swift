@@ -1,10 +1,10 @@
-import AVFoundation
 import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 
-/// Kip's boat shows with no tile behind it (#66), drawn from a transparent one-frame clip. These
-/// check the art itself, and that a conversation has one boat (#174).
+/// Kip's boat shows with no tile behind it (#66), drawn from a transparent picture. These check the
+/// art itself, and that a conversation has one boat (#174). How it moves is in BoatMotionTests.
 @Suite("Kip's boat")
 struct KipBoatTests {
     static let repoRoot = URL(fileURLWithPath: #filePath)
@@ -25,12 +25,10 @@ struct KipBoatTests {
         }
     }
 
-    static func decode(_ name: String, frame: Int) async throws -> Frame {
-        let url = repoRoot.appendingPathComponent("Kip/Resources/Tugboat/\(name).mov")
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        let image = try await generator.image(at: CMTime(value: CMTimeValue(frame), timescale: 24)).image
+    static func decode(_ name: String) throws -> Frame {
+        let url = repoRoot.appendingPathComponent("Kip/Resources/Tugboat/\(name).webp")
+        let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
         let w = image.width, h = image.height
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
         let context = CGContext(
@@ -86,22 +84,22 @@ struct KipBoatTests {
     }
 
     @Test("The transparent still keeps the boat's full brightness, and clear corners")
-    func stillIsBright() async throws {
-        let clip = "kip-still-alpha", frame = 0
-        let f = try await Self.decode(clip, frame: frame)
+    func stillIsBright() throws {
+        let name = "kip-still"
+        let f = try Self.decode(name)
         #expect(f.width == 288 && f.height == 288)
         for (x, y) in [(2, 2), (285, 2), (2, 285), (285, 285)] {
-            #expect(f.rgba(x, y).a == 0, "\(clip) frame \(frame): corner (\(x), \(y)) should be transparent")
+            #expect(f.rgba(x, y).a == 0, "\(name): corner (\(x), \(y)) should be transparent")
         }
         let s = Self.stats(f)
-        #expect(s.opaque > 15_000, "\(clip) frame \(frame): the boat should fill the frame")
-        // Todd's art decodes at about 147-152 mean luminance, with about 30% of the boat bright
-        // (the white cabin and deck). A dimmed or muddy encode falls well below these.
-        #expect(s.meanLuminance > 140, "\(clip) frame \(frame): mean luminance \(s.meanLuminance)")
-        #expect(s.brightShare > 0.22, "\(clip) frame \(frame): bright share \(s.brightShare)")
-        #expect(s.meanSaturation > 65, "\(clip) frame \(frame): saturation \(s.meanSaturation)")
-        #expect(s.hullBlue.b > 150, "\(clip) frame \(frame): hull blue \(s.hullBlue)")
-        #expect(s.hullBlue.b - s.hullBlue.r > 100, "\(clip) frame \(frame): hull blue \(s.hullBlue)")
+        #expect(s.opaque > 15_000, "\(name): the boat should fill the frame")
+        // The boat built in Blender has about 165 mean luminance, with about 48% of it bright (the
+        // white cabin and deck). A dimmed or muddy picture falls well below these.
+        #expect(s.meanLuminance > 140, "\(name): mean luminance \(s.meanLuminance)")
+        #expect(s.brightShare > 0.22, "\(name): bright share \(s.brightShare)")
+        #expect(s.meanSaturation > 65, "\(name): saturation \(s.meanSaturation)")
+        #expect(s.hullBlue.b > 150, "\(name): hull blue \(s.hullBlue)")
+        #expect(s.hullBlue.b - s.hullBlue.r > 100, "\(name): hull blue \(s.hullBlue)")
     }
 
     @Test("The boat is drawn in two places: the end of the newest reply, and the welcome screen")
