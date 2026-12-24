@@ -263,22 +263,24 @@ struct DefaultModelSection: View {
     @State private var signingIn: SignInTarget?
     #endif
 
+    private var defaultModelButton: some View {
+        ModelPickerButton(models: store.modelList.models, selectedAlias: store.defaultModel?.alias) { alias in
+            if let alias { Task { await store.setDefaultModel(alias) } }
+        } label: {
+            HStack(spacing: 4) {
+                Text(store.defaultModel?.displayName ?? String(localized: "Choose a Model"))
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+        }
+        .accessibilityLabel("Default Model")
+        .accessibilityValue(store.defaultModel?.displayName ?? "")
+    }
+
     var body: some View {
         if store.canChooseModels {
             Section {
-                LabeledContent("Default Model") {
-                    ModelPickerButton(models: store.modelList.models, selectedAlias: store.defaultModel?.alias) { alias in
-                        if let alias { Task { await store.setDefaultModel(alias) } }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(store.defaultModel?.displayName ?? String(localized: "Choose a Model"))
-                            Image(systemName: "chevron.down").font(.caption2)
-                        }
-                    }
-                    .accessibilityLabel("Default Model")
-                    .accessibilityValue(store.defaultModel?.displayName ?? "")
-                }
                 #if os(macOS)
+                LabeledContent("Default Model") { defaultModelButton }
                 // Here, not on the warning: the warning goes away once the sign-in is done.
                 .sheet(item: $signingIn) { target in
                     SignInSheet(
@@ -287,6 +289,13 @@ struct DefaultModelSection: View {
                         onSignedIn: { Task { await store.refreshModels() } }
                     )
                     .environment(store)
+                }
+                #else
+                // Not LabeledContent: on iPhone and iPad a picker opened from inside it never shows.
+                HStack {
+                    Text("Default Model")
+                    Spacer()
+                    defaultModelButton.foregroundStyle(.secondary)
                 }
                 #endif
                 if let reason = store.defaultModel?.unavailableReason {
