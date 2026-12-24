@@ -1,27 +1,43 @@
 import KipKit
 import SwiftUI
 
-/// The model a conversation answers with, shown under its title. Tap it to pick another model
-/// for this conversation, or Use Default to follow the one in Settings. The pick applies from
-/// the next message.
-struct ModelMenu: View {
+/// Opens the model picker for one conversation. The pick applies from the next message; Use
+/// Default follows the one in Settings again.
+private struct ConversationModelPicker: ViewModifier {
     @Environment(ChatStore.self) private var store
     let conv: String?
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content.modifier(ModelPickerPresenter(
+            isPresented: $isPresented,
+            models: store.modelList.models,
+            selectedAlias: store.ownModel(of: conv)?.alias,
+            fallback: store.defaultModel,
+            demoScreen: conv == "conv_demo_weather" ? DemoScreen(environment: ProcessInfo.processInfo.environment) : nil
+        ) { alias in
+            Task { await store.setModel(alias, for: conv) }
+        })
+    }
+}
+
+/// The conversation's model by name, only when it's worth saying: it isn't the default, or it
+/// can't be reached. Tap it to pick another. Otherwise the picker is in the conversation's menu.
+struct ModelBadge: View {
+    @Environment(ChatStore.self) private var store
+    let conv: String?
+    let pick: () -> Void
 
     var body: some View {
-        if let current = store.model(for: conv) {
-            ModelPickerButton(models: store.modelList.models, selectedAlias: store.ownModel(of: conv)?.alias,
-                              fallback: store.defaultModel, conversation: true,
-                              demoScreen: conv == "conv_demo_weather" ? DemoScreen(environment: ProcessInfo.processInfo.environment) : nil) { alias in
-                Task { await store.setModel(alias, for: conv) }
-            } label: {
-                label(current)
-            }
-            .fixedSize()
-            .accessibilityLabel("Model")
-            .accessibilityValue(current.displayName)
-            .accessibilityHint("Picks the model for this conversation.")
-            .help("The model for this conversation")
+        if store.canChooseModels, let current = store.modelWorthShowing(in: conv) {
+            Button(action: pick) { label(current) }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .accessibilityIdentifier("modelPickerButton")
+                .accessibilityLabel("Model")
+                .accessibilityValue(current.displayName)
+                .accessibilityHint("Picks the model for this conversation.")
+                .help(current.unavailableReason ?? String(localized: "The model for this conversation"))
         }
     }
 
@@ -30,13 +46,16 @@ struct ModelMenu: View {
         #if os(macOS)
         // The button is plain, so the toolbar's capsule hugs the label; pad it so the chip and
         // the end of a long name like "Gemini Neon (Medium)" don't crowd the capsule's edges.
-        Label(model.displayName, systemImage: "cpu")
+        Label(model.displayName, systemImage: model.effectiveAvailable ? "cpu" : "exclamationmark.triangle")
             .labelStyle(.titleAndIcon)
             .lineLimit(1)
             .padding(.horizontal, 8)
             .contentShape(Rectangle())
         #else
         HStack(spacing: 3) {
+            if !model.effectiveAvailable {
+                Image(systemName: "exclamationmark.triangle").imageScale(.small)
+            }
             Text(model.displayName)
             Image(systemName: "chevron.down")
                 .font(.caption2.weight(.semibold))
@@ -49,9 +68,51 @@ struct ModelMenu: View {
     }
 }
 
-/// The conversation's title with its model under it, in the middle of the navigation bar on
-/// iPhone and iPad.
-/// The title is a menu with Rename and Delete, like the system title it stands in for.
+#if os(macOS)
+/// The conversation's menu in the toolbar on the Mac: its model, Rename and Delete.
+struct ConversationMenu: View {
+    @Environment(ChatStore.self) private var store
+    @Environment(Navigator.self) private var navigator
+    let conv: String?
+
+    @State private var pickingModel = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ModelBadge(conv: conv) { pickingModel = true }
+            Menu {
+                if store.canChooseModels {
+                    Button("Model…", systemImage: "cpu") { open() }
+                }
+                if let conv {
+                    Divider()
+                    Button("Rename…", systemImage: "pencil") {
+                        navigator.rename(conv, in: store)
+                    }
+                    Button("Delete Conversation…", systemImage: "trash", role: .destructive) {
+                        navigator.delete(conv, in: store)
+                    }
+                }
+            } label: {
+                Label("Conversation Options", systemImage: "ellipsis")
+            }
+            .menuIndicator(.hidden)
+            .accessibilityIdentifier("conversationMenu")
+            .help("This conversation\u{2019}s model, name and more")
+        }
+        .modifier(ConversationModelPicker(conv: conv, isPresented: $pickingModel))
+    }
+
+    /// Once the menu has closed: a popover opened while it closes is dismissed with it.
+    private func open() {
+        DispatchQueue.main.async { pickingModel = true }
+    }
+}
+#endif
+
+/// The conversation's title in the middle of the navigation bar on iPhone and iPad, with its
+/// model under it only when that's worth saying.
+/// The title is a menu with Model, Rename and Delete, like the system title it stands in for.
 struct ConversationTitle: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
@@ -60,6 +121,8 @@ struct ConversationTitle: View {
     #endif
     let title: String
     let conv: String?
+
+    @State private var pickingModel = false
 
     /// A bar's middle item gets all the width it asks for, so it's held to the room between
     /// the back button and the buttons on the right, as the system's own title is.
@@ -73,34 +136,44 @@ struct ConversationTitle: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let conv {
+            if hasMenu {
                 Menu {
-                    Button("Rename…", systemImage: "pencil") {
-                        navigator.rename(conv, in: store)
+                    if store.canChooseModels {
+                        Button("Model…", systemImage: "cpu") { pickingModel = true }
                     }
-                    Divider()
-                    Button("Delete Conversation…", systemImage: "trash", role: .destructive) {
-                        navigator.delete(conv, in: store)
+                    if let conv {
+                        Button("Rename…", systemImage: "pencil") {
+                            navigator.rename(conv, in: store)
+                        }
+                        Divider()
+                        Button("Delete Conversation…", systemImage: "trash", role: .destructive) {
+                            navigator.delete(conv, in: store)
+                        }
                     }
                 } label: {
                     heading
                 }
                 .menuIndicator(.hidden)
-                .accessibilityHint("Renames or deletes this conversation.")
+                .accessibilityIdentifier("conversationMenu")
+                .accessibilityHint(conv == nil ? "Picks the model for this conversation." : "Changes this conversation\u{2019}s model or name, or deletes it.")
             } else {
                 heading
             }
-            ModelMenu(conv: conv)
+            ModelBadge(conv: conv) { pickingModel = true }
         }
         .frame(maxWidth: maxWidth)
+        .modifier(ConversationModelPicker(conv: conv, isPresented: $pickingModel))
     }
+
+    /// A new message has nothing to rename or delete yet, only a model to pick.
+    private var hasMenu: Bool { conv != nil || store.canChooseModels }
 
     private var heading: some View {
         HStack(spacing: 3) {
             Text(title)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if conv != nil {
+            if hasMenu {
                 Image(systemName: "chevron.down.circle.fill")
                     .symbolRenderingMode(.hierarchical)
                     .font(.footnote)
@@ -178,7 +251,7 @@ struct ModelOfferCard: View {
     }
 }
 
-/// Settings › Model: the model new conversations start with, on every paired device.
+/// Settings › Models: the model new conversations start with, on every paired device.
 struct DefaultModelSection: View {
     @Environment(ChatStore.self) private var store
     #if os(macOS)
@@ -234,9 +307,9 @@ struct DefaultModelSection: View {
                 Text("Model")
             } footer: {
                 #if os(macOS)
-                Text("New conversations start with this model. To use another model in one conversation, click the model's name in the toolbar.")
+                Text("New conversations start with this model. To use another model in one conversation, choose Model in its ••• menu.")
                 #else
-                Text("New conversations start with this model. To use another model in one conversation, tap the model's name under its title.")
+                Text("New conversations start with this model. To use another model in one conversation, tap its title and choose Model.")
                 #endif
             }
         }

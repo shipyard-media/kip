@@ -52,7 +52,7 @@ struct DefaultAgentSection: View {
     var body: some View {
         if let list, !added(list).isEmpty {
             Section {
-                Picker("Default Agent", selection: selection(list)) {
+                Picker("Default Tool", selection: selection(list)) {
                     ForEach(added(list)) { agent in
                         Text(agent.name).tag(Optional(agent.id))
                     }
@@ -61,7 +61,7 @@ struct DefaultAgentSection: View {
                 if let problem {
                     Text(problem).foregroundStyle(.red)
                 } else {
-                    Text("Kip uses this agent for coding work unless you ask for another.")
+                    Text("Kip uses this for coding work unless you ask for another.")
                 }
             }
         }
@@ -118,13 +118,13 @@ struct CodingAgentsStatusSection: View {
                     .accessibilityElement(children: .combine)
                 }
             } else {
-                Text("Your Mac can\u{2019}t be reached right now, so its coding agents can\u{2019}t be shown.")
+                Text("Your Mac can\u{2019}t be reached right now, so its coding tools can\u{2019}t be shown.")
                     .foregroundStyle(.secondary)
             }
         } header: {
             Text("On Your Mac")
         } footer: {
-            Text("Coding agents are added and signed in with Kip on your Mac, so keys never leave it.")
+            Text("These write code when you ask Kip to build something. Add one with Kip on your Mac.")
         }
     }
 

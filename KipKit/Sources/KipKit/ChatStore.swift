@@ -142,6 +142,9 @@ public final class ChatStore {
     public private(set) var modelList = ModelList(models: [], defaultAlias: nil)
     /// Latest coding agents list fetched on this session, used to reconcile subscription auth state.
     public private(set) var codingAgentsCache: CodingAgentList?
+    /// The model services that take a key, and whether your Mac has one. nil until Settings has
+    /// asked, and when this Mac doesn't say: it's older, or it isn't yours.
+    public private(set) var modelKeys: [ModelKey]?
     /// Switch cards the agent offered, by conversation, until you tap Switch or Not Now.
     public private(set) var modelOffers: [String: [ModelOffer]] = [:]
     /// Settings cards Kip offered, by conversation, until you tap Not Now or put a changed
@@ -361,6 +364,7 @@ public final class ChatStore {
         limitHits = [:]
         reauthNeeded = [:]
         codingAgentsCache = nil
+        modelKeys = nil
         modelList = ModelList(models: [], defaultAlias: nil)
         toolClosedMessages = []
         subscriptionAgentRuns = []
@@ -627,6 +631,38 @@ public final class ChatStore {
         try await macService().signOut(id, method: method, cancelOnly: cancelOnly)
     }
 
+    // MARK: Model keys
+
+    public func loadModelKeys() async {
+        guard let service, isMacOwner else {
+            modelKeys = nil
+            return
+        }
+        do {
+            modelKeys = try await service.modelKeys()
+        } catch AgentError.needsUpdate, AgentError.notAllowed {
+            modelKeys = nil
+        } catch {
+            // Out of reach for a moment: keep what was known.
+        }
+    }
+
+    /// Saves a service's key and reads the models again, so the ones it brings can be picked
+    /// at once.
+    public func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange {
+        let change = try await macService().saveModelKey(id, value: value)
+        if let keys = change.keys { modelKeys = ModelKey.ordered(keys) }
+        await loadModels()
+        return change
+    }
+
+    public func removeModelKey(_ id: String) async throws -> ModelKeyChange {
+        let change = try await macService().removeModelKey(id)
+        if let keys = change.keys { modelKeys = ModelKey.ordered(keys) }
+        await loadModels()
+        return change
+    }
+
     /// Forgets the token and stops listening.
     public func disconnect() {
         stop()
@@ -653,6 +689,7 @@ public final class ChatStore {
         limitHits = [:]
         reauthNeeded = [:]
         codingAgentsCache = nil
+        modelKeys = nil
         modelList = ModelList(models: [], defaultAlias: nil)
         activeRuns = [:]
         activity = [:]
@@ -859,6 +896,12 @@ public final class ChatStore {
     }
 
     public var defaultModel: AgentModel? { modelList.defaultModel }
+
+    /// The model to name at the top of a conversation: only one that differs from the default,
+    /// or one that can't be reached.
+    public func modelWorthShowing(in conv: String?) -> AgentModel? {
+        modelList.modelWorthShowing(own: ownModel(of: conv))
+    }
 
     /// Moves a conversation to another model from its next message on; nil follows the default
     /// again. With no conversation yet, it applies to the new message once it's sent.

@@ -15,15 +15,21 @@ final class ModelPickerUITests: XCTestCase {
 
     func testBrowseAndSelectFromConversation() {
         let app = launch("conversation")
+        // On the default model there's no name at the top; the picker is in the title's menu.
+        let menu = app.descendants(matching: .any)["conversationMenu"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
         let header = app.buttons["modelPickerButton"]
-        XCTAssertTrue(header.waitForExistence(timeout: 10))
-        header.tap()
+        XCTAssertFalse(header.exists)
+        menu.tap()
+        app.buttons["Model…"].tap()
         XCTAssertTrue(app.staticTexts["Claude Code"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         let field = app.searchFields.firstMatch
         field.tap()
         field.typeText("Claude Code opus")
         app.buttons["Claude Opus 5.5"].tap()
+        // Another model than the default is worth saying.
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
         XCTAssertEqual(header.value as? String, "Claude Opus 5.5")
     }
 
@@ -51,6 +57,8 @@ final class ModelPickerUITests: XCTestCase {
         if !older.isHittable { app.swipeUp() }
         XCTAssertTrue(older.waitForExistence(timeout: 5))
         older.tap()
-        XCTAssertEqual(app.buttons["modelPickerButton"].value as? String, "Claude Opus 4.5")
+        let header = app.buttons["modelPickerButton"]
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        XCTAssertEqual(header.value as? String, "Claude Opus 4.5")
     }
 }

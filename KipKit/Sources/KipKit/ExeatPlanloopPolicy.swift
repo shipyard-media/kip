@@ -897,9 +897,21 @@ public enum ExeatPlanloopPolicy {
     /// The planloopd client entry, as a mapping.
     static let planloopdClientYAML = """
         providers: [anthropic, openai, xai, groq, openrouter, gemini, github, google, tavily, exa, brave, mcp]
-        models: ["claude-*", "gpt-*", "o1*", "o3*", "o4*", "grok-*", "qwen/*", "meta-llama/*", "openai/gpt-oss-*", "moonshotai/*", "deepseek/*", "mistralai/*", "gemini-*"]
+        models: [\(allowedModels.map { "\"\($0)\"" }.joined(separator: ", "))]
 
     """
+
+    /// The models Kip wrote until kip#195. OpenRouter names a model after its maker
+    /// ("anthropic/claude-…"), which these don't cover for Claude, GPT, Grok and Gemini.
+    static let earlierAllowedModels = [
+        "claude-*", "gpt-*", "o1*", "o3*", "o4*", "grok-*", "qwen/*", "meta-llama/*", "openai/gpt-oss-*",
+        "moonshotai/*", "deepseek/*", "mistralai/*", "gemini-*",
+    ]
+
+    /// The models the agent may ask a service for: every family the model picker offers.
+    static let allowedModels = earlierAllowedModels + [
+        "anthropic/*", "openai/*", "x-ai/*", "google/*", "llama-*", "groq/*",
+    ]
 
     /// The Claude policy shipped by exeat 0.1.0 (written by exeat init), used only when the
     /// state directory has no claude.yaml to base the policy on.

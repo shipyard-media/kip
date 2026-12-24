@@ -37,7 +37,7 @@ struct CodingAgentPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Choose Your Coding Agents")
+                Text("Choose Your Coding Tools")
                     .font(.title2.bold())
                 Text("These do the coding when you ask Kip to change a project. Pick the ones you want; you can change this later in Settings.")
                     .foregroundStyle(.secondary)

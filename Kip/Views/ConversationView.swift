@@ -173,14 +173,14 @@ struct ConversationView: View {
         #endif
         .toolbar {
             #if os(iOS)
-            // The title and, under it, the model: one short line each, between the bar's buttons.
+            // The title, with the model under it only when that's worth saying (kip#195).
             ToolbarItem(placement: .principal) {
                 ConversationTitle(title: title, conv: conv)
             }
             #else
-            if store.canChooseModels {
+            if conv != nil || store.canChooseModels {
                 ToolbarItem(placement: .automatic) {
-                    ModelMenu(conv: conv)
+                    ConversationMenu(conv: conv)
                 }
             }
             #endif

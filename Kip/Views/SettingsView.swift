@@ -103,7 +103,6 @@ struct SettingsView: View {
             TabView(selection: $navigator.settingsTab) {
                 Form {
                     YourNameSection()
-                    DefaultModelSection()
                     yourMac
                     // A family member's Kip uses the agent the owner's login runs: nothing to
                     // start or stop here.
@@ -117,6 +116,9 @@ struct SettingsView: View {
                 .formStyle(.grouped)
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag(SettingsTab.general)
+                ModelsPage(agents: $agents)
+                    .tabItem { Label("Models", systemImage: "cpu") }
+                    .tag(SettingsTab.models)
                 Form {
                     DefaultAgentSection(list: $agents)
                     if store.isMacOwner {
@@ -124,8 +126,8 @@ struct SettingsView: View {
                     }
                 }
                 .formStyle(.grouped)
-                .tabItem { Label("Coding Agents", systemImage: "hammer") }
-                .tag(SettingsTab.codingAgents)
+                .tabItem { Label("Coding", systemImage: "hammer") }
+                .tag(SettingsTab.coding)
                 if store.canManageUsage {
                     Form { UsageSection() }
                         .formStyle(.grouped)
@@ -168,7 +170,8 @@ struct SettingsView: View {
                         .tag(SettingsTab.family)
                 }
             }
-            .frame(width: 580, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
+            // Wide enough for all nine tabs, so none hides behind the toolbar's >> menu.
+            .frame(width: 660, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
         } else {
             Form {
                 if services.canRunAgent {
@@ -200,12 +203,21 @@ struct SettingsView: View {
                     SettingsLink(title: "General", symbol: "gearshape.fill", color: .gray) {
                         generalPage
                     }
-                    SettingsLink(title: "Coding Agents", symbol: "hammer.fill", color: .orange) {
+                    SettingsLink(title: "Models", symbol: "cpu", color: .teal) {
+                        ModelsPage(agents: $agents)
+                            .navigationTitle("Models")
+                            .refreshable {
+                                agents = try? await store.codingAgents()
+                                await store.loadModelKeys()
+                                await store.refreshModels()
+                            }
+                    }
+                    SettingsLink(title: "Coding", symbol: "hammer.fill", color: .orange) {
                         Form {
                             DefaultAgentSection(list: $agents)
                             CodingAgentsStatusSection(list: agents)
                         }
-                        .navigationTitle("Coding Agents")
+                        .navigationTitle("Coding")
                         .refreshable { agents = try? await store.codingAgents() }
                     }
                     SettingsLink(title: "Usage", symbol: "gauge.with.dots.needle.33percent", color: .blue) {
@@ -279,7 +291,6 @@ struct SettingsView: View {
     private var generalPage: some View {
         Form {
             YourNameSection()
-            DefaultModelSection()
             PrivateNetworkSection()
             DictationSection()
         }

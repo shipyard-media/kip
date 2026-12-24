@@ -860,6 +860,34 @@ public struct DemoAgent: AgentService {
         )
     }
 
+    public func modelKeys() async throws -> [ModelKey] {
+        [
+            ModelKey(id: "openrouter", title: "OpenRouter", help: "Create one at openrouter.ai.", prefix: "sk-or-", saved: true),
+            ModelKey(id: "anthropic", title: "Anthropic", help: "Create one at console.anthropic.com.", prefix: "sk-ant-api", saved: true),
+            ModelKey(id: "openai", title: "OpenAI", help: "Create one at platform.openai.com.", prefix: "sk-"),
+            ModelKey(id: "xai", title: "xAI", help: "Create one at console.x.ai.", prefix: "xai-", saved: true),
+            ModelKey(id: "gemini", title: "Google Gemini", help: "Create one at aistudio.google.com.", prefix: "AIza"),
+            ModelKey(id: "groq", title: "Groq", help: "Create one at console.groq.com.", prefix: "gsk_"),
+        ]
+    }
+
+    public func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange {
+        ModelKeyChange(keys: try await modelKeys().map { key in
+            var key = key
+            if key.id == id { key.saved = true; key.usable = true }
+            return key
+        })
+    }
+
+    public func removeModelKey(_ id: String) async throws -> ModelKeyChange {
+        ModelKeyChange(note: "Removed. The key keeps working until you delete it where you made it.",
+                       keys: try await modelKeys().map { key in
+            var key = key
+            if key.id == id { key.saved = false; key.usable = false }
+            return key
+        })
+    }
+
     public func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus {
         let url: URL? = switch id {
         case "claude": URL(string: "https://claude.ai/oauth/authorize?demo=1")

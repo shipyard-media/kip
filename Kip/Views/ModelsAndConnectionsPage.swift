@@ -9,10 +9,20 @@ struct ModelsAndConnectionsPage: View {
     /// The Connect GitHub code sheet, shown over the whole page.
     @State private var gitHubSignIn: GitHubConnection.SignIn?
     @State private var apple: AppleConnections?
+    @State private var agents: CodingAgentList?
 
     var body: some View {
         Form {
             DefaultModelSection()
+            if store.isMacOwner {
+                Section {
+                    NavigationLink("Plans and Keys") {
+                        ModelsPage(agents: $agents)
+                            .navigationTitle("Models")
+                            .task { agents = try? await store.codingAgents() }
+                    }
+                }
+            }
             ConnectionsSection(github: $github, signIn: $gitHubSignIn)
             AppleConnectionsSection(status: $apple)
             ConnectorsSection()

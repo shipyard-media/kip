@@ -61,6 +61,28 @@ final class PolicyUpgradeTests: XCTestCase {
         XCTAssertEqual(PolicyUpgrade.planloopdProviders(in: PolicyUpgrade.adding(["github"], to: empty) ?? ""), ["github"])
     }
 
+    func testAnEarlierKipsModelsAreBroughtUpToDateAndAPersonsOwnStay() throws {
+        let list = ExeatPlanloopPolicy.earlierAllowedModels.map { "\"\($0)\"" }
+        let start = ExeatPlanloopPolicy.managedHeader + "\nversion: 1\nclients:\n  planloopd:\n    providers: [anthropic, openrouter]\n"
+        let oneLine = start + "    models: [\(list.joined(separator: ", "))]\n    daily_token_cap: 1000\n"
+        // The way Kip's own writer breaks a long list.
+        let wrapped = start + "    models: [\(list.prefix(6).joined(separator: ", ")),\n      \(list.dropFirst(6).joined(separator: ", "))]\n    daily_token_cap: 1000\n"
+        for yaml in [oneLine, wrapped] {
+            let updated = try XCTUnwrap(PolicyUpgrade.updatingModels(in: yaml))
+            XCTAssertEqual(PolicyUpgrade.planloopdModels(in: updated), ExeatPlanloopPolicy.allowedModels)
+            XCTAssertEqual(PolicyUpgrade.planloopdProviders(in: updated), ["anthropic", "openrouter"])
+            XCTAssertTrue(updated.contains("    daily_token_cap: 1000"))
+            XCTAssertNil(PolicyUpgrade.updatingModels(in: updated), "once is enough")
+        }
+        XCTAssertNil(PolicyUpgrade.updatingModels(in: older), "a list the person changed stays theirs")
+
+        let ready = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady("version: 1\ndefault: deny\n"))
+        XCTAssertEqual(PolicyUpgrade.planloopdModels(in: ready), ExeatPlanloopPolicy.allowedModels, "new Macs start with them")
+        for family in ["anthropic/*", "openai/*", "x-ai/*", "google/*"] {
+            XCTAssertTrue(ExeatPlanloopPolicy.allowedModels.contains(family), family)
+        }
+    }
+
     func testNewMacsGetGitHubAndWebSearch() {
         let ready = ExeatPlanloopPolicy.makePlanloopReady("version: 1\ndefault: deny\n") ?? ""
         let providers = PolicyUpgrade.planloopdProviders(in: ready) ?? []

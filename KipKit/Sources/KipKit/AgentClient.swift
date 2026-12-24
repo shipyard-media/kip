@@ -329,6 +329,14 @@ public protocol AgentService: Sendable {
     func signOut(_ id: String, method: String) async throws -> SignInChange
     /// Forgets a saved key/token or cancels an in-flight sign-in without wiping an existing session.
     func signOut(_ id: String, method: String, cancelOnly: Bool) async throws -> SignInChange
+    /// The model services that take a key, and whether your Mac has one for each. Never a key.
+    /// A Mac too old to know them, or that isn't yours, refuses.
+    func modelKeys() async throws -> [ModelKey]
+    /// Saves a service's key on your Mac, with no coding agent involved. Kip on the Mac only;
+    /// like a sign-in, it never crosses the network.
+    func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange
+    /// Forgets a service's key, for conversations and coding agents alike.
+    func removeModelKey(_ id: String) async throws -> ModelKeyChange
     /// Kip on the Mac's latest Doctor report, and the fixes waiting for it.
     func doctor() async throws -> DoctorSnapshot
     /// Kip on the Mac hands over its Doctor report; `handled` lists requests it ran.
@@ -475,6 +483,9 @@ public extension AgentService {
     func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult { throw AgentError.needsUpdate }
     func dismissSettingsOffer(_ id: String, in conv: String) async throws { throw AgentError.needsUpdate }
     func signInStatus(_ id: String) async throws -> SignInStatus { throw AgentError.notAllowed }
+    func modelKeys() async throws -> [ModelKey] { throw AgentError.needsUpdate }
+    func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange { throw AgentError.needsUpdate }
+    func removeModelKey(_ id: String) async throws -> ModelKeyChange { throw AgentError.needsUpdate }
     func signIn(_ id: String, method: String, value: String) async throws -> SignInChange { throw AgentError.notAllowed }
     func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus { throw AgentError.notAllowed }
     func submitSignInCode(_ id: String, method: String, code: String) async throws -> SignInStatus { throw AgentError.notAllowed }
@@ -1367,6 +1378,29 @@ public struct AgentClient: AgentService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(Nothing())
         return try await door.perform(request)
+    }
+
+    // MARK: Model keys
+
+    public func modelKeys() async throws -> [ModelKey] {
+        do {
+            let list: ModelKeyList = try await get("v1/keys")
+            return ModelKey.ordered(list.keys)
+        } catch AgentError.server(404, _) {
+            throw AgentError.needsUpdate
+        }
+    }
+
+    public func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange {
+        struct Body: Encodable { var value: String }
+        let safe = try Self.segment(id)
+        return try await signInDoor().send("PUT", "v1/keys/\(safe)", body: Body(value: value))
+    }
+
+    public func removeModelKey(_ id: String) async throws -> ModelKeyChange {
+        struct Nothing: Encodable {}
+        let safe = try Self.segment(id)
+        return try await signInDoor().send("DELETE", "v1/keys/\(safe)", body: Nothing())
     }
 
     /// Trades a one-time code from your Mac's QR code for this device's own token, and returns
