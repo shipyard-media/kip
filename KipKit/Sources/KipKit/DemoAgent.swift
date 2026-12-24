@@ -314,6 +314,8 @@ public struct DemoAgent: AgentService {
             ]
         default:
             lines = [
+                (.user, "run_demo_stars", "Where can we learn the stars before we go?", 60 * 26 + 12),
+                (.assistant, "run_demo_stars", "The planetarium at the **California Academy of Sciences**, 55 Music Concourse Drive, San Francisco, CA 94118.", 60 * 26 + 11),
                 (.user, "run_demo_0", "Pack list for the camping trip", 60 * 26 + 10),
                 (.assistant, "run_demo_0", """
                 Here's a start.

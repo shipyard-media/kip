@@ -478,6 +478,10 @@ struct ConversationView: View {
                     )
                 }
                 .padding(.bottom, bottomPadding)
+                if showsMap(under: message) {
+                    // An address behind More gets no map.
+                    AddressMap(text: folds ? ReplyFold.shown(of: message.text) ?? message.text : message.text)
+                }
                 if message.role == .assistant, message.status == .sent {
                     ForEach(Array(PullRequestRef.find(in: message.text).prefix(3))) { ref in
                         PullRequestCard(ref: ref)
@@ -517,6 +521,13 @@ struct ConversationView: View {
                     .padding(.bottom, 8)
             }
         }
+    }
+
+    /// Under Kip's own words, once the whole reply is written, so nothing jumps while you read.
+    private func showsMap(under message: ChatMessage) -> Bool {
+        guard ReplySegments.isReplyText(message), message.status == .sent else { return false }
+        guard let conv, let run = message.run, store.isWorking(in: conv) else { return true }
+        return store.activeRuns[conv] != run
     }
 
     @ViewBuilder
