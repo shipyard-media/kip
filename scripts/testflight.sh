@@ -97,7 +97,7 @@ case "${1:-}" in
   validate)
     check_checkout
     check_archive
-    export_archive validate validation export
+    export_archive validate validation upload
     ;;
   upload)
     check_checkout
