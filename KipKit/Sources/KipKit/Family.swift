@@ -10,14 +10,18 @@ public struct KipPerson: Decodable, Hashable, Sendable, Identifiable {
     public var owner: Bool
     /// Whether this is the person using this device.
     public var me: Bool
+    /// The model a family member's Kip answers with. Only those who manage people see it; nil
+    /// for the owner, and from a Mac that can't say.
+    public var model: FamilyModel?
 
-    enum CodingKeys: String, CodingKey { case id, name, owner, me }
+    enum CodingKeys: String, CodingKey { case id, name, owner, me, model }
 
-    public init(id: String, name: String?, owner: Bool, me: Bool = false) {
+    public init(id: String, name: String?, owner: Bool, me: Bool = false, model: FamilyModel? = nil) {
         self.id = id
         self.name = name
         self.owner = owner
         self.me = me
+        self.model = model
     }
 
     public init(from decoder: Decoder) throws {
@@ -26,7 +30,62 @@ public struct KipPerson: Decodable, Hashable, Sendable, Identifiable {
         name = try c.decodeIfPresent(String.self, forKey: .name)
         owner = try c.decodeIfPresent(Bool.self, forKey: .owner) ?? false
         me = try c.decodeIfPresent(Bool.self, forKey: .me) ?? false
+        model = try c.decodeIfPresent(FamilyModel.self, forKey: .model)
     }
+}
+
+/// The model a family member's Kip answers with: one behind a saved key, or a local one that
+/// runs. Never one from the owner's plan (kip#202).
+public struct FamilyModel: Decodable, Hashable, Sendable {
+    /// nil while there is nothing for them to use.
+    public var alias: String?
+    public var name: String?
+    /// The key's service, such as "openrouter". nil for a local model.
+    public var provider: String?
+    public var providerName: String?
+    public var canChat: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case alias, name, provider
+        case providerName = "provider_name"
+        case canChat = "can_chat"
+    }
+
+    public init(alias: String?, name: String? = nil, provider: String? = nil, providerName: String? = nil, canChat: Bool) {
+        self.alias = alias
+        self.name = name
+        self.provider = provider
+        self.providerName = providerName
+        self.canChat = canChat
+    }
+}
+
+/// `GET /v1/people`: everyone with a space on the Mac, and what someone added now would answer
+/// with. Only those who manage people see the models.
+public struct KipFamily: Decodable, Equatable, Sendable {
+    public var people: [KipPerson]
+    /// nil from a Mac that can't say.
+    public var newPersonModel: FamilyModel?
+
+    private enum CodingKeys: String, CodingKey {
+        case people
+        case newPerson = "new_person"
+    }
+    private struct NewPerson: Decodable { var model: FamilyModel? }
+
+    public init(people: [KipPerson], newPersonModel: FamilyModel? = nil) {
+        self.people = people
+        self.newPersonModel = newPersonModel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        people = try c.decode([KipPerson].self, forKey: .people)
+        newPersonModel = try c.decodeIfPresent(NewPerson.self, forKey: .newPerson)?.model
+    }
+
+    /// Everyone but the Mac's owner.
+    public var members: [KipPerson] { people.filter { !$0.owner } }
 }
 
 /// Whose space this device works in, from `GET /v1/me`.
@@ -34,21 +93,27 @@ public struct KipMe: Decodable, Hashable, Sendable {
     public var person: KipPerson
     /// Whether this device may add and remove people (the owner's Mac).
     public var managesPeople: Bool
+    /// For a family member, whether the Mac has a model they can use yet. nil for the owner, and
+    /// from a Mac that can't say.
+    public var canChat: Bool?
 
     enum CodingKeys: String, CodingKey {
         case person
         case managesPeople = "manages_people"
+        case canChat = "can_chat"
     }
 
-    public init(person: KipPerson, managesPeople: Bool) {
+    public init(person: KipPerson, managesPeople: Bool, canChat: Bool? = nil) {
         self.person = person
         self.managesPeople = managesPeople
+        self.canChat = canChat
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         person = try c.decode(KipPerson.self, forKey: .person)
         managesPeople = try c.decodeIfPresent(Bool.self, forKey: .managesPeople) ?? false
+        canChat = try c.decodeIfPresent(Bool.self, forKey: .canChat)
     }
 
     /// Whether this is the Mac's owner. An older Mac that doesn't know people is the owner's.

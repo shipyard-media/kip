@@ -6,8 +6,9 @@ struct RootView: View {
     @Environment(Navigator.self) private var navigator
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
-    /// The first-launch list of coding agents, once your Mac has said this is the Mac itself.
-    @State private var agentPicker: CodingAgentList?
+    /// First launch asks how Kip should answer, once your Mac has said this is the Mac itself.
+    /// Coding tools are offered later, the first time someone asks Kip to build something.
+    @State private var howKipAnswers: CodingAgentList?
     @Environment(DoctorController.self) private var doctor
     @Environment(LocalServicesController.self) private var services
     @State private var showingWorkspaceSetup = false
@@ -31,18 +32,18 @@ struct RootView: View {
         }
         #if os(macOS)
         .onAppear { if navigator.showingSettings { openSettings() } }
-        // First what the workspace needs, then the coding agents, which are downloaded with it.
+        // First what the workspace needs, then what answers.
         .onChange(of: doctor.setupStep, initial: true) { _, step in
             // Not on a Mac that uses another Mac's agent.
             let local = store.address.map { PrivateNetworkAddress.isLocalAgent($0.url) } ?? true
-            if step != nil, local, !services.joinedAnotherLogin, WorkspaceSetupSheet.shouldShow, agentPicker == nil { showingWorkspaceSetup = true }
+            if step != nil, local, !services.joinedAnotherLogin, WorkspaceSetupSheet.shouldShow, howKipAnswers == nil { showingWorkspaceSetup = true }
         }
         .sheet(isPresented: $showingWorkspaceSetup) {
             WorkspaceSetupSheet()
         }
         .task(id: store.isConnected && !showingWorkspaceSetup) {
-            guard store.isConnected, !showingWorkspaceSetup, CodingAgentPicker.shouldShow, agentPicker == nil else { return }
-            // A family member's Kip adds no coding agents: they're the Mac owner's to set up.
+            guard store.isConnected, !showingWorkspaceSetup, HowKipAnswersSheet.shouldShow, howKipAnswers == nil else { return }
+            // A family member's Kip answers with what the Mac's owner set up.
             guard !services.joinedAnotherLogin else { return }
             await store.refreshMe()
             guard store.isMacOwner else { return }
@@ -52,12 +53,19 @@ struct RootView: View {
             guard !Task.isCancelled, !showingWorkspaceSetup else { return }
             // Only the Mac that runs your agent may list them for adding; anywhere else this
             // fails and nothing shows.
-            if let list = try? await store.codingAgents(), !list.agents.isEmpty {
-                agentPicker = list
+            guard let list = try? await store.codingAgents(), !list.agents.isEmpty else { return }
+            await store.loadModelKeys()
+            await store.refreshModels()
+            guard !Task.isCancelled else { return }
+            // A Mac that already has a plan or a key isn't asked, now or later.
+            if store.hasPlanOrKey(agents: list) {
+                HowKipAnswersSheet.markShown()
+            } else {
+                howKipAnswers = list
             }
         }
-        .sheet(item: $agentPicker) { list in
-            CodingAgentPicker(list: list)
+        .sheet(item: $howKipAnswers) { list in
+            HowKipAnswersSheet(agents: list)
                 .environment(store)
         }
         #endif

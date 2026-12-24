@@ -151,7 +151,7 @@ final class DoctorController {
         }
         inputs.agentsLeftOut = services.exeatPoliciesLeftOut.map { KipDoctor.agentName(forPolicyFile: $0) }
         if !services.isDemo {
-            inputs.settingsUpdate = await currentSettingsPlan()?.providers ?? []
+            inputs.settingsUpdate = await currentSettingsPlan()?.brings ?? []
         }
         // Only this Mac's own agents: Kip on the Mac may be paired with another Mac.
         if let store, store.isSetUp, let url = store.address?.url, PrivateNetworkAddress.isLocalAgent(url),
@@ -197,6 +197,37 @@ final class DoctorController {
         }.value
         settingsPlan = (key, plan)
         return plan
+    }
+
+    /// After a key is saved: a Mac set up by an earlier Kip allows only some of the models it
+    /// brings, such as DeepSeek but not Claude through OpenRouter (kip#195). Brings that list up
+    /// to date and restarts the background services, once per Mac. While Kip is working on
+    /// something it waits: the Doctor then offers the same change as Update.
+    func allowNewModels() async {
+        await bringUpToDate { PolicyUpgrade.modelsPlan(stateDir: $0) }
+    }
+
+    /// The same for a search key: a Mac set up before Kip could search doesn't allow it yet
+    /// (kip#201).
+    func allowWebSearch() async {
+        await bringUpToDate { PolicyUpgrade.searchPlan(stateDir: $0) }
+    }
+
+    private func bringUpToDate(_ find: @escaping @Sendable (URL) -> PolicyUpgrade.Plan?) async {
+        guard let services, let store,
+              let configuration = services.configuration,
+              let executable = services.locate(.exeat),
+              !store.conversations.contains(where: { store.isWorking(in: $0.id) }) else { return }
+        let stateDir = configuration.exeatStateDir
+        let applied = await Task.detached(priority: .userInitiated) {
+            guard let plan = find(stateDir) else { return false }
+            return PolicyUpgrade.apply(plan, executable: executable)
+        }.value
+        guard applied else { return }
+        settingsPlan = nil
+        await services.restart()
+        await store.refresh()
+        await store.refreshModels()
     }
 
     private func networkState() -> DoctorInputs.Network {
@@ -330,7 +361,8 @@ final class DoctorController {
         case .buildWorkspace:
             return await buildWorkspace() ? "Kip\u{2019}s workspace is set up." : Self.buildFailed
         case .signInAgent:
-            navigator?.settingsTab = .codingAgents
+            // A plan is signed in under Models; a coding tool with no plan of its own, under Coding.
+            navigator?.settingsTab = ModelPlan.plan(fix.target) == nil ? .coding : .models
             return nil
         case .reinstallAgent:
             guard let store, let target = fix.target else { return nil }
@@ -360,7 +392,7 @@ final class DoctorController {
                 return "Kip couldn\u{2019}t update its settings. Nothing was changed."
             }
             await services?.restart()
-            let what = KipDoctor.features(for: plan.providers)
+            let what = KipDoctor.features(for: plan.brings)
             return "Kip updated its settings. Its assistant can now use \(what.joined(separator: ", "))."
         case .unknown:
             return nil
@@ -465,7 +497,7 @@ final class DoctorController {
                 body += "sandbox started without companion policies (they conflict with the main one): \(services.exeatPoliciesLeftOut.joined(separator: ", "))\n"
             }
             if let plan = settingsPlan?.plan {
-                body += "settings update available: \(plan.providers.joined(separator: ", ")) in \(plan.file.lastPathComponent)\n"
+                body += "settings update available: \(plan.brings.joined(separator: ", ")) in \(plan.file.lastPathComponent)\n"
             }
             if let engine = lastEngine {
                 body += "container tool: \(engine.engine) (\(engine.detail))\n"

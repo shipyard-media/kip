@@ -104,7 +104,7 @@ struct KipBoatTests {
         #expect(s.hullBlue.b - s.hullBlue.r > 100, "\(clip) frame \(frame): hull blue \(s.hullBlue)")
     }
 
-    @Test("The boat is drawn in two places: the end of the newest reply, and the welcome screen")
+    @Test("The boat is drawn at the end of the newest reply, on the welcome screen, and where a family member waits for Kip")
     func oneBoat() throws {
         let views = Self.repoRoot.appendingPathComponent("Kip")
         let files = try #require(FileManager.default.enumerator(at: views, includingPropertiesForKeys: nil))
@@ -112,7 +112,7 @@ struct KipBoatTests {
         for case let file as URL in files where file.pathExtension == "swift" {
             if try String(contentsOf: file, encoding: .utf8).contains("KipMark(") { places.append(file.lastPathComponent) }
         }
-        #expect(places.sorted() == ["ReplyFoot.swift", "WelcomeView.swift"])
+        #expect(places.sorted() == ["FamilyMemberViews.swift", "ReplyFoot.swift", "WelcomeView.swift"])
     }
 
     @Test("The line with the boat never draws it inside a disabled button")

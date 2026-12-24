@@ -16,6 +16,9 @@ struct SignInSheet: View {
     var preferredMethod: String?
     /// The agent just turned its saved sign-in down, so this sheet mustn't call it good.
     var refused = false
+    /// Opened for a plan in Settings › Models: its name ("Claude"), and only the plan's own
+    /// sign-in, since keys have their own place there.
+    var plan: String?
     var onSignedIn: (() -> Void)?
     /// Called when the sheet closes, so the list can show the new state.
     let done: () -> Void
@@ -41,10 +44,12 @@ struct SignInSheet: View {
         agent: CodingAgent,
         preferredMethod: String? = nil,
         refused: Bool = false,
+        plan: String? = nil,
         onSignedIn: (() -> Void)? = nil,
         done: @escaping () -> Void = {}
     ) {
         self.agent = agent
+        self.plan = plan
         self.preferredMethod = preferredMethod
         self.refused = refused
         self.onSignedIn = onSignedIn
@@ -71,6 +76,9 @@ struct SignInSheet: View {
         )
     }
 
+    /// What people know this by: the plan's name where it was opened for one.
+    private var name: String { plan ?? agent.name }
+
     /// True while a subscription login this sheet started is still waiting in the browser.
     private var isWaitingOnSubscriptionLogin: Bool {
         guard status?.isWaiting == true, !didNotifySignedIn else { return false }
@@ -81,7 +89,7 @@ struct SignInSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Sign In to \(agent.name)")
+            Text("Sign In to \(name)")
                 .font(.title3.bold())
                 .padding([.top, .horizontal], 20)
             form
@@ -145,10 +153,10 @@ struct SignInSheet: View {
     private var form: some View {
         Form {
             if let status {
-                if status.methods.count > 1 {
+                if offered(status).count > 1 {
                     Section {
                         Picker("Sign in with", selection: $methodID) {
-                            ForEach(status.methods) { method in
+                            ForEach(offered(status)) { method in
                                 Text(isMethodSignedIn(method, status: status) ? "\(method.title) (signed in)" : method.title)
                                     .tag(Optional(method.id))
                             }
@@ -168,7 +176,7 @@ struct SignInSheet: View {
             } else if problem == nil {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text("Checking how \(agent.name) is signed in…").foregroundStyle(.secondary)
+                    Text("Checking how \(name) is signed in…").foregroundStyle(.secondary)
                 }
             } else {
                 footer(for: nil)
@@ -178,7 +186,16 @@ struct SignInSheet: View {
     }
 
     private var selected: SignInMethod? {
-        status?.methods.first { $0.id == methodID } ?? status?.methods.first
+        guard let status else { return nil }
+        let methods = offered(status)
+        return methods.first { $0.id == methodID } ?? methods.first
+    }
+
+    /// Every way to sign in, or only the plan's own when this is about a plan.
+    private func offered(_ status: SignInStatus) -> [SignInMethod] {
+        guard plan != nil else { return status.methods }
+        let own = status.methods.filter(\.isBrowserFlow)
+        return own.isEmpty ? status.methods : own
     }
 
     @ViewBuilder
@@ -196,7 +213,7 @@ struct SignInSheet: View {
                 Text(message)
             }
             if method?.isBrowserFlow == true {
-                Text("Sign-in happens directly on \(agent.name)’s page and stays on this Mac. Kip never sends your credentials to your other devices.")
+                Text("Sign-in happens directly on \(name)’s page and stays on this Mac. Kip never sends your credentials to your other devices.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -215,7 +232,7 @@ struct SignInSheet: View {
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
         } else if method.kind == .subscription {
-            Text("Sign in with your \(agent.name) subscription in your browser.")
+            Text("Sign in with your \(name) subscription in your browser.")
                 .foregroundStyle(.secondary)
         }
         if signedIn {

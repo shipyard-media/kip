@@ -61,6 +61,28 @@ final class PolicyUpgradeTests: XCTestCase {
         XCTAssertEqual(PolicyUpgrade.planloopdProviders(in: PolicyUpgrade.adding(["github"], to: empty) ?? ""), ["github"])
     }
 
+    func testAnEarlierKipsModelsAreBroughtUpToDateAndAPersonsOwnStay() throws {
+        let list = ExeatPlanloopPolicy.earlierAllowedModels.map { "\"\($0)\"" }
+        let start = ExeatPlanloopPolicy.managedHeader + "\nversion: 1\nclients:\n  planloopd:\n    providers: [anthropic, openrouter]\n"
+        let oneLine = start + "    models: [\(list.joined(separator: ", "))]\n    daily_token_cap: 1000\n"
+        // The way Kip's own writer breaks a long list.
+        let wrapped = start + "    models: [\(list.prefix(6).joined(separator: ", ")),\n      \(list.dropFirst(6).joined(separator: ", "))]\n    daily_token_cap: 1000\n"
+        for yaml in [oneLine, wrapped] {
+            let updated = try XCTUnwrap(PolicyUpgrade.updatingModels(in: yaml))
+            XCTAssertEqual(PolicyUpgrade.planloopdModels(in: updated), ExeatPlanloopPolicy.allowedModels)
+            XCTAssertEqual(PolicyUpgrade.planloopdProviders(in: updated), ["anthropic", "openrouter"])
+            XCTAssertTrue(updated.contains("    daily_token_cap: 1000"))
+            XCTAssertNil(PolicyUpgrade.updatingModels(in: updated), "once is enough")
+        }
+        XCTAssertNil(PolicyUpgrade.updatingModels(in: older), "a list the person changed stays theirs")
+
+        let ready = try XCTUnwrap(ExeatPlanloopPolicy.makePlanloopReady("version: 1\ndefault: deny\n"))
+        XCTAssertEqual(PolicyUpgrade.planloopdModels(in: ready), ExeatPlanloopPolicy.allowedModels, "new Macs start with them")
+        for family in ["anthropic/*", "openai/*", "x-ai/*", "google/*"] {
+            XCTAssertTrue(ExeatPlanloopPolicy.allowedModels.contains(family), family)
+        }
+    }
+
     func testNewMacsGetGitHubAndWebSearch() {
         let ready = ExeatPlanloopPolicy.makePlanloopReady("version: 1\ndefault: deny\n") ?? ""
         let providers = PolicyUpgrade.planloopdProviders(in: ready) ?? []
@@ -68,6 +90,25 @@ final class PolicyUpgradeTests: XCTestCase {
             XCTAssertTrue(providers.contains(p), "\(p) in \(providers)")
         }
     }
+
+    #if os(macOS)
+    /// A search key saved on a Mac set up before Kip could search (kip#201).
+    func testASearchKeyBringsOnlyTheSearchServices() throws {
+        let state = FileManager.default.temporaryDirectory.appendingPathComponent("kip-search-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: state) }
+        let file = ExeatPlanloopPolicy.managedPolicyURL(stateDir: state)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        XCTAssertNil(PolicyUpgrade.searchPlan(stateDir: state), "no file yet")
+        func write(_ providers: String) throws {
+            let yaml = ExeatPlanloopPolicy.managedHeader + "\nversion: 1\nclients:\n  planloopd:\n    providers: [\(providers)]\n"
+            try Data(yaml.utf8).write(to: file)
+        }
+        try write("anthropic")
+        XCTAssertEqual(PolicyUpgrade.searchPlan(stateDir: state)?.providers, ["tavily", "exa", "brave"], "not GitHub or the rest")
+        try write("anthropic, tavily, exa, brave")
+        XCTAssertNil(PolicyUpgrade.searchPlan(stateDir: state))
+    }
+    #endif
 
     func testTheDoctorOffersTheUpdateInPlainWords() {
         let report = KipDoctor.evaluate(DoctorInputs(services: .allRunning, settingsUpdate: ["github", "tavily", "exa", "mcp"]))

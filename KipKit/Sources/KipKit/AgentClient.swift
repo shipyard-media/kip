@@ -184,11 +184,14 @@ public protocol AgentService: Sendable {
     func removeDevice(_ id: String) async throws
     /// Whose space this device works in, and whether it may add people (the owner's Mac).
     func me() async throws -> KipMe
-    /// Everyone with a space on the Mac, by name.
-    func people() async throws -> [KipPerson]
+    /// Everyone with a space on the Mac, by name, and which model each family member gets.
+    func family() async throws -> KipFamily
     /// Gives someone a space of their own on the Mac, with a code for their first device.
-    /// Only the owner's Mac may.
-    func addPerson(named name: String) async throws -> NewKipPerson
+    /// Only the owner's Mac may. `alias` is the model their Kip answers with; nil lets the Mac
+    /// pick one.
+    func addPerson(named name: String, alias: String?) async throws -> NewKipPerson
+    /// The model a family member's Kip answers with from now on.
+    func setModel(_ alias: String?, forPerson id: String) async throws
     /// Their devices stop working at once; their conversations and files stay on the Mac.
     func removePerson(_ id: String) async throws
     /// A code for another of that person's devices, such as their iPhone.
@@ -329,6 +332,18 @@ public protocol AgentService: Sendable {
     func signOut(_ id: String, method: String) async throws -> SignInChange
     /// Forgets a saved key/token or cancels an in-flight sign-in without wiping an existing session.
     func signOut(_ id: String, method: String, cancelOnly: Bool) async throws -> SignInChange
+    /// The model services that take a key, and whether your Mac has one for each. Never a key.
+    /// A Mac too old to know them, or that isn't yours, refuses.
+    func modelKeys() async throws -> [ModelKey]
+    /// Saves a service's key on your Mac, with no coding agent involved. Kip on the Mac only;
+    /// like a sign-in, it never crosses the network.
+    func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange
+    /// Forgets a service's key, for conversations and coding agents alike.
+    func removeModelKey(_ id: String) async throws -> ModelKeyChange
+    /// The service Kip looks things up with. Its key is one of `modelKeys()`.
+    func webSearch() async throws -> WebSearchChoice
+    /// Picks another, from the next search on.
+    func setWebSearch(_ provider: String) async throws -> WebSearchChoice
     /// Kip on the Mac's latest Doctor report, and the fixes waiting for it.
     func doctor() async throws -> DoctorSnapshot
     /// Kip on the Mac hands over its Doctor report; `handled` lists requests it ran.
@@ -441,8 +456,9 @@ public extension AgentService {
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
     // A test double or a Mac from before family spaces: everything is the owner's.
     func me() async throws -> KipMe { KipMe(person: KipPerson(id: "owner", name: nil, owner: true, me: true), managesPeople: false) }
-    func people() async throws -> [KipPerson] { [] }
-    func addPerson(named name: String) async throws -> NewKipPerson { throw AgentError.needsUpdate }
+    func family() async throws -> KipFamily { KipFamily(people: []) }
+    func addPerson(named name: String, alias: String?) async throws -> NewKipPerson { throw AgentError.needsUpdate }
+    func setModel(_ alias: String?, forPerson id: String) async throws { throw AgentError.needsUpdate }
     func removePerson(_ id: String) async throws { throw AgentError.needsUpdate }
     func newPairingCode(forPerson id: String) async throws -> PairingOffer { throw AgentError.needsUpdate }
     func newOwnLoginCode() async throws -> PairingOffer { throw AgentError.needsUpdate }
@@ -475,6 +491,11 @@ public extension AgentService {
     func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult { throw AgentError.needsUpdate }
     func dismissSettingsOffer(_ id: String, in conv: String) async throws { throw AgentError.needsUpdate }
     func signInStatus(_ id: String) async throws -> SignInStatus { throw AgentError.notAllowed }
+    func modelKeys() async throws -> [ModelKey] { throw AgentError.needsUpdate }
+    func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange { throw AgentError.needsUpdate }
+    func removeModelKey(_ id: String) async throws -> ModelKeyChange { throw AgentError.needsUpdate }
+    func webSearch() async throws -> WebSearchChoice { throw AgentError.needsUpdate }
+    func setWebSearch(_ provider: String) async throws -> WebSearchChoice { throw AgentError.needsUpdate }
     func signIn(_ id: String, method: String, value: String) async throws -> SignInChange { throw AgentError.notAllowed }
     func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus { throw AgentError.notAllowed }
     func submitSignInCode(_ id: String, method: String, code: String) async throws -> SignInStatus { throw AgentError.notAllowed }
@@ -1069,13 +1090,19 @@ public struct AgentClient: AgentService {
         }
     }
 
-    public func people() async throws -> [KipPerson] {
-        struct List: Decodable { var people: [KipPerson] }
-        return try await (get("v1/people") as List).people
+    public func family() async throws -> KipFamily {
+        try await get("v1/people")
     }
 
-    public func addPerson(named name: String) async throws -> NewKipPerson {
-        try await send("POST", "v1/people", body: ["name": name])
+    public func addPerson(named name: String, alias: String?) async throws -> NewKipPerson {
+        var body = ["name": name]
+        if let alias { body["alias"] = alias }
+        return try await send("POST", "v1/people", body: body)
+    }
+
+    public func setModel(_ alias: String?, forPerson id: String) async throws {
+        let safe = try Self.segment(id)
+        let _: Ignored = try await send("PUT", "v1/people/\(safe)/model", body: AliasBody(alias: alias))
     }
 
     public func removePerson(_ id: String) async throws {
@@ -1367,6 +1394,43 @@ public struct AgentClient: AgentService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(Nothing())
         return try await door.perform(request)
+    }
+
+    // MARK: Model keys
+
+    public func modelKeys() async throws -> [ModelKey] {
+        do {
+            let list: ModelKeyList = try await get("v1/keys")
+            return ModelKey.ordered(list.keys)
+        } catch AgentError.server(404, _) {
+            throw AgentError.needsUpdate
+        }
+    }
+
+    public func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange {
+        struct Body: Encodable { var value: String }
+        let safe = try Self.segment(id)
+        return try await signInDoor().send("PUT", "v1/keys/\(safe)", body: Body(value: value))
+    }
+
+    public func removeModelKey(_ id: String) async throws -> ModelKeyChange {
+        struct Nothing: Encodable {}
+        let safe = try Self.segment(id)
+        return try await signInDoor().send("DELETE", "v1/keys/\(safe)", body: Nothing())
+    }
+
+    // MARK: Web search
+
+    public func webSearch() async throws -> WebSearchChoice {
+        do {
+            return try await get("v1/web-search")
+        } catch AgentError.server(404, _) {
+            throw AgentError.needsUpdate
+        }
+    }
+
+    public func setWebSearch(_ provider: String) async throws -> WebSearchChoice {
+        try await send("PUT", "v1/web-search", body: ["provider": provider])
     }
 
     /// Trades a one-time code from your Mac's QR code for this device's own token, and returns

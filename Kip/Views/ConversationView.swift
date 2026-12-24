@@ -173,14 +173,14 @@ struct ConversationView: View {
         #endif
         .toolbar {
             #if os(iOS)
-            // The title and, under it, the model: one short line each, between the bar's buttons.
+            // The title, with the model under it only when that's worth saying (kip#195).
             ToolbarItem(placement: .principal) {
                 ConversationTitle(title: title, conv: conv)
             }
             #else
-            if store.canChooseModels {
+            if conv != nil || store.canChooseModels {
                 ToolbarItem(placement: .automatic) {
-                    ModelMenu(conv: conv)
+                    ConversationMenu(conv: conv)
                 }
             }
             #endif
@@ -507,17 +507,28 @@ struct ConversationView: View {
     @ViewBuilder
     private func footer(for conv: String) -> some View {
         if let error = store.runErrors[conv] {
-            RunErrorCard(error: error, conv: conv)
-                .padding(.vertical, 6)
+            if !store.isMacOwner, AgentWords.needsTheMac(error) {
+                KipCantAnswerCard(conv: conv)
+                    .padding(.vertical, 6)
+            } else {
+                RunErrorCard(error: error, conv: conv)
+                    .padding(.vertical, 6)
+            }
         }
         if let hit = store.limitHits[conv] {
             LimitReachedCard(hit: hit, conv: conv)
                 .padding(.vertical, 6)
         }
         if let reauth = store.reauthNeeded[conv] {
-            SubscriptionReauthCard(requirement: reauth, conv: conv)
-                .id(conv)
-                .padding(.vertical, 6)
+            if store.isMacOwner {
+                SubscriptionReauthCard(requirement: reauth, conv: conv)
+                    .id(conv)
+                    .padding(.vertical, 6)
+            } else {
+                // Signing in is for the Mac's owner.
+                KipCantAnswerCard(conv: conv)
+                    .padding(.vertical, 6)
+            }
         }
         ForEach(store.approvals(in: conv)) { approval in
             ApprovalCard(approval: approval)
@@ -525,6 +536,10 @@ struct ConversationView: View {
         }
         ForEach(store.modelOffers(in: conv)) { offer in
             ModelOfferCard(offer: offer)
+                .padding(.vertical, 6)
+        }
+        if CodingToolOfferCard.shows(in: conv, store: store) {
+            CodingToolOfferCard(conv: conv)
                 .padding(.vertical, 6)
         }
         ForEach(store.settingsOffers(in: conv)) { offer in
@@ -570,6 +585,7 @@ struct ConversationView: View {
             store.work[conv]?.count ?? 0,
             store.approvals(in: conv).count,
             store.modelOffers(in: conv).count,
+            CodingToolOfferCard.shows(in: conv, store: store) ? 1 : 0,
             store.settingsOffers(in: conv).count,
             store.timedOut(in: conv).count,
             store.reauthNeeded[conv] != nil ? 1 : 0,
@@ -874,7 +890,7 @@ struct RunErrorCard: View {
             .fixedSize(horizontal: false, vertical: true)
             if retryHelps {
                 HStack(spacing: 12) {
-                    if let run = lastRequestRun {
+                    if let run = store.lastRequestRun(in: conv) {
                         Button("Try Again", systemImage: "arrow.clockwise") {
                             Task { await store.tryAgain(run: run, in: conv) }
                         }
@@ -898,16 +914,6 @@ struct RunErrorCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// The request the error is about: your newest message that started something.
-    private var lastRequestRun: String? {
-        guard let message = store.messages[conv]?.last(where: {
-            $0.role == .user && $0.kind == .message && $0.run != nil && $0.status != .queued
-                && $0.disposition != .steered && $0.disposition != .stopped
-        }),
-              let run = message.run, store.request(for: run, in: conv) != nil else { return nil }
-        return run
     }
 }
 

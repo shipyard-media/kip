@@ -69,6 +69,8 @@ public final class ChatStore {
     /// Whether this device works in the Mac owner's own space. True until the Mac says
     /// otherwise, so nothing the owner can change is hidden from them while it's read.
     public var isMacOwner: Bool { me?.isOwner ?? true }
+    /// Everyone who uses this Mac's Kip, for its owner (`loadFamily()`).
+    public private(set) var family = KipFamily(people: [])
     /// A profile event can arrive while a GET is waiting for its response.
     private var profileRevision = 0
     /// Today's model use and the daily limit, once Settings or a limit card has read it.
@@ -142,8 +144,18 @@ public final class ChatStore {
     public private(set) var modelList = ModelList(models: [], defaultAlias: nil)
     /// Latest coding agents list fetched on this session, used to reconcile subscription auth state.
     public private(set) var codingAgentsCache: CodingAgentList?
+    /// The model services that take a key, and whether your Mac has one. nil until Settings has
+    /// asked, and when this Mac doesn't say: it's older, or it isn't yours.
+    public private(set) var modelKeys: [ModelKey]?
+    /// The services Kip can look things up with, and whether each has a key. nil when your Mac
+    /// can't say.
+    public private(set) var searchKeys: [ModelKey]?
+    /// The one it looks things up with, by id.
+    public private(set) var searchService: String?
     /// Switch cards the agent offered, by conversation, until you tap Switch or Not Now.
     public private(set) var modelOffers: [String: [ModelOffer]] = [:]
+    /// Conversations where coding work started on a Mac with no coding tool, until answered.
+    public private(set) var codingToolOffers: Set<String> = []
     /// Settings cards Kip offered, by conversation, until you tap Not Now or put a changed
     /// card away.
     public private(set) var settingsOffers: [String: [SettingsOffer]] = [:]
@@ -286,14 +298,42 @@ public final class ChatStore {
 
     // MARK: Family (the owner's Mac adds people)
 
-    public func people() async throws -> [KipPerson] {
-        guard let service else { throw AgentError.notConnected }
-        return try await service.people()
+    /// Reads who uses this Mac's Kip. An answer that doesn't come keeps what was known.
+    public func loadFamily() async {
+        guard let service, isMacOwner else {
+            family = KipFamily(people: [])
+            return
+        }
+        let generation = pairing
+        if let fresh = try? await service.family(), generation == pairing { family = fresh }
     }
 
-    public func addPerson(named name: String) async throws -> NewKipPerson {
+    public func addPerson(named name: String, alias: String?) async throws -> NewKipPerson {
         guard let service else { throw AgentError.notConnected }
-        return try await service.addPerson(named: name)
+        return try await service.addPerson(named: name, alias: alias)
+    }
+
+    public func setModel(_ alias: String?, forPerson id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.setModel(alias, forPerson: id)
+    }
+
+    /// A family member's Kip with nothing to answer with yet: only the person who set Kip up can
+    /// change that, on their Mac (kip#202).
+    public var waitsForTheMacsOwner: Bool {
+        guard let me else { return false }
+        return !me.isOwner && me.canChat == false
+    }
+
+    /// How the plans and keys stand together, for the sentences in Settings.
+    public func plansAndKeys(agents: CodingAgentList?) -> PlansAndKeys {
+        PlansAndKeys(
+            plans: ModelPlan.all.filter { $0.state(agents: agents, models: modelList) == .ready },
+            defaultPlan: ModelPlan.plan(defaultModel?.subscriptionAgentID),
+            savedKeys: modelKeys?.filter(\.saved) ?? [],
+            canSearch: searchKey.map { $0.saved && $0.usable } ?? false,
+            hasFamily: !family.members.isEmpty
+        )
     }
 
     public func removePerson(_ id: String) async throws {
@@ -361,6 +401,9 @@ public final class ChatStore {
         limitHits = [:]
         reauthNeeded = [:]
         codingAgentsCache = nil
+        family = KipFamily(people: [])
+        take(keys: nil)
+        searchService = nil
         modelList = ModelList(models: [], defaultAlias: nil)
         toolClosedMessages = []
         subscriptionAgentRuns = []
@@ -380,6 +423,7 @@ public final class ChatStore {
         stepTexts = [:]
         plans = [:]
         modelOffers = [:]
+        codingToolOffers = []
         settingsOffers = [:]
         resetTransientState()
         // The previous Mac's reminders: its list, and whether it was read.
@@ -627,6 +671,75 @@ public final class ChatStore {
         try await macService().signOut(id, method: method, cancelOnly: cancelOnly)
     }
 
+    // MARK: Model keys
+
+    /// Whether Kip has a plan or a key to answer with.
+    public func hasPlanOrKey(agents: CodingAgentList?) -> Bool {
+        ModelPlan.all.contains { $0.state(agents: agents, models: modelList) == .ready }
+            || modelKeys?.contains { $0.saved } == true
+    }
+
+    public func loadModelKeys() async {
+        guard let service, isMacOwner else {
+            take(keys: nil)
+            return
+        }
+        do {
+            take(keys: try await service.modelKeys())
+        } catch AgentError.needsUpdate, AgentError.notAllowed {
+            take(keys: nil)
+        } catch {
+            // Out of reach for a moment: keep what was known.
+        }
+    }
+
+    /// Saves a service's key and reads the models again, so the ones it brings can be picked
+    /// at once.
+    public func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange {
+        let change = try await macService().saveModelKey(id, value: value)
+        if let keys = change.keys { take(keys: keys) }
+        await loadModels()
+        return change
+    }
+
+    public func removeModelKey(_ id: String) async throws -> ModelKeyChange {
+        let change = try await macService().removeModelKey(id)
+        if let keys = change.keys { take(keys: keys) }
+        await loadModels()
+        return change
+    }
+
+    private func take(keys: [ModelKey]?) {
+        modelKeys = keys.map { ModelKey.ordered($0.filter { $0.usedFor == .models }) }
+        searchKeys = keys.map { $0.filter { $0.usedFor == .search } }
+    }
+
+    // MARK: Web search
+
+    /// The service Kip looks things up with and its key, or nil when your Mac can't say.
+    public var searchKey: ModelKey? {
+        searchKeys?.first { $0.id == searchService }
+    }
+
+    public func loadWebSearch() async {
+        await loadModelKeys()
+        guard let service, isMacOwner else {
+            searchService = nil
+            return
+        }
+        do {
+            searchService = try await service.webSearch().provider
+        } catch AgentError.needsUpdate, AgentError.notAllowed {
+            searchService = nil
+        } catch {
+            // Out of reach for a moment: keep what was known.
+        }
+    }
+
+    public func setSearchService(_ id: String) async throws {
+        searchService = try await macService().setWebSearch(id).provider
+    }
+
     /// Forgets the token and stops listening.
     public func disconnect() {
         stop()
@@ -653,6 +766,9 @@ public final class ChatStore {
         limitHits = [:]
         reauthNeeded = [:]
         codingAgentsCache = nil
+        family = KipFamily(people: [])
+        take(keys: nil)
+        searchService = nil
         modelList = ModelList(models: [], defaultAlias: nil)
         activeRuns = [:]
         activity = [:]
@@ -676,6 +792,7 @@ public final class ChatStore {
         stepTexts = [:]
         plans = [:]
         modelOffers = [:]
+        codingToolOffers = []
         settingsOffers = [:]
         resetTransientState()
         pairing += 1
@@ -859,6 +976,12 @@ public final class ChatStore {
     }
 
     public var defaultModel: AgentModel? { modelList.defaultModel }
+
+    /// The model to name at the top of a conversation: only one that differs from the default,
+    /// or one that can't be reached.
+    public func modelWorthShowing(in conv: String?) -> AgentModel? {
+        modelList.modelWorthShowing(own: ownModel(of: conv))
+    }
 
     /// Moves a conversation to another model from its next message on; nil follows the default
     /// again. With no conversation yet, it applies to the new message once it's sent.
@@ -1091,6 +1214,11 @@ public final class ChatStore {
     /// Not Now on the agent's card.
     public func dismiss(_ offer: ModelOffer) {
         modelOffers[offer.conv]?.removeAll { $0.id == offer.id }
+    }
+
+    /// The coding tool offer was answered: it goes from every conversation.
+    public func dismissCodingToolOffers() {
+        codingToolOffers = []
     }
 
     public func modelOffers(in conv: String) -> [ModelOffer] {
@@ -2016,6 +2144,16 @@ public final class ChatStore {
         messages[conv] = without
     }
 
+    /// The request an error in `conv` is about: your newest message that started something.
+    public func lastRequestRun(in conv: String) -> String? {
+        guard let message = messages[conv]?.last(where: {
+            $0.role == .user && $0.kind == .message && $0.run != nil && $0.status != .queued
+                && $0.disposition != .steered && $0.disposition != .stopped
+        }),
+              let run = message.run, request(for: run, in: conv) != nil else { return nil }
+        return run
+    }
+
     /// Asks again for what started `run`, as a new message with the same words, for when a
     /// reply missed the mark. Photos and files aren't sent twice.
     public func tryAgain(run: String, in conv: String) async {
@@ -2508,6 +2646,7 @@ public final class ChatStore {
         unsentTicks.forget(conv)
         made.removeAll { $0.conv == conv }
         modelOffers[conv] = nil
+        codingToolOffers.remove(conv)
         settingsOffers[conv] = nil
         work[conv] = nil
         assets[conv] = nil
@@ -3256,6 +3395,8 @@ public final class ChatStore {
             list.removeAll { $0.id == offer.id || $0.alias == offer.alias }
             list.append(offer)
             modelOffers[offer.conv] = list
+        case .codingToolOffer(let conv):
+            codingToolOffers.insert(conv)
         case .settingsOffer(let offer):
             var list = settingsOffers[offer.conv] ?? []
             guard !list.contains(where: { $0.id == offer.id }) else { return }

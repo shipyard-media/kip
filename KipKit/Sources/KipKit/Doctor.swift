@@ -665,7 +665,7 @@ public enum KipDoctor {
             explanation: "This Mac was set up before Kip\u{2019}s assistant could use \(what). Updating turns them on and keeps any changes you made.",
             fix: DoctorFix(
                 action: .updateSettings, label: "Update", needsApproval: true,
-                approvalMessage: "Kip will update its own settings on your Mac so its assistant can use \(what), then restart its background services. Your models and limits stay as they are.",
+                approvalMessage: "Kip will update its own settings on your Mac so its assistant can use \(what), then restart its background services. Your limits stay as they are.",
                 remote: true
             )
         )

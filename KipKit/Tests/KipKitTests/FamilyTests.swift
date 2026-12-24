@@ -18,6 +18,54 @@ final class FamilyTests: XCTestCase {
         XCTAssertNil(owner.person.name)
     }
 
+    func testReadsWhatEachPersonsKipAnswersWith() throws {
+        let family = try JSONDecoder().decode(KipFamily.self, from: Data("""
+        {"people": [
+          {"id": "owner", "name": null, "owner": true, "me": true},
+          {"id": "p_01ABCD", "name": "Sam", "owner": false, "me": false,
+           "model": {"alias": "openrouter/anthropic/claude-sonnet-5", "name": "Claude Sonnet 5", "provider": "openrouter",
+                     "provider_name": "OpenRouter", "can_chat": true}},
+          {"id": "p_01EFGH", "name": "Ana", "owner": false, "me": false, "model": {"alias": null, "can_chat": false}}],
+         "new_person": {"model": {"alias": null, "can_chat": false}}}
+        """.utf8))
+        XCTAssertEqual(family.members.map(\.name), ["Sam", "Ana"])
+        XCTAssertEqual(family.members[0].model?.providerName, "OpenRouter")
+        XCTAssertEqual(family.members[1].model?.canChat, false)
+        XCTAssertEqual(family.newPersonModel?.canChat, false)
+
+        // A Mac from before this says only who's there.
+        let older = try JSONDecoder().decode(KipFamily.self, from: Data(#"{"people": [{"id": "p_01ABCD", "name": "Sam", "owner": false}]}"#.utf8))
+        XCTAssertNil(older.members[0].model)
+        XCTAssertNil(older.newPersonModel)
+    }
+
+    func testReadsWhetherAFamilyMembersKipCanAnswer() throws {
+        func canChat(_ extra: String) throws -> Bool? {
+            try JSONDecoder().decode(KipMe.self, from: Data("""
+            {"person": {"id": "p_01ABCD", "name": "Sam", "owner": false}, "manages_people": false\(extra)}
+            """.utf8)).canChat
+        }
+        XCTAssertEqual(try canChat(#", "can_chat": false"#), false)
+        XCTAssertEqual(try canChat(#", "can_chat": true"#), true)
+        XCTAssertNil(try canChat(""))
+    }
+
+    /// What only the Mac's owner can put right isn't shown to a family member as their problem.
+    func testErrorsOnlyTheMacsOwnerCanPutRight() {
+        for raw in [
+            "This coding agent is signed in with the Mac owner's own account, which can't be shared with anyone else. You'll need your own sign-in for it, which Kip can't set up for you yet.",
+            "model alias `openrouter/x` needs exeat egress (E1) for openrouter, and exeat does not offer it right now",
+            "model server answered 401: {\"error\": \"openrouter\"}",
+            "model server answered 402: openrouter",
+            "cannot reach the model at http://127.0.0.1:11434/v1",
+        ] {
+            XCTAssertTrue(AgentWords.needsTheMac(AgentWords.error(raw)), AgentWords.error(raw))
+        }
+        for raw in ["model server answered 429: openrouter", "planloopd is shutting down", "No results"] {
+            XCTAssertFalse(AgentWords.needsTheMac(AgentWords.error(raw)), AgentWords.error(raw))
+        }
+    }
+
     func testReadsSomeoneJustAddedWithTheirCode() throws {
         let added = try JSONDecoder().decode(NewKipPerson.self, from: Data("""
         {"person": {"id": "p_01ABCD", "name": "Sam", "created": "2026-12-22T11:00:00-08:00", "owner": false,
