@@ -68,6 +68,8 @@ public enum AgentEvent: Sendable, Equatable {
     case plan(conv: String, run: String?, plan: AgentPlan)
     /// The agent put something it made in front of you: a page, a picture, a document.
     case preview(conv: String, AgentPreview)
+    /// Kip filled a cart on a store's site for you to check out.
+    case cart(conv: String, AgentCart)
     /// The stream dropped events; reload what is on screen.
     case lagged(Int)
     /// A conversation got a new name (yours, or the agent's suggestion), on this device or
@@ -306,6 +308,9 @@ public enum AgentEvent: Sendable, Equatable {
             guard let conv = raw.conv, var p = raw.preview?.value else { return nil }
             if p.run == nil { p.run = raw.run?.id }
             return .preview(conv: conv, p)
+        case "cart":
+            guard let found = AgentCart.event(data) else { return nil }
+            return .cart(conv: found.conv, found.cart)
         case "lagged":
             return .lagged(raw.missed ?? 0)
         case "plan":
