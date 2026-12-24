@@ -55,7 +55,11 @@ targets:
     settings:
       base:
         PRODUCT_NAME: Kip
+        # The Mac app's ID is what its settings, sign-in and macOS permissions hang on, so it
+        # stays. iPhone and iPad have the ID Kip goes to TestFlight and the App Store with, which
+        # Apple never lets change after the first upload.
         PRODUCT_BUNDLE_IDENTIFIER: com.toddw.Kip
+        "PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*]": media.shipyard.kip
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES

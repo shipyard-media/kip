@@ -122,6 +122,20 @@ Kip is signed with the same team as the copy already in `/Applications` (or `KIP
 
 It needs Xcode, XcodeGen, Rust and Go, and says which is missing. The Mac that runs Kip's agent also needs Apple silicon and macOS 26 or later, for Apple's container tool. A Mac on macOS 14 or later without those can use Kip with another Mac that runs the agent. It doesn't sign in to anything or touch Kip's sign-ins and keys.
 
+### TestFlight
+
+Kip for iPhone and iPad has its own app ID, `media.shipyard.kip`; the Mac app keeps `com.toddw.Kip`. An iPhone with a Kip built before that change gets the new one as a second app: pair it, then delete the old one.
+
+`scripts/testflight.sh` makes the build Apple takes, from a checkout with nothing uncommitted and your team in `Config/Signing.local.xcconfig`. The team has to be in the Apple Developer Program, signed in to in Xcode, with an app for that ID in App Store Connect.
+
+```sh
+scripts/testflight.sh archive    # builds the archive and checks it on this Mac; no build is sent
+scripts/testflight.sh validate   # has Apple check that archive
+scripts/testflight.sh upload     # sends it to App Store Connect
+```
+
+Each upload needs a higher build number, which is the commit count, so upload from `main` or from a branch that will be merged into it. The Info.plist doesn't answer Apple's encryption question: Kip includes Tailscale's library, which does its own encryption, and the answer is for whoever distributes the app to give in App Store Connect.
+
 ### Check a change
 
 GitHub doesn't build or test pull requests: its Mac runners were a bottleneck, so the checks run on a Mac. Before merging, from the branch:

@@ -55,6 +55,7 @@ main() {
   ROOT="${KIP_LATEST_DIR:-$HOME/.kip-latest}"
   APP_DEST="/Applications/Kip.app"
   BUNDLE_ID="com.toddw.Kip"
+  PHONE_BUNDLE_ID="media.shipyard.kip"
   APP_SUPPORT="$HOME/Library/Application Support"
   RUN_DIR="$APP_SUPPORT/Kip/run"
   OLD_APP="/Applications/.Kip.app.old"
@@ -601,7 +602,7 @@ PY
     [ -n "$udid" ] || continue
     # Installing over the top keeps Kip's data on the device; it's never uninstalled.
     if xcrun devicectl --timeout 120 device install app --device "$udid" "$app" > "$ROOT/logs/install-$udid.log" 2>&1; then
-      xcrun devicectl --timeout 30 device process launch --device "$udid" "$BUNDLE_ID" >/dev/null 2>&1 || true
+      xcrun devicectl --timeout 30 device process launch --device "$udid" "$PHONE_BUNDLE_ID" >/dev/null 2>&1 || true
       note "Installed on $name"
     else
       note "Couldn't reach $name (is it on the same Wi-Fi and unlocked?). Details: $ROOT/logs/install-$udid.log"
