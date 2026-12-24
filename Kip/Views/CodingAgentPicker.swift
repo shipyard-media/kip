@@ -2,7 +2,7 @@
 import KipKit
 import SwiftUI
 
-/// The first time Kip connects to the Mac that runs your agent: pick the coding agents you
+/// Opened from the offer Kip makes the first time you ask it to build something: pick the coding tools you
 /// want. The default, Claude Code, is ticked, so one click on Add gets you going. Only the ones you pick are
 /// downloaded and kept up to date; Settings has the same list for later.
 struct CodingAgentPicker: View {
@@ -22,17 +22,10 @@ struct CodingAgentPicker: View {
     @State private var problem: String?
     @State private var signingInTarget: SignInTarget?
 
-    /// Set once you've added agents or chosen Not Now, so the list doesn't come back.
-    static let shownKey = "codingAgentPickerShown"
-
     init(list: CodingAgentList) {
         _list = State(initialValue: list)
         _picked = State(initialValue: Set(list.agents.filter(\.startsPicked).map(\.id)))
     }
-
-    /// Whether to show it: never shown before, and your Mac let this device list the agents
-    /// (so this is the Mac itself).
-    static var shouldShow: Bool { !UserDefaults.standard.bool(forKey: shownKey) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -214,7 +207,6 @@ struct CodingAgentPicker: View {
     }
 
     private func finish() {
-        UserDefaults.standard.set(true, forKey: Self.shownKey)
         dismiss()
     }
 }

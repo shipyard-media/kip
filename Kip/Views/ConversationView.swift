@@ -527,6 +527,10 @@ struct ConversationView: View {
             ModelOfferCard(offer: offer)
                 .padding(.vertical, 6)
         }
+        if CodingToolOfferCard.shows(in: conv, store: store) {
+            CodingToolOfferCard(conv: conv)
+                .padding(.vertical, 6)
+        }
         ForEach(store.settingsOffers(in: conv)) { offer in
             SettingsOfferCard(offer: offer)
                 .padding(.vertical, 6)
@@ -570,6 +574,7 @@ struct ConversationView: View {
             store.work[conv]?.count ?? 0,
             store.approvals(in: conv).count,
             store.modelOffers(in: conv).count,
+            CodingToolOfferCard.shows(in: conv, store: store) ? 1 : 0,
             store.settingsOffers(in: conv).count,
             store.timedOut(in: conv).count,
             store.reauthNeeded[conv] != nil ? 1 : 0,

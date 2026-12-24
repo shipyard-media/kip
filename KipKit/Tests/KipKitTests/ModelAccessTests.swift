@@ -58,6 +58,18 @@ final class ModelAccessTests: XCTestCase {
         XCTAssertNil(ModelList(models: [], defaultAlias: nil).modelWorthShowing(own: nil))
     }
 
+    @MainActor
+    func testTheCodingToolOfferComesFromTheMacAndGoesWhenAnswered() async throws {
+        let event = AgentEvent.decode(#"{"type":"coding_agents.offer","conv":"c1","run":"r1"}"#)
+        XCTAssertEqual(event, .codingToolOffer(conv: "c1"))
+        let store = ChatStore.live(environment: ["KIP_DEMO": "1"])
+        store.apply(try XCTUnwrap(event))
+        store.apply(.codingToolOffer(conv: "c2"))
+        XCTAssertEqual(store.codingToolOffers, ["c1", "c2"])
+        store.dismissCodingToolOffers()
+        XCTAssertTrue(store.codingToolOffers.isEmpty, "answered once, gone everywhere")
+    }
+
     func testTheModelsAKeyBrings() {
         let list = ModelList(models: [
             AgentModel(alias: "openrouter/anthropic/claude-x", name: "Claude X", kind: .api, providerSlug: "openrouter"),

@@ -147,6 +147,8 @@ public final class ChatStore {
     public private(set) var modelKeys: [ModelKey]?
     /// Switch cards the agent offered, by conversation, until you tap Switch or Not Now.
     public private(set) var modelOffers: [String: [ModelOffer]] = [:]
+    /// Conversations where coding work started on a Mac with no coding tool, until answered.
+    public private(set) var codingToolOffers: Set<String> = []
     /// Settings cards Kip offered, by conversation, until you tap Not Now or put a changed
     /// card away.
     public private(set) var settingsOffers: [String: [SettingsOffer]] = [:]
@@ -384,6 +386,7 @@ public final class ChatStore {
         stepTexts = [:]
         plans = [:]
         modelOffers = [:]
+        codingToolOffers = []
         settingsOffers = [:]
         resetTransientState()
         // The previous Mac's reminders: its list, and whether it was read.
@@ -633,6 +636,12 @@ public final class ChatStore {
 
     // MARK: Model keys
 
+    /// Whether Kip has a plan or a key to answer with.
+    public func hasPlanOrKey(agents: CodingAgentList?) -> Bool {
+        ModelPlan.all.contains { $0.state(agents: agents, models: modelList) == .ready }
+            || modelKeys?.contains { $0.saved } == true
+    }
+
     public func loadModelKeys() async {
         guard let service, isMacOwner else {
             modelKeys = nil
@@ -713,6 +722,7 @@ public final class ChatStore {
         stepTexts = [:]
         plans = [:]
         modelOffers = [:]
+        codingToolOffers = []
         settingsOffers = [:]
         resetTransientState()
         pairing += 1
@@ -1134,6 +1144,11 @@ public final class ChatStore {
     /// Not Now on the agent's card.
     public func dismiss(_ offer: ModelOffer) {
         modelOffers[offer.conv]?.removeAll { $0.id == offer.id }
+    }
+
+    /// The coding tool offer was answered: it goes from every conversation.
+    public func dismissCodingToolOffers() {
+        codingToolOffers = []
     }
 
     public func modelOffers(in conv: String) -> [ModelOffer] {
@@ -2551,6 +2566,7 @@ public final class ChatStore {
         unsentTicks.forget(conv)
         made.removeAll { $0.conv == conv }
         modelOffers[conv] = nil
+        codingToolOffers.remove(conv)
         settingsOffers[conv] = nil
         work[conv] = nil
         assets[conv] = nil
@@ -3299,6 +3315,8 @@ public final class ChatStore {
             list.removeAll { $0.id == offer.id || $0.alias == offer.alias }
             list.append(offer)
             modelOffers[offer.conv] = list
+        case .codingToolOffer(let conv):
+            codingToolOffers.insert(conv)
         case .settingsOffer(let offer):
             var list = settingsOffers[offer.conv] ?? []
             guard !list.contains(where: { $0.id == offer.id }) else { return }

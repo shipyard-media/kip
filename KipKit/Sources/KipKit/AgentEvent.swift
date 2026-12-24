@@ -81,6 +81,8 @@ public enum AgentEvent: Sendable, Equatable {
     case conversationsReordered([String])
     /// The agent offers to move a conversation to another model; Kip shows Switch.
     case modelOffer(ModelOffer)
+    /// Coding work started in a conversation and the Mac has no coding tool; Kip may offer one.
+    case codingToolOffer(conv: String)
     /// Kip offers to change some of its settings; Kip shows a card with Change.
     case settingsOffer(SettingsOffer)
     /// Change was tapped on a settings card, here or on another device: what changed, and why
@@ -327,6 +329,8 @@ public enum AgentEvent: Sendable, Equatable {
             guard let conv = raw.conv, let alias = raw.alias else { return nil }
             return .modelOffer(ModelOffer(conv: conv, run: raw.run?.id, id: raw.tc ?? "\(conv)-\(alias)",
                                           alias: alias, name: raw.name ?? alias))
+        case "coding_agents.offer":
+            return raw.conv.map { .codingToolOffer(conv: $0) }
         case "settings.offer":
             guard let conv = raw.conv, let tc = raw.tc else { return nil }
             let changes = raw.changes?.value?.compactMap(\.value) ?? []
