@@ -6,7 +6,7 @@ import Foundation
 /// words, so nothing you say yes to is ever left out.
 public struct AskedThing: Hashable, Sendable {
     public enum Shape: Hashable, Sendable {
-        case reminder, note, contact, email, event
+        case reminder, note, contact, email, event, text
     }
 
     public var shape: Shape
@@ -30,11 +30,15 @@ public struct AskedThing: Hashable, Sendable {
         case .contact: return "person.crop.circle"
         case .email: return "envelope"
         case .event: return "calendar"
+        case .text: return "message"
         }
     }
 
     static func make(tool: String?, args: JSONValue?, timeZone: TimeZone = .current, locale: Locale = .current) -> AskedThing? {
         guard let deed = Deed.Kind(tool: tool), let a = args?.objectValue else { return nil }
+        if deed == .sendText {
+            return TextAsk(args).map { AskedThing(shape: .text, title: $0.title, facts: $0.facts, text: $0.text) }
+        }
         var known = Set<String>()
         func text(_ key: String) -> String? {
             known.insert(key)
@@ -127,6 +131,7 @@ public struct Deed: Hashable, Sendable {
         case addContact
         case sendEmail, trashEmail
         case addEvent, changeEvent, deleteEvent
+        case sendText
 
         /// Nil for a tool with no words of its own here.
         init?(tool: String?) {
@@ -144,6 +149,7 @@ public struct Deed: Hashable, Sendable {
             case "google.calendar_create": self = .addEvent
             case "google.calendar_update": self = .changeEvent
             case "google.calendar_delete": self = .deleteEvent
+            case "messages.send": self = .sendText
             default: return nil
             }
         }
@@ -166,6 +172,9 @@ public struct Deed: Hashable, Sendable {
     /// The name in an ask's label, for the ones the agent words itself: "Friday" in "Send email
     /// to ann@example.com: Friday", "Lunch" in "Add to calendar: Lunch, 2026-12-23T12:00, invites…".
     static func name(in label: String?) -> String? {
+        // A text's label has who it goes to and never its words: "Send a text to Dana Lee".
+        let text = "Send a text to "
+        if let label, label.hasPrefix(text) { return String(label.dropFirst(text.count)) }
         guard let label, let colon = label.range(of: ": ") else { return nil }
         var name = String(label[colon.upperBound...])
         if let date = name.range(of: #", \d{4}-\d{2}-\d{2}"#, options: .regularExpression) {
@@ -191,13 +200,17 @@ public struct Deed: Hashable, Sendable {
         case .addEvent: return String(localized: "Add this to your calendar?")
         case .changeEvent: return String(localized: "Change this event?")
         case .deleteEvent: return String(localized: "Delete this event?")
+        case .sendText: return String(localized: "Send this text?")
         }
     }
 
     /// The one line the card shrinks to. `worked` is nil until it's really done, so Kip never
     /// says it added something when you only said that it may.
     public func line(_ outcome: Record.Outcome, worked: Bool?) -> String {
-        let it = name.map { "\u{201C}\($0)\u{201D}" } ?? String(localized: "it")
+        // A text goes by the person, and a person isn't in quotation marks.
+        let it = kind == .sendText
+            ? name ?? String(localized: "them")
+            : name.map { "\u{201C}\($0)\u{201D}" } ?? String(localized: "it")
         switch (outcome, worked) {
         case (.allowed, true?): return done(it)
         case (.allowed, false?): return String(localized: "Couldn\u{2019}t \(verb(it))")
@@ -219,6 +232,7 @@ public struct Deed: Hashable, Sendable {
         case .sendEmail: return String(localized: "send \(it)")
         case .trashEmail: return String(localized: "move \(it) to the trash")
         case .addEvent: return String(localized: "add \(it) to your calendar")
+        case .sendText: return String(localized: "text \(it)")
         }
     }
 
@@ -234,6 +248,7 @@ public struct Deed: Hashable, Sendable {
         case .sendEmail: return String(localized: "Sent \(it)")
         case .trashEmail: return String(localized: "Moved \(it) to the trash")
         case .addEvent: return String(localized: "Added \(it) to your calendar")
+        case .sendText: return String(localized: "Texted \(it)")
         }
     }
 }

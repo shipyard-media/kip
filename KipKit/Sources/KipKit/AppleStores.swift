@@ -4,6 +4,7 @@ import Contacts
 import CoreServices
 import EventKit
 import Foundation
+import MessagesReading
 
 // MARK: - Contacts, Reminders and Notes as macOS keeps them
 //
@@ -16,6 +17,7 @@ import Foundation
 
 public enum AppleAccess {
     public static let notesBundleID = "com.apple.Notes"
+    public static let messagesBundleID = "com.apple.MobileSMS"
 
     /// What macOS allows Kip now, without asking. Notes reads as unknown while the Notes app
     /// isn't open, since macOS only says for an app that's running.
@@ -39,6 +41,20 @@ public enum AppleAccess {
             }
         case .notes:
             return automationState(ask: false)
+        case .messages:
+            return messagesState(MessagesReaderClient().status())
+        }
+    }
+
+    /// Reading texts goes through Kip's reader, so this asks it: a moment's wait, never on the
+    /// main thread. Whether macOS was never asked or said no can't be told apart from here, and
+    /// the way on is the same: Set Up….
+    static func messagesState(_ status: Result<MessagesAnswer.Access, MessagesReaderClient.Failure>) -> AppleConnections.Access {
+        switch status {
+        case .success(.granted), .success(.empty): return .granted
+        case .success(.denied), .failure(.notRunning): return .notDetermined
+        case .failure(.unsigned): return .restricted
+        case .failure(.timedOut): return .unknown
         }
     }
 
@@ -53,13 +69,27 @@ public enum AppleAccess {
         case .notes:
             guard await openNotesInBackground() else { return .unknown }
             return await Task.detached(priority: .userInitiated) { automationState(ask: true) }.value
+        case .messages:
+            // Set up on its own sheet: macOS has no dialog for it.
+            return await Task.detached(priority: .userInitiated) { state(.messages) }.value
         }
         return state(kind)
     }
 
-    /// Whether Kip may control Notes. Asking blocks until you answer, so never on the main thread.
-    static func automationState(ask: Bool) -> AppleConnections.Access {
-        let target = NSAppleEventDescriptor(bundleIdentifier: notesBundleID)
+    /// Whether Kip may have the Messages app send a text.
+    public static func sendingState() -> AppleConnections.Access { automationState(ask: false, of: messagesBundleID) }
+
+    /// Asks macOS whether Kip may have the Messages app send texts. macOS shows its own dialog
+    /// the first time. Only Kip for Mac calls this, from the Messages setup.
+    public static func requestSending() async -> AppleConnections.Access {
+        guard await openInBackground(messagesBundleID) else { return .unknown }
+        return await Task.detached(priority: .userInitiated) { automationState(ask: true, of: messagesBundleID) }.value
+    }
+
+    /// Whether Kip may control Notes, or another app. Asking blocks until you answer, so never
+    /// on the main thread.
+    static func automationState(ask: Bool, of bundleID: String = notesBundleID) -> AppleConnections.Access {
+        let target = NSAppleEventDescriptor(bundleIdentifier: bundleID)
         guard let desc = target.aeDesc else { return .unknown }
         let status = AEDeterminePermissionToAutomateTarget(desc, AEEventClass(typeWildCard), AEEventID(typeWildCard), ask)
         switch status {
@@ -70,25 +100,31 @@ public enum AppleAccess {
         }
     }
 
-    static var notesIsRunning: Bool {
-        !NSRunningApplication.runningApplications(withBundleIdentifier: notesBundleID).isEmpty
+    static var notesIsRunning: Bool { isRunning(notesBundleID) }
+
+    static func isRunning(_ bundleID: String) -> Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
     }
 
     /// Opens Notes without bringing it to the front, and waits up to 10 seconds for it.
     @discardableResult
-    public static func openNotesInBackground() async -> Bool {
-        if notesIsRunning { return true }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: notesBundleID) else { return false }
+    public static func openNotesInBackground() async -> Bool { await openInBackground(notesBundleID) }
+
+    /// The same for any app.
+    @discardableResult
+    static func openInBackground(_ bundleID: String) async -> Bool {
+        if isRunning(bundleID) { return true }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return false }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.hides = true
         configuration.addsToRecentItems = false
         _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         for _ in 0..<40 {
-            if notesIsRunning || automationState(ask: false) != .unknown { return true }
+            if isRunning(bundleID) || automationState(ask: false, of: bundleID) != .unknown { return true }
             try? await Task.sleep(for: .milliseconds(250))
         }
-        return notesIsRunning
+        return isRunning(bundleID)
     }
 
     /// Waits for an async call from synchronous code (the helper answers one call at a time).
@@ -355,6 +391,31 @@ public final class EventKitRemindersStore: RemindersStore {
     }
 }
 
+// MARK: AppleScript
+
+/// Calling a handler of a compiled script with typed parameters: what a model or anyone else
+/// wrote is only ever a value, never part of a script.
+enum ScriptCall {
+    static func fourCC(_ s: String) -> FourCharCode {
+        s.utf8.reduce(0) { ($0 << 8) | FourCharCode($1) }
+    }
+
+    static func event(_ handler: String, _ parameters: [NSAppleEventDescriptor]) -> NSAppleEventDescriptor {
+        let event = NSAppleEventDescriptor.appleEvent(
+            withEventClass: fourCC("ascr"), // kASAppleScriptSuite
+            eventID: fourCC("psbr"), // kASSubroutineEvent
+            targetDescriptor: NSAppleEventDescriptor.currentProcess(),
+            returnID: AEReturnID(kAutoGenerateReturnID),
+            transactionID: AETransactionID(kAnyTransactionID)
+        )
+        event.setDescriptor(NSAppleEventDescriptor(string: handler.lowercased()), forKeyword: fourCC("snam")) // keyASSubroutineName
+        let list = NSAppleEventDescriptor.list()
+        for (i, p) in parameters.enumerated() { list.insert(p, at: i + 1) }
+        event.setDescriptor(list, forKeyword: fourCC("----")) // keyDirectObject
+        return event
+    }
+}
+
 // MARK: Notes
 
 /// Apple Notes, through a fixed AppleScript compiled once and called with typed parameters.
@@ -475,24 +536,10 @@ public final class AppleScriptNotesStore: NotesStore {
         throw failure(for: access, app: "Notes")
     }
 
-    private static func fourCC(_ s: String) -> FourCharCode {
-        s.utf8.reduce(0) { ($0 << 8) | FourCharCode($1) }
-    }
-
     /// Calls one of the script's handlers with these parameters.
     private func call(_ handler: String, _ parameters: [NSAppleEventDescriptor]) throws -> NSAppleEventDescriptor {
         try checkAccess()
-        let event = NSAppleEventDescriptor.appleEvent(
-            withEventClass: Self.fourCC("ascr"), // kASAppleScriptSuite
-            eventID: Self.fourCC("psbr"), // kASSubroutineEvent
-            targetDescriptor: NSAppleEventDescriptor.currentProcess(),
-            returnID: AEReturnID(kAutoGenerateReturnID),
-            transactionID: AETransactionID(kAnyTransactionID)
-        )
-        event.setDescriptor(NSAppleEventDescriptor(string: handler.lowercased()), forKeyword: Self.fourCC("snam")) // keyASSubroutineName
-        let list = NSAppleEventDescriptor.list()
-        for (i, p) in parameters.enumerated() { list.insert(p, at: i + 1) }
-        event.setDescriptor(list, forKeyword: Self.fourCC("----")) // keyDirectObject
+        let event = ScriptCall.event(handler, parameters)
         var error: NSDictionary?
         let result = try script().executeAppleEvent(event, error: &error)
         if let error {
@@ -565,6 +612,150 @@ public final class AppleScriptNotesStore: NotesStore {
         let d = try call("kipAppend", [NSAppleEventDescriptor(string: id), NSAppleEventDescriptor(string: html)])
         guard let s = Self.summary(d) else { throw MCPToolFailure("Notes changed the note but didn't say which.") }
         return s
+    }
+}
+
+// MARK: Messages
+
+/// Names for the people in texts, from Contacts, when macOS lets Kip look. Each number is looked
+/// up once.
+public final class ContactsPeople: PeopleStore {
+    private let contacts = ContactsFrameworkStore()
+    private var known: [String: ContactCard?] = [:]
+
+    public init() {}
+
+    public var available: Bool { AppleAccess.state(.contacts) == .granted }
+
+    public func people(named name: String) throws -> [ContactCard] { try contacts.search(name, limit: 25) }
+
+    public func person(at address: String) throws -> ContactCard? {
+        let key = MessagesAddress.key(address)
+        if let found = known[key] { return found }
+        let found = try contacts.search(address, limit: 5)
+            .first { card in MessagesTools.addresses(card).contains { MessagesAddress.same($0, address) } }
+        known[key] = .some(found)
+        return found
+    }
+}
+
+/// Texts on this Mac: the history through Kip's reader, and sending through the Messages app,
+/// with a fixed AppleScript that's called with typed parameters.
+public final class MacMessagesStore: MessagesStore {
+    static let source = #"""
+    on kipFindChat(theEnd)
+        tell application "Messages" to set allIDs to id of every chat
+        repeat with x in allIDs
+            if (x as text) ends with theEnd then return (x as text)
+        end repeat
+        return ""
+    end kipFindChat
+
+    on kipSendToChat(chatID, theText)
+        tell application "Messages" to send theText to chat id chatID
+        return "ok"
+    end kipSendToChat
+
+    on kipSendToAddress(theAddress, bySMS, theText)
+        tell application "Messages"
+            if bySMS then
+                set theAccount to first account whose service type is SMS and enabled is true
+            else
+                set theAccount to first account whose service type is iMessage and enabled is true
+            end if
+            send theText to participant theAddress of theAccount
+        end tell
+        return "ok"
+    end kipSendToAddress
+    """#
+
+    private let reader = MessagesReaderClient()
+    private var compiled: NSAppleScript?
+
+    public init() {}
+
+    public func ask(_ request: MessagesRequest) throws -> MessagesAnswer {
+        do {
+            return try reader.ask(request)
+        } catch MessagesReaderClient.Failure.timedOut {
+            throw MCPToolFailure("Messages took too long to answer. Try again in a moment.")
+        } catch MessagesReaderClient.Failure.unsigned {
+            throw MCPToolFailure("This copy of Kip isn't signed by a developer, so macOS can't give it access to Messages.")
+        } catch {
+            throw AppleAccessProblem.messagesNotSetUp
+        }
+    }
+
+    public func pause(seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
+
+    public func send(_ text: String, to destination: TextDestination) throws {
+        try checkAccess()
+        let words = NSAppleEventDescriptor(string: text)
+        switch destination {
+        case .chat(let id):
+            // The app and its history don't always agree on the first part of a conversation's
+            // id (`any;-;`, `iMessage;-;`), so it's found by the rest.
+            let end = String(id.drop { $0 != ";" })
+            var found = ""
+            if end.count > 3 { found = try call("kipFindChat", [NSAppleEventDescriptor(string: end)]).stringValue ?? "" }
+            if !found.isEmpty {
+                _ = try call("kipSendToChat", [NSAppleEventDescriptor(string: found), words])
+            } else if end.hasPrefix(";-;") {
+                // One person whose conversation the app no longer lists.
+                let bySMS = id.hasPrefix("SMS")
+                _ = try call("kipSendToAddress", [NSAppleEventDescriptor(string: String(end.dropFirst(3))), NSAppleEventDescriptor(boolean: bySMS), words])
+            } else {
+                throw MCPToolFailure("Nothing was sent: the Messages app doesn't show that group. Tell the user to open it in Messages once, then ask again.")
+            }
+        case .address(let address, let sms):
+            _ = try call("kipSendToAddress", [NSAppleEventDescriptor(string: Self.plain(address)), NSAppleEventDescriptor(boolean: sms), words])
+        }
+    }
+
+    /// A number the way Messages takes it: digits, with the plus when there is one.
+    static func plain(_ address: String) -> String {
+        guard !address.contains("@") else { return address.trimmingCharacters(in: .whitespaces) }
+        let digits = address.filter { $0.isASCII && $0.isNumber }
+        return address.trimmingCharacters(in: .whitespaces).hasPrefix("+") ? "+" + digits : digits
+    }
+
+    private func checkAccess() throws {
+        if AppleAccess.sendingState() == .granted { return }
+        if !AppleAccess.isRunning(AppleAccess.messagesBundleID) {
+            _ = AppleAccess.wait(seconds: 12) { await AppleAccess.openInBackground(AppleAccess.messagesBundleID) }
+        }
+        switch AppleAccess.sendingState() {
+        case .granted: return
+        case .denied, .restricted:
+            throw MCPToolFailure("Nothing was sent: Kip isn't allowed to use the Messages app. Tell the user to turn on Messages under Kip in the Mac's System Settings › Privacy & Security › Automation.")
+        case .notDetermined:
+            throw MCPToolFailure("Nothing was sent: Kip hasn't been allowed to send yet. Tell the user to open Kip on their Mac, go to Settings › Connections, choose Set Up… under Messages, and allow sending.")
+        case .unknown:
+            throw MCPToolFailure("Nothing was sent: the Messages app didn't open on the Mac. Try again in a moment.")
+        }
+    }
+
+    private func call(_ handler: String, _ parameters: [NSAppleEventDescriptor]) throws -> NSAppleEventDescriptor {
+        if compiled == nil {
+            var error: NSDictionary?
+            guard let s = NSAppleScript(source: Self.source), s.compileAndReturnError(&error) else {
+                throw MCPToolFailure("Nothing was sent: the Messages app couldn't be reached.")
+            }
+            compiled = s
+        }
+        var error: NSDictionary?
+        let result = compiled?.executeAppleEvent(ScriptCall.event(handler, parameters), error: &error)
+        if let error {
+            let number = (error[NSAppleScript.errorNumber] as? NSNumber)?.intValue ?? 0
+            switch number {
+            case -1743, -1744: throw MCPToolFailure("Nothing was sent: Kip isn't allowed to use the Messages app. Tell the user to turn on Messages under Kip in the Mac's System Settings › Privacy & Security › Automation.")
+            case -1728, -1719: throw MCPToolFailure("Nothing was sent: Messages has no account on this Mac that can send this. iMessage needs the user to be signed in; SMS needs Text Message Forwarding turned on for this Mac on their iPhone, in Settings › Apps › Messages.")
+            // It may have gone out all the same, for example when the app was slow to answer.
+            default: throw MCPToolFailure("Messages didn't confirm it (error \(number)). Tell the user to check in the Messages app before anything is sent again.")
+            }
+        }
+        guard let result else { throw MCPToolFailure("Messages didn't confirm it. Tell the user to check in the Messages app before anything is sent again.") }
+        return result
     }
 }
 #endif

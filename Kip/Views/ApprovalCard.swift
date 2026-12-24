@@ -82,7 +82,7 @@ struct ApprovalCard: View {
             } else if let pull = approval.pullRequest {
                 PullRequestPreview(proposal: pull)
             } else if AppleConnectionAsk.isAppleTool(approval.tool), let detail = approval.detail, !detail.isEmpty {
-                // A change to Contacts, Notes or Reminders: exactly what it will do, shown in
+                // A change to Contacts, Notes or Reminders, or a text: exactly what it will do, shown in
                 // full, since that's what you're saying yes to.
                 Text(verbatim: detail)
                     .font(.subheadline)

@@ -58,6 +58,7 @@ struct KipApp: App {
                     Task { await away.returned(open: navigator.selectedConversation) { await store.lastLookedAnywhere() } }
                     #if os(macOS)
                     pageChecker.start(with: store)
+                    MessagesReaderAgent.refreshAfterUpdate()
                     doctor.attach(services: localServices, network: network, store: store)
                     Task {
                         await localServices.start()
