@@ -1,3 +1,4 @@
+import Accessibility
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import KipKit
@@ -134,8 +135,9 @@ struct PairedDevicesSection: View {
     }
 }
 
-/// The QR code an iPhone or iPad scans to pair, with Scan Code in Kip (or the Camera app). It closes by itself once a new
-/// device shows up.
+/// The QR code an iPhone or iPad scans to pair, with Scan Code in Kip (or the Camera app). Once a
+/// new device shows up, Kip's boat sets off for it from where the code was, and the sheet closes
+/// by itself (kip#212).
 private struct PairingCodeSheet: View {
     @Environment(ChatStore.self) private var store
     @Environment(PrivateNetworkController.self) private var network
@@ -144,28 +146,53 @@ private struct PairingCodeSheet: View {
     let known: Set<String>
     let done: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The device that just paired, and when it was seen.
+    @State private var paired: (device: PairedDevice, at: Date)?
+
     var body: some View {
-        VStack(spacing: 16) {
+        // Drawn once, out here: not again for every frame of the boat.
+        let code = link.flatMap { QRCode.image(for: $0) }
+        // Nothing to draw over and over until a device has paired.
+        TimelineView(.animation(paused: paired == nil)) { context in
+            sheet(code: code, since: paired.map { max(0, context.date.timeIntervalSince($0.at)) })
+        }
+        .frame(minWidth: 320)
+        .task { await waitForTheNewDevice() }
+    }
+
+    /// - Parameter t: seconds since the new device was seen, once it was. Everything keeps its
+    ///   place, so the sheet stays the same size.
+    private func sheet(code: CGImage?, since t: Double?) -> some View {
+        let shown = t.map(PairingFarewell.code(at:)) ?? 1
+        return VStack(spacing: 16) {
             Text("Pair iPhone or iPad")
                 .font(.title2.weight(.semibold))
-            if let link, let image = QRCode.image(for: link) {
+                .opacity(shown)
+            if let link, let code {
                 // Not decorative: VoiceOver reads it as an image, with what to do with it.
-                Image(image, scale: 1, label: Text("QR code for pairing an iPhone or iPad"))
+                Image(code, scale: 1, label: Text("QR code for pairing an iPhone or iPad"))
                     .interpolation(.none)
                     .resizable()
                     .frame(width: 220, height: 220)
                     .padding(12)
                     .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .accessibilityHint("Scan it with Kip on your iPhone or iPad.")
-                Text("In Kip on your iPhone or iPad, tap Scan Code and point it at this code. Then tap Pair.")
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let expires = offer.expires {
-                    Text("The code works once, until \(expires, format: .dateTime.hour().minute()).")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    .opacity(shown)
+                    .overlay { farewell(since: t) }
+                    .zIndex(1)
+                Group {
+                    Text("In Kip on your iPhone or iPad, tap Scan Code and point it at this code. Then tap Pair.")
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let expires = offer.expires {
+                        Text("The code works once, until \(expires, format: .dateTime.hour().minute()).")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("Copy Link") { copy(link) }
                 }
-                Button("Copy Link") { copy(link) }
+                .opacity(shown)
             } else {
                 Text(whyNoCode)
                     .multilineTextAlignment(.center)
@@ -182,10 +209,42 @@ private struct PairingCodeSheet: View {
             }
             Button("Done", action: done)
                 .keyboardShortcut(.defaultAction)
+                .opacity(shown)
         }
         .padding(24)
-        .frame(minWidth: 320)
-        .task { await waitForTheNewDevice() }
+    }
+
+    /// What takes the code's place: the boat, waiting out of sight until it's needed so its clip
+    /// starts at once, and then the good news.
+    @ViewBuilder
+    private func farewell(since t: Double?) -> some View {
+        ZStack {
+            if !reduceMotion {
+                KipClip(name: .leave, size: PairingFarewell.boatSize, plays: (t ?? 0) >= PairingFarewell.clipStarts)
+                    .scaleEffect(PairingFarewell.boatScale(at: t ?? 0))
+                    .opacity(PairingFarewell.boatOpacity(at: t ?? 0))
+                    .offset(x: PairingFarewell.boatOffset(at: t ?? 0))
+            }
+            if let t, let paired {
+                VStack(spacing: 14) {
+                    if reduceMotion {
+                        KipStill()
+                            .frame(width: 96, height: 96)
+                            .accessibilityHidden(true)
+                    }
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 46))
+                        .foregroundStyle(.white, .green)
+                        .accessibilityHidden(true)
+                    Text(paired.device.pairedWords)
+                        .font(.title3.weight(.semibold))
+                        .fixedSize()
+                }
+                .opacity(reduceMotion ? PairingFarewell.doneWithoutMotion(at: t) : PairingFarewell.done(at: t))
+            }
+        }
+        // The space the code has, however large the boat is.
+        .frame(width: 0, height: 0)
     }
 
     /// What the QR code holds: Kip's own address on your private network when this Mac lets
@@ -219,12 +278,17 @@ private struct PairingCodeSheet: View {
         }
     }
 
-    /// Checks every two seconds whether a device has paired, and closes when one has.
+    /// Checks twice a second whether a device has paired, so the boat leaves here before it arrives
+    /// there. Says so when one has, and closes.
     private func waitForTheNewDevice() async {
         while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(2))
-            if let now = try? await store.pairedDevices(), now.contains(where: { !known.contains($0.id) }) {
-                done()
+            try? await Task.sleep(for: .milliseconds(500))
+            if let now = try? await store.pairedDevices(), let device = now.first(where: { !known.contains($0.id) }) {
+                paired = (device, Date())
+                AccessibilityNotification.Announcement(device.pairedWords).post()
+                // Without a code there's no place for the boat to leave from.
+                if link != nil { try? await Task.sleep(for: .seconds(PairingFarewell.closes)) }
+                if !Task.isCancelled { done() }
                 return
             }
         }

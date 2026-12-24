@@ -411,6 +411,9 @@ struct SettingsView: View {
                 switch link {
                 case .invite(let invite):
                     try await store.pair(with: invite, deviceName: Self.deviceName)
+                    #if os(iOS)
+                    PairedHello.showOnce(in: navigator)
+                    #endif
                 case .address(let address):
                     try await store.connect(to: address)
                 }

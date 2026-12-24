@@ -1,4 +1,6 @@
-"""Kip's boat with no tile behind it, for the chat's work line (transparent background).
+"""Kip's first boat with no tile behind it (transparent background). Kept for the record: since
+kip#212 the still, the rock, the nod and the turn are pictures from the boat built in Blender
+(Kip/Resources/Tugboat), and the clips come from pairing/ through encode_alpha.swift.
 
 Uses the same cut-out boat as make_tiles.py, but keeps the alpha instead of putting the boat
 on the pale sky tile, and writes:
