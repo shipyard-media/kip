@@ -571,8 +571,14 @@ struct ConversationView: View {
             }
         }
         ForEach(store.approvals(in: conv)) { approval in
-            ApprovalCard(approval: approval)
-                .padding(.vertical, 6)
+            Group {
+                if let spend = approval.spend {
+                    SpendCard(approval: approval, spend: spend)
+                } else {
+                    ApprovalCard(approval: approval)
+                }
+            }
+            .padding(.vertical, 6)
         }
         ForEach(store.modelOffers(in: conv)) { offer in
             ModelOfferCard(offer: offer)

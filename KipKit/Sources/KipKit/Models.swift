@@ -727,8 +727,11 @@ public struct Approval: Identifiable, Hashable, Sendable {
     /// What you're saying yes to, drawn as what it is, when Kip knows how (kip#158).
     public var thing: AskedThing?
     public var deed: Deed?
+    /// A request held near its amount, asking whether to go on (kip#219).
+    public var spend: SpendAsk?
 
-    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = [], thing: AskedThing? = nil, deed: Deed? = nil) {
+    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = [], thing: AskedThing? = nil, deed: Deed? = nil, spend: SpendAsk? = nil) {
+        self.spend = spend
         self.thing = thing
         self.deed = deed
         self.options = options
@@ -869,6 +872,7 @@ struct PlanloopApproval: Decodable {
     var state: String?
     var timeout_secs: Int?
     var options: Lenient<[String]>?
+    var spend: Lenient<SpendAsk>?
 
     var approval: Approval {
         let isQuestion = kind == "question"
@@ -899,7 +903,8 @@ struct PlanloopApproval: Decodable {
                     .filter { !$0.isEmpty }.prefix(6).map { $0 }
                 : [],
             thing: thing,
-            deed: isQuestion ? nil : Deed(tool: tool, name: plain.target ?? thing?.title ?? Deed.name(in: label))
+            deed: isQuestion ? nil : Deed(tool: tool, name: plain.target ?? thing?.title ?? Deed.name(in: label)),
+            spend: isQuestion ? spend?.value : nil
         )
     }
 }
@@ -1003,6 +1008,7 @@ struct EventApproval: Decodable {
     var pull_request: PullRequestProposal?
     var install: InstallAsk?
     var options: Lenient<[String]>?
+    var spend: Lenient<SpendAsk>?
 
     var isExeat: Bool { id.hasPrefix("ap_") }
 
@@ -1011,7 +1017,7 @@ struct EventApproval: Decodable {
         if isExeat {
             a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires, site: site, pull_request: pull_request, install: install).approval
         } else {
-            a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs, options: options).approval
+            a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs, options: options, spend: spend).approval
         }
         if a.conv == nil { a.conv = eventConv }
         if a.run == nil { a.run = eventRun }

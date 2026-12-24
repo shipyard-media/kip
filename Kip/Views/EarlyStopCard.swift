@@ -38,7 +38,7 @@ struct EarlyStopCard: View {
                 .controlSize(.small)
                 .disabled(sending)
                 if why == .spend, store.isMacOwner, store.canManageUsage {
-                    Button("Set a Limit\u{2026}", action: showUsage)
+                    Button("Change Limit\u{2026}", action: showUsage)
                         .buttonStyle(.borderless)
                         .font(.footnote)
                 }

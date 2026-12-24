@@ -1141,6 +1141,19 @@ public final class ChatStore {
         }
     }
 
+    /// Whether this device can change how much one request may use: the Mac's owner can.
+    public var canSetRequestLimit: Bool { isMacOwner && usage?.requestLimit != nil }
+
+    /// How much one request may use before Kip asks, in dollars; nil for no limit.
+    public func setRequestLimit(_ usd: Double?) async {
+        guard let service else { return }
+        do {
+            usage = try await service.setRequestLimit(usd)
+        } catch {
+            alert = message(for: error)
+        }
+    }
+
     /// Raise for Today. True when it was raised, so a card can carry on with your request.
     @discardableResult
     public func raiseDailyLimit(by tokens: Int) async -> Bool {
@@ -3459,7 +3472,8 @@ public final class ChatStore {
             if approval.isPending {
                 approvals.append(approval)
             } else {
-                if approval.isExpired, var ended = known,
+                // A held request nobody answered has its own card, under its answer.
+                if approval.isExpired, var ended = known, ended.spend == nil,
                    !timedOut.contains(where: { $0.id == approval.id }) {
                     // The end event may carry only the id and state; keep what the card said.
                     ended.state = approval.state
