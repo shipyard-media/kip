@@ -309,6 +309,8 @@ public struct ConversationHistory: Decodable, Sendable {
     public var runTimes: [RunTime] = []
     /// What you ticked in the lists in the replies.
     public var ticks: [Tick] = []
+    /// The better model Kip suggested under its last answer, while it waits for you.
+    public var modelOffer: ModelOffer?
 
     /// A row of the history. Notes the agent sent mid-run, questions you answered and
     /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
@@ -440,6 +442,7 @@ public struct ConversationHistory: Decodable, Sendable {
         case id, messages, queued, previews, work, steps, runs, ticks
         case activeRun = "active_run"
         case plan
+        case modelOffer = "model_offer"
     }
 
     public init(from decoder: Decoder) throws {
@@ -459,6 +462,7 @@ public struct ConversationHistory: Decodable, Sendable {
         work = steps.isEmpty ? lines.enumerated().map { $0.element.step(at: $0.offset) } : steps
         runTimes = (try? c.decodeIfPresent([Lenient<RunTime>].self, forKey: .runs))?.compactMap(\.value) ?? []
         ticks = (try? c.decodeIfPresent([Lenient<Tick>].self, forKey: .ticks))?.compactMap(\.value) ?? []
+        modelOffer = try? c.decodeIfPresent(ModelOffer.self, forKey: .modelOffer)
     }
 }
 

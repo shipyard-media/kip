@@ -200,6 +200,8 @@ public enum WorkStage: String, Hashable, Sendable, CaseIterable {
 /// history and the `run.time` event.
 public struct RunTime: Hashable, Sendable, Decodable {
     public var run: String
+    /// Who answered in place of the conversation's model ("Claude Code"), when somebody did.
+    public var by: String?
     /// success, error, cancelled…
     public var state: String
     /// Working time in seconds, without the time it waited for your answer.
@@ -216,11 +218,13 @@ public struct RunTime: Hashable, Sendable, Decodable {
     enum CodingKeys: String, CodingKey {
         case run, state, ms
         case waited = "waited_ms"
+        case by
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         run = try c.decode(String.self, forKey: .run)
+        by = (try? c.decodeIfPresent(String.self, forKey: .by)).flatMap { $0.isEmpty ? nil : $0 }
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
         let waited = try c.decodeIfPresent(Double.self, forKey: .waited) ?? 0
         seconds = try c.decodeIfPresent(Double.self, forKey: .ms).map { max(0, $0 - waited) / 1000 }

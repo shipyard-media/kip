@@ -116,7 +116,8 @@ struct ConversationTitle: View {
     }
 }
 
-/// The agent's offer to move this conversation to another model, after you asked for one.
+/// The agent's offer to move this conversation to another model, after you asked for one or
+/// when one you have suits it better.
 /// Nothing changes until you tap Switch.
 struct ModelOfferCard: View {
     @Environment(ChatStore.self) private var store
@@ -126,7 +127,7 @@ struct ModelOfferCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Switch models", systemImage: "cpu")
+            Label(offer.suggestion == nil ? LocalizedStringKey("Switch models") : LocalizedStringKey("A better fit"), systemImage: "cpu")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
 
@@ -171,6 +172,7 @@ struct ModelOfferCard: View {
     }
 
     private var subtitle: String {
+        if let suggestion = offer.suggestion { return suggestion.words }
         if let current = store.model(for: offer.conv), current.alias != offer.alias {
             return String(localized: "It answers from your next message. This conversation uses \(current.displayName) now.")
         }

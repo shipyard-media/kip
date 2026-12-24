@@ -110,6 +110,17 @@ final class WorkOutlineTests: XCTestCase {
         XCTAssertNil(line([words("n", .note, hasText: false)]))
     }
 
+    func testTheLineNamesACodingAgentThatAnsweredInstead() {
+        var time = RunTime(run: "r", state: "success", seconds: 40)
+        time.by = "Claude Code"
+        let steps = [tool("1", "files.read")]
+        XCTAssertEqual(FinishedWork.text(rows: WorkOutline.rows(steps, records: []), steps: steps, time: time),
+                       "Claude Code worked for 40 seconds \u{00B7} 1 step")
+        // Even when it answered without a step.
+        XCTAssertEqual(FinishedWork.text(rows: [], steps: [], time: time), "Claude Code worked for 40 seconds")
+        XCTAssertEqual(try JSONDecoder().decode(RunTime.self, from: Data(#"{"run":"r","state":"success","ms":40000,"by":"Claude Code"}"#.utf8)), time)
+    }
+
     func testAnAgentThatDoesNotSayHowLongStillGetsALine() {
         XCTAssertEqual(line([tool("1", "exeat.read"), tool("2", "exeat.read")], seconds: nil), "Read 2 files")
         XCTAssertEqual(line([], records: [DatedRecord(Record(outcome: .allowed))], seconds: nil), "You allowed 1 thing")

@@ -59,6 +59,8 @@ struct ReplyFoot: View {
         HStack(spacing: FootBoat.gap) {
             if hasBoat { FootBoat() }
             if let words = words(rows, steps: steps, plan: plan) {
+                // A quick answer from a coding agent has a line that says so, and no steps.
+                let opens = !rows.isEmpty || plan != nil
                 Button {
                     withAnimation(.snappy) { expanded.toggle() }
                 } label: {
@@ -72,20 +74,21 @@ struct ReplyFoot: View {
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                         .lineLimit(1)
-                        FootChevron(isOpen: expanded)
+                        if opens { FootChevron(isOpen: expanded) }
                     }
                     .modifier(FootHeight())
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint(expanded ? Text("Hides the steps") : Text("Shows each step"))
+                .allowsHitTesting(opens)
+                .accessibilityHint(!opens ? Text(verbatim: "") : expanded ? Text("Hides the steps") : Text("Shows each step"))
             }
         }
     }
 
     /// Nil when there's nothing to say or to open.
     private func words(_ rows: [WorkOutline.Row], steps: [WorkStep], plan: AgentPlan?) -> String? {
-        let work = rows.isEmpty ? nil
+        let work = rows.isEmpty && store.runTimes[run]?.by == nil ? nil
             : FinishedWork.text(rows: rows, steps: steps, time: store.runTimes[run]) ?? String(localized: "Thought it over")
         let left = plan.map { String(localized: "\($0.doneCount) of \($0.steps.count) done") }
         let parts = [work, left].compactMap { $0 }

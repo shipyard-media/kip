@@ -45,6 +45,9 @@ public final class ChatStore {
     public private(set) var work: [String: [WorkStep]] = [:]
     /// How long each finished reply took, by run.
     public private(set) var runTimes: [String: RunTime] = [:]
+    /// Suggested models put away here, so a history read before your Mac heard of it doesn't
+    /// bring the card back.
+    private var putAwayOffers: Set<String> = []
     /// How often a conversation's saved messages have come in: when it opens, and again each time
     /// your Mac is back. The conversation finds its place anew then.
     public private(set) var historyLoads: [String: Int] = [:]
@@ -1088,9 +1091,13 @@ public final class ChatStore {
         await setModel(offer.alias, for: offer.conv)
     }
 
-    /// Not Now on the agent's card.
+    /// Not Now on the agent's card. One Kip suggested goes away on every device, and stays away.
     public func dismiss(_ offer: ModelOffer) {
         modelOffers[offer.conv]?.removeAll { $0.id == offer.id }
+        guard offer.suggestion != nil else { return }
+        putAwayOffers.insert(offer.id)
+        guard let service else { return }
+        Task { try? await service.dismissModelOffer(offer.id, in: offer.conv) }
     }
 
     public func modelOffers(in conv: String) -> [ModelOffer] {
@@ -1494,6 +1501,9 @@ public final class ChatStore {
                 work[conv] = done + (work[conv] ?? []).filter { step in !done.contains { $0.id == step.id } }
             }
             for time in history.runTimes { runTimes[time.run] = time }
+            // A suggestion belongs to the last answer: gone once it's put away anywhere.
+            modelOffers[conv]?.removeAll { $0.suggestion != nil && $0.id != history.modelOffer?.id }
+            if let offer = history.modelOffer { apply(.modelOffer(offer)) }
             show(history.ticks, in: conv)
             historyLoads[conv, default: 0] += 1
         } catch {
@@ -3051,6 +3061,8 @@ public final class ChatStore {
                 startedRuns.insert(run.id)
                 activeRuns[run.conv] = run.id
                 optimisticWorkingConversations.remove(run.conv)
+                // You wrote on without switching: the suggestion was about the answer before.
+                modelOffers[run.conv]?.removeAll { $0.suggestion != nil && $0.run != run.id }
                 // A queued follow-up that your Mac starts right after the previous run ended
                 // shouldn't hide that run's error or usage-limit card. A new send clears them itself.
                 let promoted = queuedRuns.contains(run.id)
@@ -3250,8 +3262,12 @@ public final class ChatStore {
             forget(conv)
         case .conversationsReordered(let order):
             arrange(order)
+        case .modelDismissed(let conv, let id):
+            putAwayOffers.insert(id)
+            modelOffers[conv]?.removeAll { $0.id == id }
         case .modelOffer(let offer):
-            guard modelList.model(offer.alias) != nil || modelList.models.isEmpty else { return }
+            guard modelList.model(offer.alias) != nil || modelList.models.isEmpty,
+                  !putAwayOffers.contains(offer.id) else { return }
             var list = modelOffers[offer.conv] ?? []
             list.removeAll { $0.id == offer.id || $0.alias == offer.alias }
             list.append(offer)

@@ -153,9 +153,10 @@ public enum WorkOutline {
 
 /// The small gray line that stays above a reply: "Worked for 40 seconds · 4 steps".
 public enum FinishedWork {
-    /// Nil when there's nothing to say: a quick answer gets no line.
+    /// Nil when there's nothing to say: a quick answer gets no line, unless a coding agent gave
+    /// it instead of the conversation's model.
     public static func text(rows: [WorkOutline.Row], steps: [WorkStep], time: RunTime?) -> String? {
-        guard !rows.isEmpty else { return nil }
+        guard !rows.isEmpty || time?.by != nil else { return nil }
         let count = rows.filter(\.counts).count
         let onlyThought = count == 0 && rows.allSatisfy { $0.step?.role == .thought }
         guard let time, let seconds = time.seconds else {
@@ -168,6 +169,8 @@ public enum FinishedWork {
         var parts: [String]
         if time.wasStopped {
             parts = [String(localized: "Stopped after \(long)")]
+        } else if let by = time.by {
+            parts = [String(localized: "\(by) worked for \(long)")]
         } else if onlyThought {
             parts = [String(localized: "Thought for \(long)")]
         } else {

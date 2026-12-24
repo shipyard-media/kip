@@ -558,22 +558,94 @@ public struct ModelList: Decodable, Hashable, Sendable {
     }
 }
 
-/// The agent offering to move a conversation to another model, when you ask it to
-/// (model.offer). Kip shows it as a card with Switch; nothing changes until you tap it.
+/// The agent offering to move a conversation to another model, when you ask it to or when
+/// Kip knows one that suits the request better (model.offer). Kip shows it as a card with
+/// Switch; nothing changes until you tap it.
 public struct ModelOffer: Identifiable, Hashable, Sendable {
+    /// Why Kip suggests a model you didn't ask for, and what to know before switching.
+    public struct Suggestion: Hashable, Sendable {
+        public enum Need: String, Hashable, Sendable { case code, hard, pictures }
+        /// Nil for a reason this Kip doesn't know.
+        public var need: Need?
+        /// It answers on a plan you already have.
+        public var isOnPlan: Bool
+        public var costsMore: Bool
+        /// The conversation's model runs on your Mac, and this one doesn't.
+        public var goesOnline: Bool
+
+        public init(need: Need?, isOnPlan: Bool = false, costsMore: Bool = false, goesOnline: Bool = false) {
+            self.need = need
+            self.isOnPlan = isOnPlan
+            self.costsMore = costsMore
+            self.goesOnline = goesOnline
+        }
+
+        /// "It's better at hard questions like this one, and it's on your plan. …"
+        public var words: String {
+            var parts = [reason]
+            if goesOnline { parts.append(String(localized: "It doesn\u{2019}t run on your Mac, so this conversation would go online.")) }
+            parts.append(String(localized: "It would answer from your next message."))
+            return parts.joined(separator: " ")
+        }
+
+        private var reason: String {
+            switch (need, isOnPlan, costsMore) {
+            case (.code?, true, _): return String(localized: "It\u{2019}s better at code, and it\u{2019}s on your plan.")
+            case (.code?, _, true): return String(localized: "It\u{2019}s better at code. It costs more per message.")
+            case (.code?, _, _): return String(localized: "It\u{2019}s better at code.")
+            case (.pictures?, true, _): return String(localized: "It can see photos, which this conversation\u{2019}s model can\u{2019}t, and it\u{2019}s on your plan.")
+            case (.pictures?, _, true): return String(localized: "It can see photos, which this conversation\u{2019}s model can\u{2019}t. It costs more per message.")
+            case (.pictures?, _, _): return String(localized: "It can see photos, which this conversation\u{2019}s model can\u{2019}t.")
+            case (.hard?, true, _): return String(localized: "It\u{2019}s better at hard questions like this one, and it\u{2019}s on your plan.")
+            case (.hard?, _, true): return String(localized: "It\u{2019}s better at hard questions like this one. It costs more per message.")
+            case (.hard?, _, _): return String(localized: "It\u{2019}s better at hard questions like this one.")
+            case (nil, true, _): return String(localized: "It suits this better, and it\u{2019}s on your plan.")
+            case (nil, _, true): return String(localized: "It suits this better. It costs more per message.")
+            case (nil, _, _): return String(localized: "It suits this better.")
+            }
+        }
+    }
+
     public var conv: String
     public var run: String?
     /// The tool call it came from, so the same offer isn't shown twice.
     public var id: String
     public var alias: String
     public var name: String
+    /// Nil when you asked for the model yourself.
+    public var suggestion: Suggestion?
 
-    public init(conv: String, run: String?, id: String, alias: String, name: String) {
+    public init(conv: String, run: String?, id: String, alias: String, name: String, suggestion: Suggestion? = nil) {
         self.conv = conv
         self.run = run
         self.id = id
         self.alias = alias
         self.name = name
+        self.suggestion = suggestion
+    }
+}
+
+extension ModelOffer: Decodable {
+    enum CodingKeys: String, CodingKey {
+        case conv, run, alias, name, suggested, why
+        case id = "tc"
+        case isOnPlan = "on_plan"
+        case costsMore = "costs_more"
+        case goesOnline = "goes_online"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        conv = try c.decode(String.self, forKey: .conv)
+        alias = try c.decode(String.self, forKey: .alias)
+        run = try? c.decodeIfPresent(String.self, forKey: .run)
+        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "\(conv)-\(alias)"
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? alias
+        func flag(_ key: CodingKeys) -> Bool { (try? c.decodeIfPresent(Bool.self, forKey: key)) == true }
+        guard flag(.suggested) else { return }
+        let why = try? c.decodeIfPresent(String.self, forKey: .why)
+        suggestion = Suggestion(need: why.flatMap(Suggestion.Need.init(rawValue:)), isOnPlan: flag(.isOnPlan),
+                                costsMore: flag(.costsMore), goesOnline: flag(.goesOnline))
     }
 }
 
