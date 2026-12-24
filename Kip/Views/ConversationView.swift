@@ -507,11 +507,13 @@ struct ConversationView: View {
 
     @ViewBuilder
     private func footer(for conv: String) -> some View {
+        let early = store.earlyStop(in: conv)
+        // One card for one stop: an early stop says more than the error does.
         if let limit = store.limitThatStopped(conv) {
             PlanAtItsLimitCard(limit: limit, conv: conv)
                 .id(limit.run)
                 .padding(.vertical, 6)
-        } else if let error = store.runErrors[conv] {
+        } else if let error = store.runErrors[conv], early == nil {
             if !store.isMacOwner, AgentWords.needsTheMac(error) {
                 KipCantAnswerCard(conv: conv)
                     .padding(.vertical, 6)
@@ -523,6 +525,15 @@ struct ConversationView: View {
         if let hit = store.limitHits[conv] {
             LimitReachedCard(hit: hit, conv: conv)
                 .padding(.vertical, 6)
+        }
+        if let early {
+            if let hit = early.limit {
+                LimitReachedCard(hit: hit, conv: conv)
+                    .padding(.vertical, 6)
+            } else {
+                EarlyStopCard(why: early.stop.why, run: early.run, conv: conv)
+                    .padding(.vertical, 6)
+            }
         }
         if let reauth = store.reauthNeeded[conv] {
             if let plan = ModelPlan.plan(reauth.agent), canSignIn {
@@ -540,8 +551,14 @@ struct ConversationView: View {
             }
         }
         ForEach(store.approvals(in: conv)) { approval in
-            ApprovalCard(approval: approval)
-                .padding(.vertical, 6)
+            Group {
+                if let spend = approval.spend {
+                    SpendCard(approval: approval, spend: spend)
+                } else {
+                    ApprovalCard(approval: approval)
+                }
+            }
+            .padding(.vertical, 6)
         }
         if let ended = store.planSignInsEnded[conv], let plan = ModelPlan.plan(ended.plan), store.reauthNeeded[conv] == nil {
             PlanSignInEndedCard(plan: plan, conv: conv)

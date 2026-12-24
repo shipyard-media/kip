@@ -404,7 +404,11 @@ struct ApprovalsView: View {
         ScrollView {
             LazyVStack(spacing: 12) {
                 ForEach(store.pendingApprovals) { approval in
-                    ApprovalCard(approval: approval, showsConversation: true)
+                    if let spend = approval.spend {
+                        SpendCard(approval: approval, spend: spend, showsConversation: true)
+                    } else {
+                        ApprovalCard(approval: approval, showsConversation: true)
+                    }
                 }
             }
             .padding()
