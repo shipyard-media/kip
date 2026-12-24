@@ -7,6 +7,8 @@ private struct ConversationModelPicker: ViewModifier {
     @Environment(ChatStore.self) private var store
     let conv: String?
     @Binding var isPresented: Bool
+    /// The demo opens one picker by itself, and only the conversation's own menu is it.
+    var opensForDemo = true
 
     func body(content: Content) -> some View {
         content.modifier(ModelPickerPresenter(
@@ -14,7 +16,7 @@ private struct ConversationModelPicker: ViewModifier {
             models: store.modelList.models,
             selectedAlias: store.ownModel(of: conv)?.alias,
             fallback: store.defaultModel,
-            demoScreen: conv == "conv_demo_weather" ? DemoScreen(environment: ProcessInfo.processInfo.environment) : nil
+            demoScreen: opensForDemo && conv == "conv_demo_weather" ? DemoScreen(environment: ProcessInfo.processInfo.environment) : nil
         ) { alias in
             Task { await store.setModel(alias, for: conv) }
         })
@@ -65,6 +67,58 @@ struct ModelBadge: View {
         .foregroundStyle(.secondary)
         .contentShape(Rectangle())
         #endif
+    }
+}
+
+/// The top of the inspector: the model this conversation uses, and whether that's the default.
+/// Choosing the row opens the picker, where Use Default follows Settings again (kip#207).
+///
+/// The whole row is one button, and the picker hangs from it: on iPhone the inspector is a sheet
+/// itself, and only something inside it can open another one over it.
+struct ConversationModelRow: View {
+    @Environment(ChatStore.self) private var store
+    let conv: String
+
+    @State private var pickingModel = false
+
+    var body: some View {
+        if store.canChooseModels {
+            let own = store.ownModel(of: conv)
+            let current = store.model(for: conv)
+            let isDefault = own == nil || own?.alias == store.defaultModel?.alias
+            Button { pickingModel = true } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: current?.effectiveAvailable == false ? "exclamationmark.triangle" : "cpu")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(current?.displayName ?? String(localized: "Choose a Model"))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(isDefault ? "Model, the default" : "Model, for this conversation")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("inspectorModelRow")
+            .accessibilityLabel("Model")
+            .accessibilityValue(current?.displayName ?? "")
+            .accessibilityHint("Picks the model for this conversation.")
+            .help(current?.unavailableReason ?? String(localized: "The model for this conversation"))
+            .modifier(ConversationModelPicker(conv: conv, isPresented: $pickingModel, opensForDemo: false))
+        }
     }
 }
 

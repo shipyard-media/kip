@@ -22,8 +22,8 @@ enum InspectorTab: String, Hashable, CaseIterable, Identifiable {
     }
 }
 
-/// Beside a conversation on the Mac and iPad, and a sheet on iPhone: the photos, PDFs, pages,
-/// videos and files shared in it, and its links, newest first, to find again without scrolling
+/// Beside a conversation on the Mac and iPad, and a sheet on iPhone: the model the conversation
+/// uses, then the photos, PDFs, pages, videos and files shared in it, and its links, newest first, to find again without scrolling
 /// back through the conversation.
 struct InspectorView: View {
     @Environment(ChatStore.self) private var store
@@ -53,6 +53,7 @@ struct InspectorView: View {
                 #if os(iOS)
                 if sizeClass == .compact { sheetHeader }
                 #endif
+                ConversationModelRow(conv: conv)
                 InspectorTabs(selection: $navigator.inspectorTab,
                               counts: [.media: all.mediaAndFiles.count, .links: all.links.count])
                 searchField
