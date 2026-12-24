@@ -1367,9 +1367,9 @@ final class LocalDaemonsTests: XCTestCase {
     func testLaunchArgumentsPassPolicyOnlyWhenPrepared() {
         let state = URL(fileURLWithPath: "/Users/example/.exeat", isDirectory: true)
         let cfg = DaemonConfiguration.standard(homeDirectory: URL(fileURLWithPath: "/Users/example"), environment: ["EXEAT_STATE_DIR": state.path])
-        XCTAssertEqual(cfg.launchArguments(for: .exeat), ["daemon", "--state", state.path])
+        XCTAssertEqual(cfg.launchArguments(for: .exeat), ["daemon", "--state", state.path, "--backend", "apple"])
         let policy = state.appendingPathComponent("policies/planloop.yaml")
-        XCTAssertEqual(cfg.launchArguments(for: .exeat, exeatPolicy: policy), ["daemon", "--state", state.path, "--policy", policy.path])
+        XCTAssertEqual(cfg.launchArguments(for: .exeat, exeatPolicy: policy), ["daemon", "--state", state.path, "--backend", "apple", "--policy", policy.path])
         XCTAssertEqual(cfg.launchArguments(for: .planloopd, exeatPolicy: policy), [])
         XCTAssertEqual(cfg.preflightArguments(for: .exeat), ["init", "--state", state.path])
     }
@@ -1397,7 +1397,7 @@ final class LocalDaemonsTests: XCTestCase {
 
         let launch = try XCTUnwrap(launcher.launches.first { $0.kind == .exeat })
         let managed = ExeatPlanloopPolicy.managedPolicyURL(stateDir: config.exeatStateDir)
-        XCTAssertEqual(launch.arguments, ["daemon", "--state", config.exeatStateDir.path, "--policy", managed.path])
+        XCTAssertEqual(launch.arguments, ["daemon", "--state", config.exeatStateDir.path, "--backend", "apple", "--policy", managed.path])
         let text = try String(contentsOf: managed, encoding: .utf8)
         XCTAssertTrue(ExeatPlanloopPolicy.isPlanloopReady(text), text)
 
@@ -1453,10 +1453,15 @@ final class LocalDaemonsTests: XCTestCase {
         let check = try run(["policy", "check", "--policy", policy.path])
         XCTAssertEqual(check.0, 0, check.1)
 
+        // Starting it takes Apple's container tool and the one network port its firewall lets
+        // through, so quit Kip first and ask for it.
+        guard env["KIP_TEST_EXEAT_DAEMON"] == "1" else {
+            throw XCTSkip("The policy check passed. Set KIP_TEST_EXEAT_DAEMON=1, with Kip quit, to start the daemon too.")
+        }
         let port = try findFreeLoopbackPort()
         let daemon = Process()
         daemon.executableURL = URL(fileURLWithPath: exeat)
-        daemon.arguments = ["daemon", "--state", state.path, "--policy", policy.path, "--api", "127.0.0.1:\(port)", "--backend", "docker"]
+        daemon.arguments = ["daemon", "--state", state.path, "--policy", policy.path, "--api", "127.0.0.1:\(port)", "--backend", "apple"]
         var e = scrubbed
         e["EXEAT_STATE_DIR"] = state.path
         e["HOME"] = root.path
@@ -1473,7 +1478,7 @@ final class LocalDaemonsTests: XCTestCase {
         // Ask the daemon which agents its loaded policy defines, over its Unix socket.
         let socketPath = state.appendingPathComponent("exeat.sock").path
         var setup: [String: Any]?
-        // The Docker backend can take 10-20 seconds to bring up its proxy network.
+        // It can take 10-20 seconds to bring up its proxy network.
         for _ in 0..<450 {
             if let data = Self.unixSocketGET(path: socketPath, requestPath: "/v1/setup"),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -2414,7 +2419,7 @@ final class LocalDaemonsTests: XCTestCase {
         let config = makeTestConfig(root: try makeTempDir())
         let args = config.launchArguments(for: .exeat, exeatPolicies: urls)
         XCTAssertEqual(args, [
-            "daemon", "--state", config.exeatStateDir.path,
+            "daemon", "--state", config.exeatStateDir.path, "--backend", "apple",
             "--policy", urls[0].path,
             "--policy", urls[1].path,
             "--policy", urls[2].path,

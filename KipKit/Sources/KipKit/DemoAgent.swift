@@ -95,7 +95,7 @@ public struct DemoAgent: AgentService {
             name: "planloop",
             version: "0.1.0",
             apiVersion: 1,
-            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "schedule_later", "fast_submit", "mid_run_steer", "create_and_send", "doctor", "ticks", "made", "looked"]
+            capabilities: ["history", "attachments", "model_choice", "usage_limit", "schedule", "schedule_later", "fast_submit", "mid_run_steer", "create_and_send", "doctor", "ticks", "made", "looked", "skills"]
         )
     }
 
@@ -103,7 +103,7 @@ public struct DemoAgent: AgentService {
     public func doctor() async throws -> DoctorSnapshot {
         DoctorSnapshot(report: KipDoctor.evaluate(DoctorInputs(
             services: .allRunning,
-            engine: .running(.docker),
+            engine: .running,
             workspaceImage: .present,
             network: .connected(devicesCanReach: true),
             agents: [
@@ -217,12 +217,12 @@ public struct DemoAgent: AgentService {
 
     public func conversations() async throws -> [ConversationSummary] {
         var list = [
-            ConversationSummary(id: Self.weather, title: "Will it rain on Saturday?", runs: 2, updated: Self.ago(4)),
+            ConversationSummary(id: Self.weather, title: "Will it rain on Saturday?", runs: 2, updated: Self.ago(4), symbol: "cloud.sun"),
             ConversationSummary(id: Self.brew, title: "Update everything on the Studio", runs: 1, updated: Self.ago(38), alias: "opus"),
             ConversationSummary(id: Self.page, title: "Green title for my page", runs: 4, updated: Self.ago(17)),
-            ConversationSummary(id: Self.dentist, title: "Find a time for the dentist next week", runs: 1, updated: Self.ago(60 * 5)),
+            ConversationSummary(id: Self.dentist, title: "Find a time for the dentist next week", runs: 1, updated: Self.ago(60 * 5), symbol: "stethoscope"),
             ConversationSummary(id: Self.story, title: "A bedtime story about a lighthouse", runs: 1, updated: Self.ago(60 * 22)),
-            ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26)),
+            ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26), symbol: "mountain.2"),
         ]
         if let requests = Self.longChatRequests {
             list.append(ConversationSummary(id: Self.long, title: "Sort out the kitchen", runs: requests, updated: Self.ago(2)))
@@ -639,30 +639,89 @@ public struct DemoAgent: AgentService {
 
     /// Connectors in demo mode: two to start with; adding and removing change the list.
     private actor ConnectorState {
-        var list = [
-            Connector(name: "shop", host: "mcp.shop.example", hasToken: true),
+        private var servers = [
+            Connector(name: "notion", host: "mcp.notion.com", hasToken: true, signedIn: true),
+            Connector(name: "stripe", host: "mcp.stripe.com", hasToken: true, needsSignIn: true),
             Connector(name: "field_notes", host: "notes.example.com", hasToken: false),
         ]
-        func save(_ name: String, url: String, token: String?) -> [Connector] {
-            let host = URL(string: url)?.host ?? url
-            let entry = Connector(name: name, host: host, hasToken: token != nil)
-            if let i = list.firstIndex(where: { $0.name == name }) { list[i] = entry } else { list.append(entry) }
+        private let services = [
+            ConnectorService(id: "airtable", title: "Airtable", about: "Bases, tables and records"),
+            ConnectorService(id: "clickup", title: "ClickUp", about: "Tasks, lists and docs"),
+            ConnectorService(id: "granola", title: "Granola", about: "Meeting notes"),
+            ConnectorService(id: "linear", title: "Linear", about: "Issues and projects"),
+            ConnectorService(id: "notion", title: "Notion", about: "Pages and databases"),
+            ConnectorService(id: "stripe", title: "Stripe", about: "Payments, customers and invoices"),
+            ConnectorService(id: "todoist", title: "Todoist", about: "Tasks and projects"),
+        ]
+        var list: ConnectorList { ConnectorList(servers: servers, services: services) }
+
+        func save(_ entry: Connector) -> ConnectorList {
+            if let i = servers.firstIndex(where: { $0.name == entry.name }) { servers[i] = entry } else { servers.append(entry) }
             return list
         }
-        func remove(_ name: String) -> [Connector] {
-            list.removeAll { $0.name == name }
+        func remove(_ name: String) -> ConnectorList {
+            servers.removeAll { $0.name == name }
             return list
         }
     }
 
     private static let connectorState = ConnectorState()
 
-    public func connectors() async throws -> [Connector] { await Self.connectorState.list }
-    public func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] {
-        await Self.connectorState.save(name, url: url, token: token)
+    /// The skills Settings shows in demo mode. Switches and removing work until Kip quits.
+    private actor SkillState {
+        var list = SkillList(skills: [
+            KipSkill(name: "split-the-check", title: "Split the Check",
+                     summary: "Turns a photo of a receipt into a page where you tick what you had and see what you owe, with tax and tip.",
+                     source: .builtIn, isOn: true),
+            KipSkill(name: "plan-dinners", title: "Plan Dinners",
+                     summary: "Plans dinners for the week around who\u{2019}s eating and what you have, with one grocery list to tick off.",
+                     source: .changed, isOn: true),
+            KipSkill(name: "plan-my-week", title: "Plan My Week",
+                     summary: "Looks at your calendar and reminders and tells you what matters, what clashes and where there\u{2019}s time.",
+                     source: .builtIn, isOn: true),
+            KipSkill(name: "read-this-for-me", title: "Read This for Me",
+                     summary: "Explains a letter, bill, form or school note in plain words, with what to do and by when.",
+                     source: .builtIn, isOn: true),
+            KipSkill(name: "write-a-reply", title: "Write a Reply",
+                     summary: "Drafts a text, email or card that sounds like you, ready to copy or send.",
+                     source: .builtIn, isOn: true),
+            KipSkill(name: "compare-before-buying", title: "Compare Before Buying",
+                     summary: "Checks current prices and honest reviews, then gives you one pick and says why.",
+                     source: .builtIn, isOn: false),
+            KipSkill(name: "surf-check", title: "Surf check",
+                     summary: "Looks up swell, wind and tide for Saturday morning and says whether it\u{2019}s worth getting up.",
+                     source: .yours, isOn: true),
+        ])
+        func turn(_ name: String, on: Bool) -> SkillList {
+            list = list.turning(name, on: on)
+            return list
+        }
+        func remove(_ name: String) -> SkillList {
+            list.skills.removeAll { $0.name == name && $0.source == .yours }
+            for i in list.skills.indices where list.skills[i].name == name { list.skills[i].source = .builtIn }
+            return list
+        }
     }
-    public func removeConnector(_ name: String) async throws -> [Connector] {
+    private static let skillState = SkillState()
+
+    public func skills() async throws -> SkillList { await Self.skillState.list }
+    public func setSkill(_ name: String, on: Bool) async throws -> SkillList {
+        await Self.skillState.turn(name, on: on)
+    }
+    public func removeSkill(_ name: String) async throws -> SkillList {
+        await Self.skillState.remove(name)
+    }
+
+    public func connectors() async throws -> ConnectorList { await Self.connectorState.list }
+    public func saveConnector(name: String, url: String, token: String?) async throws -> ConnectorList {
+        await Self.connectorState.save(Connector(name: name, host: URL(string: url)?.host ?? url, hasToken: token != nil))
+    }
+    public func removeConnector(_ name: String) async throws -> ConnectorList {
         await Self.connectorState.remove(name)
+    }
+    /// No page to open in demo mode: the service is ready at once.
+    public func startConnectorSignIn(_ name: String, returningTo address: URL) async throws -> ConnectorList {
+        await Self.connectorState.save(Connector(name: name, host: "mcp.\(name).example", hasToken: true, signedIn: true))
     }
 
     /// Contacts, Notes and Reminders in demo mode: Reminders is on, the others are off.

@@ -3,7 +3,7 @@ import XCTest
 @testable import KipKit
 
 final class DoctorTests: XCTestCase {
-    private let buildingBlocks = ["planloop", "exeat", "musterbook", "daemon", "sandbox policy", "socket", "exit"]
+    private let buildingBlocks = ["planloop", "exeat", "musterbook", "daemon", "sandbox policy", "socket", "exit", "docker"]
 
     private func assertPlain(_ report: DoctorReport, file: StaticString = #filePath, line: UInt = #line) {
         for check in report.checks {
@@ -21,7 +21,7 @@ final class DoctorTests: XCTestCase {
     func testEverythingRunningIsAllGood() {
         let report = KipDoctor.evaluate(DoctorInputs(
             services: .allRunning,
-            engine: .running(.docker),
+            engine: .running,
             workspaceImage: .present,
             network: .connected(devicesCanReach: true),
             agents: [.init(id: "grok", name: "Grok Build", state: .ready, isDefault: true)]
@@ -29,7 +29,7 @@ final class DoctorTests: XCTestCase {
         XCTAssertEqual(report.headline, "Everything\u{2019}s working")
         XCTAssertFalse(report.hasProblem)
         XCTAssertEqual(report.checks.map(\.id), ["assistant", "workspace", "engine", "memory", "agent.grok", "network"])
-        XCTAssertEqual(report.checks.map(\.title), ["Assistant", "Workspace", "Docker", "Memory", "Grok Build", "Private network"])
+        XCTAssertEqual(report.checks.map(\.title), ["Assistant", "Workspace", "Apple\u{2019}s container tool", "Memory", "Grok Build", "Private network"])
         XCTAssertTrue(report.checks.allSatisfy { $0.fix == nil })
         assertPlain(report)
     }
@@ -77,26 +77,76 @@ final class DoctorTests: XCTestCase {
         assertPlain(report)
     }
 
-    func testDockerNotRunningAsksBeforeStartingIt() {
-        let report = KipDoctor.evaluate(DoctorInputs(services: .allRunning, engine: .notRunning(.docker)))
+    func testAppleToolNotRunningAsksBeforeStartingIt() {
+        let report = KipDoctor.evaluate(DoctorInputs(services: .allRunning, engine: .notRunning))
         let engine = report.checks.first { $0.id == "engine" }!
-        XCTAssertEqual(engine.title, "Docker")
+        XCTAssertEqual(engine.title, "Apple\u{2019}s container tool")
         XCTAssertEqual(engine.status, .problem)
         XCTAssertEqual(engine.fix?.action, .startEngine)
-        XCTAssertEqual(engine.fix?.label, "Open Docker")
         XCTAssertTrue(engine.fix!.needsApproval)
         XCTAssertNotNil(engine.fix?.approvalMessage)
-        XCTAssertFalse(report.checks.contains { $0.id == "image" }, "the image can't be checked until Docker runs")
+        XCTAssertFalse(report.checks.contains { $0.id == "image" }, "the image can't be checked until the tool runs")
         assertPlain(report)
 
         let missing = KipDoctor.evaluate(DoctorInputs(services: .allRunning, engine: .notInstalled))
         let get = missing.checks.first { $0.id == "engine" }!
         XCTAssertEqual(get.fix?.action, .getEngine)
         XCTAssertFalse(get.fix!.remote, "opening a download page is for the Mac")
+        assertPlain(missing)
+    }
+
+    func testProtectionOffExplainsThePasswordFirst() {
+        var states = LocalServicesStatus.allRunning.states
+        states[.exeat] = .failed("Stopped unexpectedly (exit 1) after 5 restarts.")
+        let report = KipDoctor.evaluate(DoctorInputs(services: LocalServicesStatus(states: states), engine: .unprotected))
+        let protection = report.checks.first { $0.id == "protection" }!
+        XCTAssertEqual(protection.status, .problem)
+        XCTAssertEqual(protection.fix?.action, .protectWorkspace)
+        XCTAssertTrue(protection.fix!.needsApproval)
+        XCTAssertTrue(protection.fix!.approvalMessage!.contains("password"))
+        XCTAssertFalse(protection.fix!.remote, "the password is typed on the Mac")
+        // Restarting the workspace can't help until then, so it isn't offered.
+        let workspace = report.checks.first { $0.id == "workspace" }!
+        XCTAssertEqual(workspace.summary, "Waiting")
+        XCTAssertNil(workspace.fix)
+        assertPlain(report)
+    }
+
+    func testAMacThatCannotRunTheAgentPointsToAnother() {
+        XCTAssertTrue(AgentMac.canRunAgent(appleSilicon: true, macOS: 26))
+        XCTAssertTrue(AgentMac.canRunAgent(appleSilicon: true, macOS: 27))
+        XCTAssertFalse(AgentMac.canRunAgent(appleSilicon: true, macOS: 15))
+        XCTAssertFalse(AgentMac.canRunAgent(appleSilicon: false, macOS: 26))
+
+        let report = KipDoctor.evaluate(DoctorInputs(services: .stopped, engine: .unsupported))
+        XCTAssertEqual(report.checks.map(\.id), ["mac", "network"], "services that never start aren't problems")
+        XCTAssertEqual(report.checks[0].status, .problem)
+        assertPlain(report)
+        let linked = KipDoctor.evaluate(DoctorInputs(services: .stopped, engine: .unsupported, usesAnotherMac: true))
+        XCTAssertFalse(linked.hasProblem)
+    }
+
+    func testWorkspaceSetupSteps() {
+        func next(_ engine: DoctorInputs.Engine, _ image: DoctorInputs.WorkspaceImage = .unknown, before: Bool = false) -> WorkspaceSetupStep? {
+            WorkspaceSetupStep.next(engine: engine, image: image, startedBefore: before)
+        }
+        XCTAssertEqual(next(.notInstalled), .tool)
+        XCTAssertEqual(next(.notRunning), .protection)
+        XCTAssertNil(next(.notRunning, before: true), "Kip starts it by itself")
+        XCTAssertEqual(next(.unprotected, before: true), .protection)
+        XCTAssertEqual(next(.running, .missing(canBuild: true)), .workspace)
+        XCTAssertEqual(next(.running, .building), .workspace)
+        XCTAssertNil(next(.running, .present))
+        XCTAssertNil(next(.unsupported))
+        XCTAssertNil(next(.unknown))
+        for step in WorkspaceSetupStep.allCases {
+            let words = (step.title + " " + step.explanation).lowercased()
+            for name in buildingBlocks { XCTAssertFalse(words.contains(name), "\(name): \(words)") }
+        }
     }
 
     func testMissingWorkspaceImage() {
-        let canBuild = KipDoctor.evaluate(DoctorInputs(services: .allRunning, engine: .running(.docker), workspaceImage: .missing(canBuild: true)))
+        let canBuild = KipDoctor.evaluate(DoctorInputs(services: .allRunning, engine: .running, workspaceImage: .missing(canBuild: true)))
         let image = canBuild.checks.first { $0.id == "image" }!
         XCTAssertEqual(image.status, .problem)
         XCTAssertEqual(image.fix?.action, .buildWorkspace)
@@ -104,10 +154,10 @@ final class DoctorTests: XCTestCase {
         XCTAssertTrue(image.fix!.remote)
         assertPlain(canBuild)
 
-        let cannot = KipDoctor.evaluate(DoctorInputs(services: .allRunning, engine: .running(.docker), workspaceImage: .missing(canBuild: false)))
+        let cannot = KipDoctor.evaluate(DoctorInputs(services: .allRunning, engine: .running, workspaceImage: .missing(canBuild: false)))
         XCTAssertNil(cannot.checks.first { $0.id == "image" }?.fix)
 
-        let building = KipDoctor.evaluate(DoctorInputs(services: .allRunning, engine: .running(.docker), workspaceImage: .building))
+        let building = KipDoctor.evaluate(DoctorInputs(services: .allRunning, engine: .running, workspaceImage: .building))
         XCTAssertEqual(building.checks.first { $0.id == "image" }?.status, .working)
     }
 
@@ -210,7 +260,7 @@ final class DoctorTests: XCTestCase {
     }
 
     func testReportTravelsAsJSONAndOlderAppsSkipWhatTheyDontKnow() throws {
-        let report = KipDoctor.evaluate(DoctorInputs(services: .allRunning, engine: .notRunning(.docker)), at: Date(timeIntervalSince1970: 1_798_000_000))
+        let report = KipDoctor.evaluate(DoctorInputs(services: .allRunning, engine: .notRunning), at: Date(timeIntervalSince1970: 1_798_000_000))
         let data = try JSONEncoder().encode(report)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(json["checked_at"] as? String, "2026-12-23T04:26:40Z")
@@ -291,22 +341,23 @@ final class DoctorTests: XCTestCase {
     }
 
 #if os(macOS)
-    func testEngineReportFromSetup() {
-        let docker = DoctorMacProbe.engineReport(fromSetup: Data(#"{"ready":false,"backend":{"name":"docker","running":false,"detail":"docker is not responding","fix":"open -a Docker"}}"#.utf8))
-        XCTAssertEqual(docker, .init(kind: .docker, running: false, detail: "docker is not responding"))
-        let apple = DoctorMacProbe.engineReport(fromSetup: Data(#"{"backend":{"name":"apple","running":true}}"#.utf8))
-        XCTAssertEqual(apple?.kind, .apple)
-        XCTAssertEqual(apple?.running, true)
-        XCTAssertNil(DoctorMacProbe.engineReport(fromSetup: Data("{}".utf8)))
+    func testEngineReport() {
+        func engine(_ json: String) -> DoctorInputs.Engine? { DoctorMacProbe.engineReport(from: Data(json.utf8))?.engine }
+        XCTAssertEqual(engine(#"{"name":"apple","state":"not_installed","detail":"x"}"#), .notInstalled)
+        XCTAssertEqual(engine(#"{"state":"not_running"}"#), .notRunning)
+        XCTAssertEqual(engine(#"{"state":"unprotected"}"#), .unprotected)
+        XCTAssertEqual(engine(#"{"state":"unsupported"}"#), .unsupported)
+        XCTAssertEqual(engine(#"{"state":"ready"}"#), .running)
+        XCTAssertEqual(engine(#"{"state":"something newer"}"#), .unknown)
+        XCTAssertNil(engine("{}"))
     }
 
-    func testSocketResponsesAreParsedPlainAndChunked() {
-        let plain = LocalSocketHTTP.parse(Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".utf8))
-        XCTAssertEqual(plain?.status, 200)
-        XCTAssertEqual(plain?.body, Data("{}".utf8))
-        let chunked = LocalSocketHTTP.parse(Data("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{\"a\"\r\n3\r\n:1}\r\n0\r\n\r\n".utf8))
-        XCTAssertEqual(chunked.map { String(decoding: $0.body, as: UTF8.self) }, #"{"a":1}"#)
-        XCTAssertNil(LocalSocketHTTP.parse(Data("garbage".utf8)))
+    func testProtectScriptQuotesThePath() {
+        let script = DoctorMacProbe.protectScript(helper: "/Applications/Kip.app/Contents/Helpers/exeat")
+        XCTAssertTrue(script.hasPrefix("do shell script \"'/Applications/Kip.app/Contents/Helpers/exeat' setup-firewall\" with prompt \"Kip wants"), script)
+        XCTAssertTrue(script.hasSuffix("with administrator privileges"))
+        let odd = DoctorMacProbe.protectScript(helper: #"/a "b"/it's"#)
+        XCTAssertTrue(odd.hasPrefix(#"do shell script "'/a \"b\"/it'\\''s' setup-firewall""#), odd)
     }
 
     func testDoctorCommandStopsAtItsTimeLimit() async {

@@ -356,18 +356,30 @@ public struct Connector: Decodable, Hashable, Sendable, Identifiable {
     /// The host, for showing: `mcp.shop.example`.
     public var host: String
     public var hasToken: Bool
+    /// You signed in on the service's own page.
+    public var signedIn: Bool
+    /// The service wants you to sign in, or to sign in again.
+    public var needsSignIn: Bool
+    /// The service's own name, when it came from the list: "ClickUp".
+    var serviceTitle: String?
 
     public var id: String { name }
 
-    public init(name: String, host: String, hasToken: Bool) {
+    public init(name: String, host: String, hasToken: Bool, signedIn: Bool = false, needsSignIn: Bool = false, serviceTitle: String? = nil) {
         self.name = name
         self.host = host
         self.hasToken = hasToken
+        self.signedIn = signedIn
+        self.needsSignIn = needsSignIn
+        self.serviceTitle = serviceTitle
     }
 
     enum CodingKeys: String, CodingKey {
         case name, url, host
         case hasToken = "has_token"
+        case signedIn = "signed_in"
+        case needsSignIn = "needs_sign_in"
+        case serviceTitle = "title"
     }
 
     public init(from decoder: Decoder) throws {
@@ -377,10 +389,32 @@ public struct Connector: Decodable, Hashable, Sendable, Identifiable {
         host = try c.decodeIfPresent(String.self, forKey: .host)
             ?? url.flatMap { URL(string: $0)?.host } ?? ""
         hasToken = try c.decodeIfPresent(Bool.self, forKey: .hasToken) ?? false
+        signedIn = try c.decodeIfPresent(Bool.self, forKey: .signedIn) ?? false
+        needsSignIn = try c.decodeIfPresent(Bool.self, forKey: .needsSignIn) ?? false
+        serviceTitle = try c.decodeIfPresent(String.self, forKey: .serviceTitle)
     }
 
     /// The name people see: "shop_pay" is "Shop Pay".
-    public var title: String { name.replacingOccurrences(of: "_", with: " ").capitalized }
+    public var title: String {
+        serviceTitle ?? Self.listedTitles[name] ?? name.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+
+    /// The services on the list, by the name the agent's tools for them start with, so a step
+    /// or a card can say "Using Notion". Your Mac has the list itself, with the addresses.
+    static let listedTitles: [String: String] = [
+        "airtable": "Airtable", "clickup": "ClickUp", "cloudflare": "Cloudflare",
+        "fireflies": "Fireflies", "granola": "Granola", "hugging_face": "Hugging Face",
+        "intercom": "Intercom", "klaviyo": "Klaviyo", "linear": "Linear", "notion": "Notion",
+        "sentry": "Sentry", "stripe": "Stripe", "supabase": "Supabase", "todoist": "Todoist",
+        "webflow": "Webflow", "wix": "Wix",
+    ]
+
+    /// The listed service a tool belongs to: "Notion" for `notion.search` and `notion__search`.
+    static func service(ofTool tool: String) -> String? {
+        let name = tool.lowercased()
+        guard let end = name.range(of: ".") ?? name.range(of: "__") else { return nil }
+        return listedTitles[String(name[..<end.lowerBound])]
+    }
 
     /// Names the agent keeps for its own tools; a connector can't use them.
     public static let reservedNames: Set<String> = [
@@ -426,5 +460,60 @@ public struct Connector: Decodable, Hashable, Sendable, Identifiable {
         let isIPv4 = host.split(separator: ".").count == 4
             && host.split(separator: ".").allSatisfy { UInt8($0) != nil }
         return !isIPv4
+    }
+}
+
+/// A service you can pick from the list and sign in to on its own page.
+public struct ConnectorService: Decodable, Hashable, Sendable, Identifiable {
+    /// The name its connector gets, like `notion`.
+    public var id: String
+    public var title: String
+    /// What it's for, in a few words: "Pages and databases".
+    public var about: String
+
+    public init(id: String, title: String, about: String) {
+        self.id = id
+        self.title = title
+        self.about = about
+    }
+}
+
+/// Your Mac's connectors, and the services you can add (`GET /v1/connections/mcp`).
+public struct ConnectorList: Decodable, Hashable, Sendable {
+    public var servers: [Connector]
+    /// nil on a Mac that can't sign in to services yet.
+    public var services: [ConnectorService]?
+    /// The service's page to open, when a sign-in was just started. nil when the service needs
+    /// none, and it's ready to use.
+    public var signInPage: URL?
+
+    public init(servers: [Connector], services: [ConnectorService]? = nil, signInPage: URL? = nil) {
+        self.servers = servers
+        self.services = services
+        self.signInPage = signInPage
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case servers, services
+        case signIn = "sign_in"
+    }
+
+    private struct Page: Decodable {
+        var authURL: String
+        enum CodingKeys: String, CodingKey { case authURL = "auth_url" }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        servers = try c.decode([Connector].self, forKey: .servers)
+        services = try c.decodeIfPresent([ConnectorService].self, forKey: .services)
+        if let page = try c.decodeIfPresent(Page.self, forKey: .signIn) {
+            // Only ever a web page, whatever the Mac sends.
+            guard let url = URL(string: page.authURL), url.scheme?.lowercased() == "https",
+                  url.host?.isEmpty == false else {
+                throw DecodingError.dataCorruptedError(forKey: .signIn, in: c, debugDescription: "not a web page")
+            }
+            signInPage = url
+        }
     }
 }

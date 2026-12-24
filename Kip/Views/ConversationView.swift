@@ -87,7 +87,7 @@ struct ConversationView: View {
                 #if os(iOS)
                 .scrollDismissesKeyboard(.interactively)
                 #endif
-                .modifier(TrackBottom(atBottom: $atBottom, jumped: found != nil, onTouch: settle) {
+                .modifier(TrackBottom(atBottom: $atBottom, jumped: found != nil, isOpening: isOpening, onTouch: settle) {
                     proxy.scrollTo(Self.bottom, anchor: .bottom)
                 })
                 // While the chat slides in, the bar under it gets its height and the cards get
@@ -647,11 +647,14 @@ struct ConversationView: View {
 /// Keeps `atBottom` up to date from where you scroll (macOS 15 and iOS 18 onwards; before that
 /// the conversation always follows new messages, as it used to). Only your own scrolling counts:
 /// the conversation's own animated scrolls, the keyboard and a growing field don't make it think
-/// you've scrolled away. Going to a card further up does.
+/// you've scrolled away. Going to a card further up does, and so does VoiceOver going to an older
+/// message (`ScrollEnd`).
 private struct TrackBottom: ViewModifier {
     @Binding var atBottom: Bool
     /// The conversation went to a card you asked for.
     let jumped: Bool
+    /// It's still finding its place, so nothing that moves it is you.
+    let isOpening: Bool
     /// You put a finger on it, or scrolled.
     let onTouch: () -> Void
     /// It rests past its last message, where there's nothing to see, or it was at the end and
@@ -662,18 +665,19 @@ private struct TrackBottom: ViewModifier {
     @State private var resting = true
     @State private var pastEnd = false
     @State private var distanceFromEnd: CGFloat = 0
-
-    /// How close to the end still counts as reading the latest messages.
-    private static let slack: CGFloat = 60
-    /// How far the end may slip out of view, while you're at it, before it goes back there.
-    private static let drift: CGFloat = 8
+    #if os(iOS)
+    /// iOS lays a chat out again for the app switcher, and that isn't you either.
+    @Environment(\.scenePhase) private var scenePhase
+    private var isInFront: Bool { scenePhase == .active }
+    #else
+    private let isInFront = true
+    #endif
 
     private struct Edge: Equatable {
         var paneHeight: CGFloat
         var distanceFromEnd: CGFloat
         var pastEnd: Bool
-        /// How far above its true end it rests: the bar under it is part of the end.
-        var aboveEnd: CGFloat
+        var place: ScrollEnd.Place
     }
 
     func body(content: Content) -> some View {
@@ -684,22 +688,35 @@ private struct TrackBottom: ViewModifier {
                     // Well past what the bars at the top and bottom can account for.
                     let bars = geometry.contentInsets.top + geometry.contentInsets.bottom
                     return Edge(paneHeight: geometry.containerSize.height, distanceFromEnd: distance, pastEnd: distance < -(bars + 40),
-                                aboveEnd: distance + geometry.contentInsets.bottom)
+                                place: ScrollEnd.Place(top: geometry.visibleRect.minY,
+                                                         contentHeight: geometry.contentSize.height,
+                                                         aboveEnd: distance + geometry.contentInsets.bottom,
+                                                         bars: bars))
                 }) { old, new in
                     distanceFromEnd = new.distanceFromEnd
                     pastEnd = new.pastEnd
                     if pastEnd, resting {
                         onPastEnd()
-                    } else if atBottom, resting, !userScrolling, !jumped, old.paneHeight == new.paneHeight,
-                              new.aboveEnd > Self.drift {
-                        // At the end, and the rows change height under it with nothing of yours
-                        // moving it: when the iPhone lays the app out again for the app switcher,
-                        // or after turning it. Back to the end, as before.
-                        onPastEnd()
+                    } else if atBottom, resting, !userScrolling, !jumped, old.paneHeight == new.paneHeight {
+                        switch ScrollEnd.of(old.place, new.place, settled: !isOpening && isInFront) {
+                        case .stay:
+                            break
+                        case .goBack:
+                            // The rows changed height under it with nothing of yours moving it:
+                            // when the iPhone lays the app out again for the app switcher, or
+                            // after turning it. Back to the end, as before.
+                            onPastEnd()
+                        case .left:
+                            atBottom = distanceFromEnd <= ScrollEnd.slack
+                        }
+                    } else if !atBottom, resting, !userScrolling, !jumped, old.paneHeight == new.paneHeight,
+                              new.place.aboveEnd <= ScrollEnd.drift {
+                        // And back at the end the same way, it follows new messages again.
+                        atBottom = true
                     }
                     // A change of the pane's height is the keyboard or the field, not you.
                     if old.paneHeight == new.paneHeight, userScrolling {
-                        atBottom = distanceFromEnd <= Self.slack
+                        atBottom = distanceFromEnd <= ScrollEnd.slack
                     }
                 }
                 .onScrollPhaseChange { _, phase in
@@ -709,7 +726,7 @@ private struct TrackBottom: ViewModifier {
                         if !userScrolling { onTouch() }
                         userScrolling = true
                     case .idle:
-                        if userScrolling || jumped { atBottom = distanceFromEnd <= Self.slack }
+                        if userScrolling || jumped { atBottom = distanceFromEnd <= ScrollEnd.slack }
                         userScrolling = false
                         if pastEnd { onPastEnd() }
                     default:

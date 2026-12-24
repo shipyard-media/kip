@@ -63,6 +63,12 @@ public final class ChatStore {
     /// The last send or run stopped because a coding agent subscription is not signed in.
     public private(set) var reauthNeeded: [String: SubscriptionSignInRequirement] = [:]
     public private(set) var profile: UserProfile?
+    /// Whose space this device works in on the Mac (`GET /v1/me`). nil until it's read; a Mac
+    /// from before family spaces reads as the owner's.
+    public private(set) var me: KipMe?
+    /// Whether this device works in the Mac owner's own space. True until the Mac says
+    /// otherwise, so nothing the owner can change is hidden from them while it's read.
+    public var isMacOwner: Bool { me?.isOwner ?? true }
     /// A profile event can arrive while a GET is waiting for its response.
     private var profileRevision = 0
     /// Today's model use and the daily limit, once Settings or a limit card has read it.
@@ -268,6 +274,43 @@ public final class ChatStore {
             }
         }
         Task { await refresh() }
+        Task { await refreshMe() }
+    }
+
+    /// Reads whose space this device works in.
+    public func refreshMe() async {
+        guard let service else { return }
+        let generation = pairing
+        if let fresh = try? await service.me(), generation == pairing {
+            me = fresh
+        }
+    }
+
+    // MARK: Family (the owner's Mac adds people)
+
+    public func people() async throws -> [KipPerson] {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.people()
+    }
+
+    public func addPerson(named name: String) async throws -> NewKipPerson {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.addPerson(named: name)
+    }
+
+    public func removePerson(_ id: String) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.removePerson(id)
+    }
+
+    public func newPairingCode(forPerson id: String) async throws -> PairingOffer {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.newPairingCode(forPerson: id)
+    }
+
+    public func newOwnLoginCode() async throws -> PairingOffer {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.newOwnLoginCode()
     }
 
     public func stop() {
@@ -344,6 +387,7 @@ public final class ChatStore {
         resetTransientState()
         // The previous Mac's reminders: its list, and whether it was read.
         pairing += 1
+        me = nil
         scheduled = []
         scheduleLoaded = false
         itemChanges = [:]
@@ -403,16 +447,47 @@ public final class ChatStore {
 
     /// Online services the agent can use. Throws when your Mac doesn't know about them yet,
     /// which is how Settings knows to leave the section out.
-    public func connectors() async throws -> [Connector] {
+    public func connectors() async throws -> ConnectorList {
         try await connected().connectors()
     }
 
-    public func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] {
+    public func saveConnector(name: String, url: String, token: String?) async throws -> ConnectorList {
         try await connected().saveConnector(name: name, url: url, token: token)
     }
 
-    public func removeConnector(_ name: String) async throws -> [Connector] {
+    public func removeConnector(_ name: String) async throws -> ConnectorList {
         try await connected().removeConnector(name)
+    }
+
+    public func startConnectorSignIn(_ name: String, returningTo address: URL) async throws -> ConnectorList {
+        try await connected().startConnectorSignIn(name, returningTo: address)
+    }
+
+    public func finishConnectorSignIn(_ name: String, callback: String) async throws -> ConnectorList {
+        try await connected().finishConnectorSignIn(name, callback: callback)
+    }
+
+    public func cancelConnectorSignIn(_ name: String) async throws -> ConnectorList {
+        try await connected().cancelConnectorSignIn(name)
+    }
+
+    // MARK: Skills
+
+    /// Whether your Mac lists its skills: Settings shows them only then.
+    public var canListSkills: Bool {
+        agent?.capabilities.contains("skills") == true
+    }
+
+    public func skills() async throws -> SkillList {
+        try await connected().skills()
+    }
+
+    public func setSkill(_ name: String, on: Bool) async throws -> SkillList {
+        try await connected().setSkill(name, on: on)
+    }
+
+    public func removeSkill(_ name: String) async throws -> SkillList {
+        try await connected().removeSkill(name)
     }
 
     // MARK: Connections
@@ -608,6 +683,7 @@ public final class ChatStore {
         settingsOffers = [:]
         resetTransientState()
         pairing += 1
+        me = nil
         scheduled = []
         scheduleLoaded = false
         itemChanges = [:]
@@ -3201,6 +3277,10 @@ public final class ChatStore {
             if let i = conversations.firstIndex(where: { $0.id == conv }) {
                 conversations[i].title = title
                 conversations[i].renamed = renamed
+            }
+        case .conversationSymbol(let conv, let symbol):
+            if let i = conversations.firstIndex(where: { $0.id == conv }) {
+                conversations[i].symbol = symbol
             }
         case .conversationDeleted(let conv):
             forget(conv)

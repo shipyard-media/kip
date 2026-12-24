@@ -87,14 +87,20 @@ public enum AgentError: LocalizedError, Equatable, Sendable {
     /// nothing a person can act on. `address` is where Kip was going: this Mac's own agent
     /// (a loopback address) or a Mac elsewhere.
     public static func couldNotReach(_ error: URLError, at address: URL) -> AgentError {
-        .unreachable(reason(for: error.code, onThisMac: PrivateNetworkAddress.isLoopback(address)))
+        .unreachable(reason(for: error.code, onThisMac: PrivateNetworkAddress.isLoopback(address),
+                            fromAnotherLogin: FamilyMembership().joinedAnotherLogin))
     }
 
-    static func reason(for code: URLError.Code, onThisMac: Bool) -> String {
+    /// `fromAnotherLogin`: this Mac login joined the Kip another login on this Mac runs, so
+    /// the agent is only there while that login is.
+    static func reason(for code: URLError.Code, onThisMac: Bool, fromAnotherLogin: Bool = false) -> String {
         switch code {
         case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .callIsActive:
             return "This device is offline. Check Wi-Fi or cellular data, then try again."
         default:
+            if onThisMac && fromAnotherLogin {
+                return "Kip runs in another login on this Mac, so it only works while that login stays logged in. Switching users is fine, but logging out of it stops Kip for everyone on this Mac."
+            }
             if onThisMac && LocalServicesActivity.comingUp {
                 return "Kip is restarting its services on this Mac and reconnects by itself in a moment."
             }
@@ -176,6 +182,20 @@ public protocol AgentService: Sendable {
     /// A new one-time code for pairing another device. Only the Mac itself may ask.
     func newPairingCode() async throws -> PairingOffer
     func removeDevice(_ id: String) async throws
+    /// Whose space this device works in, and whether it may add people (the owner's Mac).
+    func me() async throws -> KipMe
+    /// Everyone with a space on the Mac, by name.
+    func people() async throws -> [KipPerson]
+    /// Gives someone a space of their own on the Mac, with a code for their first device.
+    /// Only the owner's Mac may.
+    func addPerson(named name: String) async throws -> NewKipPerson
+    /// Their devices stop working at once; their conversations and files stay on the Mac.
+    func removePerson(_ id: String) async throws
+    /// A code for another of that person's devices, such as their iPhone.
+    func newPairingCode(forPerson id: String) async throws -> PairingOffer
+    /// A code for Kip in your own Mac login, when Kip runs in a Mac login of its own: that Kip
+    /// joins as you and can change everything this Mac's Kip can. Only the Mac itself may ask.
+    func newOwnLoginCode() async throws -> PairingOffer
     /// Allow a website for good ("Always Allow"), not only for this run. Only a `.site` ask
     /// takes `always`; for anything else it is the same as `approve(_:)`.
     func approve(_ id: String, always: Bool) async throws
@@ -194,12 +214,24 @@ public protocol AgentService: Sendable {
     /// Ask again before installing that kind of software.
     func removeAllowedSoftware(_ kind: String) async throws
     /// Online services the agent can use (remote MCP servers your Mac keeps).
-    func connectors() async throws -> [Connector]
+    func connectors() async throws -> ConnectorList
     /// Adds or replaces one. Leave `token` nil to keep the current one while the address stays
     /// the same. Only the Mac itself may ask.
-    func saveConnector(name: String, url: String, token: String?) async throws -> [Connector]
-    /// Removes one and forgets its token. Only the Mac itself may ask.
-    func removeConnector(_ name: String) async throws -> [Connector]
+    func saveConnector(name: String, url: String, token: String?) async throws -> ConnectorList
+    /// Removes one: your Mac asks the service to end the sign-in, and forgets it.
+    func removeConnector(_ name: String) async throws -> ConnectorList
+    /// Starts signing in to a listed service, or to a connector your Mac has. The service sends
+    /// the browser back to `address` on this device.
+    func startConnectorSignIn(_ name: String, returningTo address: URL) async throws -> ConnectorList
+    /// Hands the Mac the address the browser came back to. The Mac checks it and signs in.
+    func finishConnectorSignIn(_ name: String, callback: String) async throws -> ConnectorList
+    func cancelConnectorSignIn(_ name: String) async throws -> ConnectorList
+    /// What the agent knows how to do well: the skills that come with Kip and yours.
+    func skills() async throws -> SkillList
+    /// Turns one on or off, from your next message on. Any paired device may.
+    func setSkill(_ name: String, on: Bool) async throws -> SkillList
+    /// Removes one you saved, or your version of one that comes with Kip.
+    func removeSkill(_ name: String) async throws -> SkillList
     /// Reminders and scheduled tasks: those waiting, and those that ended this week.
     func schedule() async throws -> [ScheduledItem]
     /// You're done with a reminder that went off, on every device.
@@ -384,9 +416,16 @@ public extension AgentService {
     func allowedSoftware() async throws -> [AllowedSoftware] { throw AgentError.needsUpdate }
     func removeAllowedSoftware(_ kind: String) async throws { throw AgentError.needsUpdate }
     // A test double or a Mac too old to use online services.
-    func connectors() async throws -> [Connector] { throw AgentError.needsUpdate }
-    func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] { throw AgentError.needsUpdate }
-    func removeConnector(_ name: String) async throws -> [Connector] { throw AgentError.needsUpdate }
+    func connectors() async throws -> ConnectorList { throw AgentError.needsUpdate }
+    func saveConnector(name: String, url: String, token: String?) async throws -> ConnectorList { throw AgentError.needsUpdate }
+    func removeConnector(_ name: String) async throws -> ConnectorList { throw AgentError.needsUpdate }
+    func startConnectorSignIn(_ name: String, returningTo address: URL) async throws -> ConnectorList { throw AgentError.needsUpdate }
+    func finishConnectorSignIn(_ name: String, callback: String) async throws -> ConnectorList { throw AgentError.needsUpdate }
+    func cancelConnectorSignIn(_ name: String) async throws -> ConnectorList { throw AgentError.needsUpdate }
+    // A test double or a Mac too old to list its skills.
+    func skills() async throws -> SkillList { throw AgentError.needsUpdate }
+    func setSkill(_ name: String, on: Bool) async throws -> SkillList { throw AgentError.needsUpdate }
+    func removeSkill(_ name: String) async throws -> SkillList { throw AgentError.needsUpdate }
     // A test double or a Mac too old to keep reminders.
     func schedule() async throws -> [ScheduledItem] { throw AgentError.needsUpdate }
     func finishReminder(_ id: String) async throws { throw AgentError.needsUpdate }
@@ -402,6 +441,13 @@ public extension AgentService {
     func devices() async throws -> [PairedDevice] { throw AgentError.notAllowed }
     func newPairingCode() async throws -> PairingOffer { throw AgentError.notAllowed }
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
+    // A test double or a Mac from before family spaces: everything is the owner's.
+    func me() async throws -> KipMe { KipMe(person: KipPerson(id: "owner", name: nil, owner: true, me: true), managesPeople: false) }
+    func people() async throws -> [KipPerson] { [] }
+    func addPerson(named name: String) async throws -> NewKipPerson { throw AgentError.needsUpdate }
+    func removePerson(_ id: String) async throws { throw AgentError.needsUpdate }
+    func newPairingCode(forPerson id: String) async throws -> PairingOffer { throw AgentError.needsUpdate }
+    func newOwnLoginCode() async throws -> PairingOffer { throw AgentError.needsUpdate }
     func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
     func previewPicture(_ id: String) async throws -> Data { throw AgentError.needsUpdate }
     func cartHandoff(_ id: String, in conv: String) async throws -> CartHandoff { throw AgentError.needsUpdate }
@@ -1015,6 +1061,40 @@ public struct AgentClient: AgentService {
         try await send("POST", "v1/devices/pairing", body: [String: String]())
     }
 
+    // MARK: Family
+
+    public func me() async throws -> KipMe {
+        do {
+            return try await get("v1/me")
+        } catch AgentError.server(404, _) {
+            // A Mac from before family spaces: this device is the owner's.
+            return KipMe(person: KipPerson(id: "owner", name: nil, owner: true, me: true), managesPeople: false)
+        }
+    }
+
+    public func people() async throws -> [KipPerson] {
+        struct List: Decodable { var people: [KipPerson] }
+        return try await (get("v1/people") as List).people
+    }
+
+    public func addPerson(named name: String) async throws -> NewKipPerson {
+        try await send("POST", "v1/people", body: ["name": name])
+    }
+
+    public func removePerson(_ id: String) async throws {
+        let safe = try Self.segment(id)
+        try await sendWithoutBody("DELETE", "v1/people/\(safe)")
+    }
+
+    public func newPairingCode(forPerson id: String) async throws -> PairingOffer {
+        let safe = try Self.segment(id)
+        return try await send("POST", "v1/people/\(safe)/pairing", body: [String: String]())
+    }
+
+    public func newOwnLoginCode() async throws -> PairingOffer {
+        try await send("POST", "v1/devices/pairing", body: ["admin": true])
+    }
+
     public func removeDevice(_ id: String) async throws {
         let safe = try Self.segment(id)
         var request = makeRequest("DELETE", "v1/devices/\(safe)")
@@ -1030,15 +1110,42 @@ public struct AgentClient: AgentService {
 
     // MARK: Connectors
 
-    private struct ConnectorList: Decodable { var servers: [Connector] }
+    /// How long the Mac may take over one step of a sign-in: it asks the service a few things.
+    private static let signInTimeout: TimeInterval = 40
 
-    public func connectors() async throws -> [Connector] {
-        try await (get("v1/connections/mcp") as ConnectorList).servers
+    public func connectors() async throws -> ConnectorList {
+        try await get("v1/connections/mcp")
     }
 
-    /// Adding or removing a connector goes from this Mac straight to exeat's own socket, never
+    public func startConnectorSignIn(_ name: String, returningTo address: URL) async throws -> ConnectorList {
+        try await connectorSignIn("POST", name, "sign-in", body: ["redirect_uri": address.absoluteString])
+    }
+
+    public func finishConnectorSignIn(_ name: String, callback: String) async throws -> ConnectorList {
+        try await connectorSignIn("POST", name, "sign-in/finish", body: ["callback_url": callback])
+    }
+
+    public func cancelConnectorSignIn(_ name: String) async throws -> ConnectorList {
+        try await connectorSignIn("DELETE", name, "sign-in", body: [:])
+    }
+
+    private func connectorSignIn(_ method: String, _ name: String, _ step: String, body: [String: String]) async throws -> ConnectorList {
+        guard Connector.isPlainName(name) else { throw AgentError.badResponse }
+        var request = makeRequest(method, "v1/connections/mcp/\(name)/\(step)", timeout: Self.signInTimeout)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(body)
+        return try await perform(request)
+    }
+
+    /// Removing one holds no secret, so it works from any paired device.
+    public func removeConnector(_ name: String) async throws -> ConnectorList {
+        guard Connector.isPlainName(name) else { throw AgentError.badResponse }
+        return try await send("DELETE", "v1/connections/mcp/\(name)", body: [String: String]())
+    }
+
+    /// Adding a connector by address goes from this Mac straight to exeat's own socket, never
     /// over the network and never through the agent, so the token stays on the Mac.
-    public func saveConnector(name: String, url: String, token: String?) async throws -> [Connector] {
+    public func saveConnector(name: String, url: String, token: String?) async throws -> ConnectorList {
         guard Connector.isPlainName(name) else { throw AgentError.badResponse }
         struct Body: Encodable {
             var url: String
@@ -1051,21 +1158,12 @@ public struct AgentClient: AgentService {
             }
             enum CodingKeys: String, CodingKey { case url, token }
         }
-        let body = try JSONEncoder().encode(Body(url: url.trimmingCharacters(in: .whitespacesAndNewlines), token: token))
-        return try await exeatConnectors("PUT", name: name, body: body)
-    }
-
-    public func removeConnector(_ name: String) async throws -> [Connector] {
-        guard Connector.isPlainName(name) else { throw AgentError.badResponse }
-        return try await exeatConnectors("DELETE", name: name, body: nil)
-    }
-
-    private func exeatConnectors(_ method: String, name: String, body: Data?) async throws -> [Connector] {
         #if os(macOS)
+        let body = try JSONEncoder().encode(Body(url: url.trimmingCharacters(in: .whitespacesAndNewlines), token: token))
         guard PrivateNetworkAddress.isLocalAgent(address.url) else { throw AgentError.notAllowed }
         let socket = DaemonConfiguration.standard().exeatSocketURL.path
         let (status, data) = try await Task.detached(priority: .userInitiated) {
-            try ExeatSocket.request(method: method, path: "/v1/connections/mcp/\(name)", body: body, socketPath: socket)
+            try ExeatSocket.request(method: "PUT", path: "/v1/connections/mcp/\(name)", body: body, socketPath: socket)
         }.value
         guard (200..<300).contains(status) else {
             struct Problem: Decodable { var error: String? }
@@ -1077,7 +1175,7 @@ public struct AgentClient: AgentService {
             throw AgentError.server(status, message)
         }
         guard let list = try? JSONDecoder().decode(ConnectorList.self, from: data) else { throw AgentError.badResponse }
-        return list.servers
+        return list
         #else
         throw AgentError.notAllowed
         #endif
@@ -1127,6 +1225,22 @@ public struct AgentClient: AgentService {
 
     public func pullRequest(_ ref: PullRequestRef) async throws -> PullRequestStatus {
         try await get("v1/connections/github/pulls/\(ref.owner)/\(ref.repo)/\(ref.number)")
+    }
+
+    public func skills() async throws -> SkillList {
+        try await get("v1/skills")
+    }
+
+    public func setSkill(_ name: String, on: Bool) async throws -> SkillList {
+        guard KipSkill.isPlainName(name) else { throw AgentError.badResponse }
+        return try await send("PUT", "v1/skills/\(name)", body: ["on": on])
+    }
+
+    public func removeSkill(_ name: String) async throws -> SkillList {
+        guard KipSkill.isPlainName(name) else { throw AgentError.badResponse }
+        var request = makeRequest("DELETE", "v1/skills/\(name)")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return try await perform(request)
     }
 
     public func appleConnections() async throws -> AppleConnections {
@@ -1554,7 +1668,7 @@ public struct AgentClient: AgentService {
         let problem = body.flatMap { try? JSONDecoder().decode(Problem.self, from: $0) }
         switch problem?.code {
         case "bad_code": throw AgentError.badCode
-        case "not_admin", "mac_only": throw AgentError.notAllowed
+        case "not_admin", "mac_only", "owner_only": throw AgentError.notAllowed
         case "unpaired": throw AgentError.unauthorized
         case "too_large": throw AgentError.attachmentTooLarge
         case "secret_file": throw AgentError.attachmentPrivate

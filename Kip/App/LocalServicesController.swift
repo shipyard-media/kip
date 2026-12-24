@@ -19,6 +19,10 @@ final class LocalServicesController {
     private(set) var startAtLogin: Bool = false
     private(set) var loginItemError: String?
     private let autoPairer: LocalMacAutoPairer?
+    /// Set when Kip in this Mac login joined the Kip another login runs, as a family member:
+    /// that login's agent serves this one too, so nothing starts here.
+    private let membership = FamilyMembership()
+    var joinedAnotherLogin: Bool { membership.joinedAnotherLogin }
     /// Why Kip on this Mac isn't connected to the agent it runs, after an attempt (by itself or
     /// Connect to This Mac) didn't pair. nil once paired, or before any attempt.
     private(set) var pairingProblem: String?
@@ -41,7 +45,21 @@ final class LocalServicesController {
         return false
     }
 
+    /// Whether this Mac can run Kip's agent. On one that can't, Kip starts no services and
+    /// offers to link to another Mac.
+    let canRunAgent: Bool
+
+    /// Apple's container tool has run on this Mac, so starting it again downloads nothing and
+    /// Kip does it without asking.
+    var engineRanBefore: Bool { UserDefaults.standard.bool(forKey: Self.engineRanKey) }
+    private static let engineRanKey = "workspaceEngineRan"
+
+    func noteEngineRan() {
+        if !engineRanBefore { UserDefaults.standard.set(true, forKey: Self.engineRanKey) }
+    }
+
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        self.canRunAgent = environment["KIP_DEMO"] == "1" || AgentMac.thisMacCanRunAgent
         let demo = environment["KIP_DEMO"] == "1"
         self.isDemo = demo
         if demo {
@@ -112,8 +130,36 @@ final class LocalServicesController {
     }
 
     func start() async {
-        guard !isDemo, let manager else { return }
+        guard !isDemo, canRunAgent, let manager, !membership.joinedAnotherLogin else { return }
+        await startEngineIfStopped()
         await manager.startAll()
+    }
+
+    /// Apple's container tool stops when the Mac restarts, and the workspace can't start
+    /// without it. If it has run here before, Kip starts it again.
+    private func startEngineIfStopped() async {
+        guard engineRanBefore, let configuration, let helper = locate(.exeat) else { return }
+        let probe = DoctorMacProbe(configuration: configuration)
+        guard await probe.engineReport(helper: helper)?.engine == .notRunning else { return }
+        _ = await probe.startEngine(firstTime: false)
+    }
+
+    /// Kip in this login now uses the agent another login on this Mac runs: stop any helpers
+    /// started here, and don't start them again.
+    func joinAnotherLogin() async {
+        membership.setJoinedAnotherLogin(true)
+        guard !isDemo, let manager else { return }
+        await manager.stopAll()
+    }
+
+    /// After Disconnect: this login may run its own agent again.
+    func leaveAnotherLogin() {
+        membership.setJoinedAnotherLogin(false)
+    }
+
+    /// Where the agent listens on this Mac, for joining another login's Kip.
+    var localAgentURL: URL? {
+        LocalMacPairing.localURL(listen: DaemonConfiguration.standard(environment: ProcessInfo.processInfo.environment).planloopListen)
     }
 
     /// Pairs Mac Kip with the local agent it supervises when this Mac has no agent paired yet,
@@ -123,7 +169,7 @@ final class LocalServicesController {
     /// See LocalMacAutoPairer for the checks before a device is minted, retry bounding, and
     /// cleanup of a device whose pairing didn't complete.
     func pairWithLocalAgentIfNeeded(store: ChatStore) async {
-        guard !isDemo, let autoPairer, store.persistsAddress else { return }
+        guard !isDemo, let autoPairer, store.persistsAddress, !membership.joinedAnotherLogin else { return }
         let running = localAgentRunning
         autoPairer.noteLocalAgentRunning(running)
         let outcome = await autoPairer.pairIfNeeded(store: store, localAgentRunning: running)
@@ -144,6 +190,8 @@ final class LocalServicesController {
         connecting = true
         defer { connecting = false }
         pairingProblem = nil
+        // Choosing this Mac's own agent ends joining another login's.
+        membership.setJoinedAnotherLogin(false)
         if !localAgentRunning {
             await start()
             await refresh()
@@ -170,6 +218,8 @@ final class LocalServicesController {
             demoStatus = .allRunning
             return
         }
+        guard canRunAgent, !membership.joinedAnotherLogin else { return }
+        await startEngineIfStopped()
         await manager.restartAll()
     }
 

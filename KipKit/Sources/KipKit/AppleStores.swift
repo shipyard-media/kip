@@ -85,7 +85,7 @@ public enum AppleAccess {
         configuration.addsToRecentItems = false
         _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         for _ in 0..<40 {
-            if notesIsRunning { return true }
+            if notesIsRunning || automationState(ask: false) != .unknown { return true }
             try? await Task.sleep(for: .milliseconds(250))
         }
         return notesIsRunning
@@ -358,7 +358,8 @@ public final class EventKitRemindersStore: RemindersStore {
 // MARK: Notes
 
 /// Apple Notes, through a fixed AppleScript compiled once and called with typed parameters.
-/// Nothing the model sends becomes script source: every value goes in as a parameter.
+/// Nothing the model sends becomes script source: every value goes in as a parameter. Notes
+/// can't name the folder of a note someone shared, so asking for it never fails the call.
 public final class AppleScriptNotesStore: NotesStore {
     static let source = #"""
     on kipFolders()
@@ -395,7 +396,11 @@ public final class AppleScriptNotesStore: NotesStore {
                 if n > maxCount then exit repeat
                 set snippet to ""
                 if not (password protected of x) then set snippet to plaintext of x
-                set end of out to {id of x as text, name of x as text, name of (container of x) as text, modification date of x, snippet}
+                set folderName to ""
+                try
+                    set folderName to name of (container of x) as text
+                end try
+                set end of out to {id of x as text, name of x as text, folderName, modification date of x, snippet}
             end repeat
             return out
         end tell
@@ -407,7 +412,11 @@ public final class AppleScriptNotesStore: NotesStore {
             set isLocked to password protected of x
             set theText to ""
             if not isLocked then set theText to plaintext of x
-            return {id of x as text, name of x as text, name of (container of x) as text, modification date of x, theText, (count of attachments of x), isLocked}
+            set folderName to ""
+            try
+                set folderName to name of (container of x) as text
+            end try
+            return {id of x as text, name of x as text, folderName, modification date of x, theText, (count of attachments of x), isLocked}
         end tell
     end kipRead
 
@@ -429,7 +438,11 @@ public final class AppleScriptNotesStore: NotesStore {
             if password protected of x then error "locked" number 1002
             if (count of attachments of x) > 0 then error "attachments" number 1001
             set body of x to (body of x) & extraBody
-            return {id of x as text, name of x as text, name of (container of x) as text, modification date of x, ""}
+            set folderName to ""
+            try
+                set folderName to name of (container of x) as text
+            end try
+            return {id of x as text, name of x as text, folderName, modification date of x, ""}
         end tell
     end kipAppend
     """#
@@ -448,6 +461,9 @@ public final class AppleScriptNotesStore: NotesStore {
     }
 
     private func checkAccess() throws {
+        // macOS answers for an app that's running, and only then. Asked first, because this
+        // helper has no main run loop, so its own list of running apps can be out of date.
+        if AppleAccess.automationState(ask: false) == .granted { return }
         if !AppleAccess.notesIsRunning {
             _ = AppleAccess.wait(seconds: 12) { await AppleAccess.openNotesInBackground() }
         }

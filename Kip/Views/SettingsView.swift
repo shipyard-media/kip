@@ -14,6 +14,9 @@ struct SettingsView: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
+    @Environment(LocalServicesController.self) private var services
+    #endif
 
     /// A link waiting for you to tap Pair. Kip never pairs from a link by itself, so a link
     /// on a web page can't point Kip at someone else's computer.
@@ -26,6 +29,7 @@ struct SettingsView: View {
     @State private var scanning = false
     #if os(iOS)
     @State private var showingDemoGeneral = DemoScreen(environment: ProcessInfo.processInfo.environment) == .settings
+    @State private var showingDemoSkills = DemoScreen(environment: ProcessInfo.processInfo.environment) == .skillsList
     #endif
     /// The websites you always allow.
     @State private var sites: [String]?
@@ -79,6 +83,7 @@ struct SettingsView: View {
                 // while this device stayed open.
                 await store.refreshHealth()
                 await store.refreshProfile()
+                await store.refreshMe()
             }
             .onChange(of: store.codingAgentsRevision) {
                 // The default coding agent changed from a card in a conversation.
@@ -100,7 +105,11 @@ struct SettingsView: View {
                     YourNameSection()
                     DefaultModelSection()
                     yourMac
-                    LocalServicesSection()
+                    // A family member's Kip uses the agent the owner's login runs: nothing to
+                    // start or stop here.
+                    if services.canRunAgent && store.isMacOwner && !services.joinedAnotherLogin {
+                        LocalServicesSection()
+                    }
                     PrivateNetworkSection()
                     DictationSection()
                     disconnect
@@ -110,7 +119,9 @@ struct SettingsView: View {
                 .tag(SettingsTab.general)
                 Form {
                     DefaultAgentSection(list: $agents)
-                    CodingAgentsSection(list: $agents)
+                    if store.isMacOwner {
+                        CodingAgentsSection(list: $agents)
+                    }
                 }
                 .formStyle(.grouped)
                 .tabItem { Label("Coding Agents", systemImage: "hammer") }
@@ -127,10 +138,18 @@ struct SettingsView: View {
                         .tabItem { Label("Reminders", systemImage: "bell") }
                         .tag(SettingsTab.reminders)
                 }
+                if store.canListSkills {
+                    SkillsPage()
+                        .tabItem { Label("Skills", systemImage: "book") }
+                        .tag(SettingsTab.skills)
+                }
                 Form {
-                    ConnectionsSection(github: $github, signIn: $gitHubSignIn)
-                    AppleConnectionsSection(status: $apple)
-                    ConnectorsSection()
+                    // GitHub, Google, Apple and online connectors on this Mac are the owner's.
+                    if store.isMacOwner {
+                        ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                        AppleConnectionsSection(status: $apple)
+                        ConnectorsSection()
+                    }
                     AllowedSitesSection(sites: $sites)
                     AllowedSoftwareSection(software: $software)
                 }
@@ -142,13 +161,25 @@ struct SettingsView: View {
                     .formStyle(.grouped)
                     .tabItem { Label("Devices", systemImage: "iphone") }
                     .tag(SettingsTab.devices)
+                if store.me?.managesPeople == true {
+                    Form { FamilySection() }
+                        .formStyle(.grouped)
+                        .tabItem { Label("Family", systemImage: "person.2") }
+                        .tag(SettingsTab.family)
+                }
             }
-            .frame(width: 520, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
+            .frame(width: 580, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
         } else {
             Form {
-                ConnectThisMacSection()
-                pairing
-                LocalServicesSection()
+                if services.canRunAgent {
+                    ConnectThisMacSection()
+                    pairing
+                    JoinThisMacSection()
+                    LocalServicesSection()
+                } else {
+                    pairing
+                    JoinThisMacSection()
+                }
                 PrivateNetworkSection()
                 DictationSection()
             }
@@ -159,7 +190,7 @@ struct SettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         #else
-        // The same five pages as the Mac's tabs, as rows that open a page each, the way
+        // The same pages as the Mac's tabs, as rows that open a page each, the way
         // Settings on iPhone is laid out. This device changes them on your Mac; what only the
         // Mac can do is shown and labeled, not left out.
         Form {
@@ -203,11 +234,16 @@ struct SettingsView: View {
                         }
                         .navigationTitle("Reminders")
                     }
+                    SettingsLink(title: "Skills", symbol: "book.fill", color: .purple) {
+                        SkillsPage()
+                    }
                     SettingsLink(title: "Connections", symbol: "link", color: .green) {
                         Form {
-                            ConnectionsSection(github: $github, signIn: $gitHubSignIn)
-                            AppleConnectionsSection(status: $apple)
-                            ConnectorsSection()
+                            if store.isMacOwner {
+                                ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                                AppleConnectionsSection(status: $apple)
+                                ConnectorsSection()
+                            }
                             AllowedSitesSection(sites: $sites)
                             AllowedSoftwareSection(software: $software)
                         }
@@ -235,6 +271,7 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .navigationDestination(isPresented: $showingDemoGeneral) { generalPage }
+        .navigationDestination(isPresented: $showingDemoSkills) { SkillsPage() }
         #endif
     }
 
@@ -273,6 +310,9 @@ struct SettingsView: View {
     private var disconnect: some View {
         Section {
             Button("Disconnect", role: .destructive) {
+                #if os(macOS)
+                services.leaveAnotherLogin()
+                #endif
                 store.disconnect()
                 navigator.selection = nil
             }

@@ -42,10 +42,20 @@ final class LocalMacSetupTests: XCTestCase {
         let home = root.appendingPathComponent("Planloop", isDirectory: true)
         XCTAssertEqual(try PlanloopConfigBootstrap.ensureConfig(in: home), .created)
         let text = try String(contentsOf: home.appendingPathComponent("config.yaml"), encoding: .utf8)
-        XCTAssertEqual(text, PlanloopConfigBootstrap.defaultConfig)
+        let files = PlanloopConfigBootstrap.filesFolder(in: home)
+        XCTAssertEqual(text, PlanloopConfigBootstrap.defaultConfig(files: files))
         XCTAssertTrue(text.contains("schema: 1"))
         XCTAssertTrue(text.contains("models:"))
         XCTAssertTrue(text.contains("aliases:"))
+        // Memory and the workspace are on, not left as comments (kip#179).
+        XCTAssertTrue(text.contains("\ntools:\n  mcp_servers:\n    musterbook: { command: \"musterbook\", args: [\"mcp\"], trust: host }\n"))
+        XCTAssertTrue(text.contains("\nexeat:\n  tools: { project: \"\(files.path)\" }\n"))
+        var isFolder: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files.path, isDirectory: &isFolder) && isFolder.boolValue)
+    }
+
+    func testTheConfigQuotesAnOddFolderName() {
+        XCTAssertEqual(PlanloopConfigBootstrap.yamlQuoted(#"/Users/a "b" \c/files"#), #""/Users/a \"b\" \\c/files""#)
     }
 
     func testExistingConfigIsNeverOverwritten() throws {
@@ -90,7 +100,8 @@ final class LocalMacSetupTests: XCTestCase {
             if existing {
                 XCTAssertEqual(text, mine)
             } else {
-                XCTAssertEqual(text, PlanloopConfigBootstrap.defaultConfig)
+                let files = PlanloopConfigBootstrap.filesFolder(in: config.planloopHome)
+                XCTAssertEqual(text, PlanloopConfigBootstrap.defaultConfig(files: files))
             }
             await manager.stopAll()
         }
@@ -231,7 +242,7 @@ final class LocalMacSetupTests: XCTestCase {
 
         // 1. Fresh folder got the default config.
         let written = try String(contentsOf: home.appendingPathComponent("config.yaml"), encoding: .utf8)
-        XCTAssertEqual(written, PlanloopConfigBootstrap.defaultConfig)
+        XCTAssertEqual(written, PlanloopConfigBootstrap.defaultConfig(files: PlanloopConfigBootstrap.filesFolder(in: home)))
         XCTAssertTrue(manager.status.state(for: .planloopd).isRunning, "isolated planloopd should be running: \(manager.status.state(for: .planloopd))")
 
         // 2. Fresh, unpaired Mac Kip pairs itself with that planloopd and the token works.

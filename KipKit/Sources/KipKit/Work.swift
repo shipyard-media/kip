@@ -229,13 +229,14 @@ public struct RunTime: Hashable, Sendable, Decodable {
 
 /// What kind of step it was, for counting and for its symbol.
 public enum WorkKind: Hashable, Sendable, CaseIterable {
-    case readFile, editFile, search, webSearch, command, install, webPage, website, memoryRead, memoryWrite, project, show, skill, skillWrite, skillDelete, ask, other
+    case readFile, editFile, search, webSearch, command, install, webPage, website, memoryRead, memoryWrite, project, show, skill, skillUse, skillWrite, skillDelete, ask, other
 
     public init(tool: String) {
         let name = tool.lowercased()
         let verb = name.components(separatedBy: ".").last?.components(separatedBy: "__").last ?? name
         // Contacts, Notes and Reminders aren't files: they read as what they do (ToolLabel).
-        if AppleConnectionAsk.isAppleTool(name) {
+        // Neither is anything in an online service.
+        if AppleConnectionAsk.isAppleTool(name) || Connector.service(ofTool: name) != nil {
             self = .other
             return
         }
@@ -244,6 +245,8 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
             case .save: self = .skillWrite
             case .delete: self = .skillDelete
             case .lookUp: self = .skill
+            case .use: self = .skillUse
+            case .page: self = .show
             }
             return
         }
@@ -287,7 +290,7 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
         case .memoryRead, .memoryWrite: return "brain"
         case .project: return "hammer"
         case .show: return "eye"
-        case .skill, .skillWrite, .skillDelete: return "book"
+        case .skill, .skillUse, .skillWrite, .skillDelete: return "book"
         case .ask: return "bubble.left"
         case .other: return "wrench.and.screwdriver"
         }
@@ -308,6 +311,7 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
         case .memoryWrite: return String(localized: "saved to its memory")
         case .project: return String(localized: "worked on your project")
         case .skill: return String(localized: "looked up a skill")
+        case .skillUse: return count == 1 ? String(localized: "used a skill") : String(localized: "used \(count) skills")
         case .skillWrite: return count == 1 ? String(localized: "saved a skill") : String(localized: "saved \(count) skills")
         case .skillDelete: return count == 1 ? String(localized: "deleted a skill") : String(localized: "deleted \(count) skills")
         case .other: return count == 1 ? String(localized: "used a tool") : String(localized: "used \(count) tools")

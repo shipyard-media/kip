@@ -81,6 +81,9 @@ public enum DemoScreen: String {
     case subscriptionSignIn, reauthPrompt
     /// Settings › Connections with its connectors, and the Add Connector sheet (Mac).
     case connectors, addConnector
+    /// Settings › Skills: the ones that come with Kip, one of them changed, and one you saved.
+    /// (`skills` is the card that asks before saving one.)
+    case skillsList
     /// The weather conversation with Kip's card for changing settings you asked for.
     case settingsCard
     /// "Green title for my page": a finished page under Kip's words, and a change to it.
