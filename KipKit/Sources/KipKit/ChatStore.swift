@@ -3718,8 +3718,18 @@ public final class ChatStore {
 
         if let content {
             // Content event closes one segment.
-            if let i = streaming,
+            if var i = streaming,
                segment == nil || list[i].segment == nil || list[i].segment == segment {
+                // A step can start in the middle of a sentence that's still on its way, which
+                // closed the first half of it. The two halves are one message (kip#215).
+                if segment == nil, let half = list[..<i].lastIndex(where: { $0.run == run && ReplySegments.isReplyText($0) }),
+                   toolClosedMessages.contains(list[half].id),
+                   Self.matchesNormalizedReply(list[half].text + list[i].text, content) {
+                    toolClosedMessages.remove(list[half].id)
+                    agentStreamedMessages.remove(list[half].id)
+                    list.remove(at: half)
+                    i -= 1
+                }
                 settleReplyRow(at: i, in: &list, content: content, segment: segment)
             } else if let segment {
                 // For an intermediate or final content with a segment, look for an existing
