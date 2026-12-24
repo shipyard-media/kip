@@ -61,6 +61,16 @@ struct PreviewViewer: View {
         return "\(newest)|\(failed || store.isWorking(in: owner) ? "" : store.messages[owner]?.last?.id ?? "")"
     }
 
+    /// The message field is under the page: on iPhone and iPad, when it opened from a
+    /// conversation and isn't beside it.
+    private var hasMessageField: Bool {
+        #if os(iOS)
+        onClose == nil && preview.kind == .page && conv != nil
+        #else
+        false
+        #endif
+    }
+
     @ViewBuilder
     private var placed: some View {
         if let onClose {
@@ -70,20 +80,24 @@ struct PreviewViewer: View {
                 content
             }
         } else {
-            content
-                .navigationTitle(displayTitle)
-                #if os(macOS)
-                .navigationSubtitle(preview.path)
-                .frame(minWidth: 480, minHeight: 360)
-                #else
-                .navigationBarTitleDisplayMode(.inline)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if preview.kind == .page, let conv {
-                        PageComposer(conv: conv) { dismiss() }
-                    }
+            // The page ends where the message field begins. It used to run on under the field,
+            // which hid its last lines, or a bar of its own along the bottom (kip#189).
+            VStack(spacing: 0) {
+                content
+                #if os(iOS)
+                if hasMessageField, let conv {
+                    PageComposer(conv: conv) { dismiss() }
                 }
                 #endif
-                .toolbar { toolbar }
+            }
+            .navigationTitle(displayTitle)
+            #if os(macOS)
+            .navigationSubtitle(preview.path)
+            .frame(minWidth: 480, minHeight: 360)
+            #else
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { toolbar }
         }
     }
 
@@ -208,7 +222,9 @@ struct PreviewViewer: View {
                 dialogs: dialogs,
                 onDownload: handleDownload
             )
-            .ignoresSafeArea(edges: .bottom)
+            // With nothing under it, a page goes to the edge of the screen, as in Safari, and
+            // WebKit keeps its end clear of the Home indicator.
+            .ignoresSafeArea(edges: hasMessageField ? [] : .bottom)
             .overlay {
                 if let problem {
                     ContentUnavailableView {
