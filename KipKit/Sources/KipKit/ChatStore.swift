@@ -1651,6 +1651,13 @@ public final class ChatStore {
                 work[conv] = done + (work[conv] ?? []).filter { step in !done.contains { $0.id == step.id } }
             }
             for time in history.runTimes { runTimes[time.run] = time }
+            // The latest request failed while this device wasn't watching: say so, the way the
+            // live event would have, rather than show nothing under it (kip#218).
+            if history.activeRun == nil, runErrors[conv] == nil, let last = history.runTimes.last,
+               last.state == "error", let error = last.error,
+               !history.messages.contains(where: { $0.role == .assistant && $0.run == last.run }) {
+                runErrors[conv] = AgentWords.error(error)
+            }
             show(history.ticks, in: conv)
             historyLoads[conv, default: 0] += 1
         } catch {

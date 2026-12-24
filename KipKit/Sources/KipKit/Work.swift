@@ -204,17 +204,20 @@ public struct RunTime: Hashable, Sendable, Decodable {
     public var state: String
     /// Working time in seconds, without the time it waited for your answer.
     public var seconds: Double?
+    /// Why it ended without an answer, when it failed (kip#218).
+    public var error: String?
 
     public var wasStopped: Bool { state == "cancelled" }
 
-    public init(run: String, state: String, seconds: Double? = nil) {
+    public init(run: String, state: String, seconds: Double? = nil, error: String? = nil) {
         self.run = run
         self.state = state
         self.seconds = seconds
+        self.error = error
     }
 
     enum CodingKeys: String, CodingKey {
-        case run, state, ms
+        case run, state, ms, error
         case waited = "waited_ms"
     }
 
@@ -224,6 +227,7 @@ public struct RunTime: Hashable, Sendable, Decodable {
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
         let waited = try c.decodeIfPresent(Double.self, forKey: .waited) ?? 0
         seconds = try c.decodeIfPresent(Double.self, forKey: .ms).map { max(0, $0 - waited) / 1000 }
+        error = (try? c.decodeIfPresent(String.self, forKey: .error))?.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
     }
 }
 

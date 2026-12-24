@@ -181,6 +181,32 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertNotEqual(msgs[0].id, msgs[1].id)
     }
 
+    func testARequestThatFailedWhileAwayShowsWhyWhenTheChatOpens() async {
+        let agent = FakeAgent()
+        var failed = ConversationHistory(id: "a", messages: [
+            ChatMessage(id: "a#1", role: .user, text: "Look around", run: "r1", status: .sent, segment: nil),
+        ])
+        failed.runTimes = [RunTime(run: "r1", state: "error", seconds: 120, error: "model unreachable")]
+        agent.stubbedHistory["a"] = failed
+        var answered = ConversationHistory(id: "b", messages: [
+            ChatMessage(id: "b#1", role: .user, text: "Hi", run: "r2", status: .sent, segment: nil),
+            ChatMessage(id: "b#2", role: .assistant, text: "Hello", run: "r2", status: .sent, segment: nil),
+        ])
+        answered.runTimes = [RunTime(run: "r2", state: "error", seconds: 3, error: "model unreachable")]
+        agent.stubbedHistory["b"] = answered
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        XCTAssertEqual(store.runErrors["a"], "model unreachable", "no answer: the error card says why")
+        await store.open("b")
+        XCTAssertNil(store.runErrors["b"], "it answered: nothing to say")
+    }
+
+    func testARunsErrorFromHistoryIsReadAndAnEmptyOneIsNone() throws {
+        let rows = try JSONDecoder().decode([RunTime].self, from: Data(#"[{"run":"r","state":"error","ms":5000,"waited_ms":0,"error":"stopped"},{"run":"s","state":"error","error":"  "}]"#.utf8))
+        XCTAssertEqual(rows[0].error, "stopped")
+        XCTAssertNil(rows[1].error)
+    }
+
     func testContentWithSegmentHistoryAndIdempotencyBranches() async {
         let agent = FakeAgent()
         agent.stubbedHistory["a"] = ConversationHistory(id: "a", messages: [
