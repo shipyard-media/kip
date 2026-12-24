@@ -500,6 +500,9 @@ struct ConversationView: View {
                             FallbackHTMLCard(path: path, conv: conv, run: message.run)
                         }
                     }
+                    if ReplySegments.isReplyText(message) {
+                        MusicCards(message: message, text: folds ? ReplyFold.shown(of: message.text) ?? message.text : message.text, conv: conv)
+                    }
                 }
             }
         case .preview(let card):

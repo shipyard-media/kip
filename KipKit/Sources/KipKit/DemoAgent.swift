@@ -293,6 +293,8 @@ public struct DemoAgent: AgentService {
             ]
         case Self.story:
             lines = [
+                (.user, "run_demo_song", "What's a good song to wake up to?", 60 * 22 + 3),
+                (.assistant, "run_demo_song", "**Here Comes the Sun** by the Beatles. It's on [Spotify](https://open.spotify.com/track/6dGnYIeXmHdcikdzNNDMm2) and [Apple Music](https://music.apple.com/us/song/here-comes-the-sun-2019-mix/1474815898).", 60 * 22 + 2),
                 (.user, "run_demo_story", "A bedtime story about a lighthouse", 60 * 22 + 1),
                 (.assistant, "run_demo_story", """
                 # \u{1F4D6} The lighthouse that was afraid of the dark
