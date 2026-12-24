@@ -33,6 +33,28 @@ final class ModelPickerUITests: XCTestCase {
         XCTAssertEqual(header.value as? String, "Claude Opus 5.5")
     }
 
+    /// On iPhone the inspector is a sheet, and the picker has to open over it (kip#207).
+    func testPickFromTheInspectorAndGoBackToTheDefault() {
+        let app = launch("inspector")
+        let row = app.buttons["inspectorModelRow"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        let before = row.value as? String
+        row.tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Claude Code opus")
+        app.buttons["Claude Opus 5.5"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "the inspector is still there")
+        XCTAssertEqual(row.value as? String, "Claude Opus 5.5")
+        row.tap()
+        let useDefault = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Use Default'")).firstMatch
+        XCTAssertTrue(useDefault.waitForExistence(timeout: 5))
+        useDefault.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertEqual(row.value as? String, before)
+    }
+
     func testChooseAnOlderDefaultInSettings() {
         let app = launch("connections")
         let button = app.buttons["defaultModelPickerButton"]
