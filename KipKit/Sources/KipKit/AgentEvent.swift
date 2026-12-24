@@ -81,6 +81,8 @@ public enum AgentEvent: Sendable, Equatable {
     case conversationDeleted(String)
     /// The list's order changed, top first.
     case conversationsReordered([String])
+    /// Someone chose Not Now on a model Kip suggested, on any device.
+    case modelDismissed(conv: String, id: String)
     /// The agent offers to move a conversation to another model; Kip shows Switch.
     case modelOffer(ModelOffer)
     /// Coding work started in a conversation and the Mac has no coding tool; Kip may offer one.
@@ -141,6 +143,7 @@ public enum AgentEvent: Sendable, Equatable {
         var order: [String]?
         var alias: String?
         var name: String?
+        var suggested: Lenient<Bool>?
         var `default`: String?
         var profile: Lenient<UserProfile>?
         var usage: Lenient<UsageSummary>?
@@ -332,6 +335,13 @@ public enum AgentEvent: Sendable, Equatable {
         case "conversations":
             guard raw.change == "reordered", let order = raw.order else { return nil }
             return .conversationsReordered(order)
+        case "model.dismissed":
+            guard let conv = raw.conv, let tc = raw.tc else { return nil }
+            return .modelDismissed(conv: conv, id: tc)
+        case "model.offer" where raw.suggested?.value == true:
+            // One nobody asked for also says why.
+            guard let offer = try? JSONDecoder().decode(ModelOffer.self, from: Data(data.utf8)) else { return nil }
+            return .modelOffer(offer)
         case "model.offer":
             guard let conv = raw.conv, let alias = raw.alias else { return nil }
             return .modelOffer(ModelOffer(conv: conv, run: raw.run?.id, id: raw.tc ?? "\(conv)-\(alias)",

@@ -65,6 +65,8 @@ public struct DemoAgent: AgentService {
 
     public func dismissSettingsOffer(_ id: String, in conv: String) async throws {}
 
+    public func dismissModelOffer(_ id: String, in conv: String) async throws {}
+
     /// KIP_DEMO_SCREEN=subscriptionSignIn: Settings › Coding Agents with SignInSheet open in needs_code state.
     static var showsSubscriptionSignIn: Bool {
         let environment = ProcessInfo.processInfo.environment

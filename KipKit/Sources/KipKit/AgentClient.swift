@@ -321,6 +321,8 @@ public protocol AgentService: Sendable {
     func setDefaultAgent(_ id: String?) async throws
     /// Change on Kip's settings card in `conv`: your Mac applies the changes it offered there.
     func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult
+    /// Not Now on a model Kip suggested in `conv`.
+    func dismissModelOffer(_ id: String, in conv: String) async throws
     /// Not Now on Kip's settings card in `conv`.
     func dismissSettingsOffer(_ id: String, in conv: String) async throws
     /// How an agent is signed in, and the ways it can be. Kip on the Mac only.
@@ -496,6 +498,7 @@ public extension AgentService {
     func setDefaultAgent(_ id: String?) async throws { throw AgentError.needsUpdate }
     func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult { throw AgentError.needsUpdate }
     func dismissSettingsOffer(_ id: String, in conv: String) async throws { throw AgentError.needsUpdate }
+    func dismissModelOffer(_ id: String, in conv: String) async throws { throw AgentError.needsUpdate }
     func signInStatus(_ id: String) async throws -> SignInStatus { throw AgentError.notAllowed }
     func modelKeys() async throws -> [ModelKey] { throw AgentError.needsUpdate }
     func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange { throw AgentError.needsUpdate }
@@ -1064,6 +1067,11 @@ public struct AgentClient: AgentService {
     public func dismissSettingsOffer(_ id: String, in conv: String) async throws {
         let (c, tc) = (try Self.segment(conv), try Self.segment(id))
         let _: Ignored = try await send("POST", "v1/conversations/\(c)/settings-offers/\(tc)/dismiss", body: [String: String]())
+    }
+
+    public func dismissModelOffer(_ id: String, in conv: String) async throws {
+        let (c, tc) = (try Self.segment(conv), try Self.segment(id))
+        let _: Ignored = try await send("POST", "v1/conversations/\(c)/model-offers/\(tc)/dismiss", body: [String: String]())
     }
 
     /// `{"alias": "…"}`, or `{"alias": null}` to follow the default again.
