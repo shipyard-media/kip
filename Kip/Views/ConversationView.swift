@@ -535,7 +535,9 @@ struct ConversationView: View {
 
     @ViewBuilder
     private func footer(for conv: String) -> some View {
-        if let error = store.runErrors[conv] {
+        let early = store.earlyStop(in: conv)
+        // One card for one stop: an early stop has an answer and says more than the error does.
+        if let error = store.runErrors[conv], early == nil {
             if !store.isMacOwner, AgentWords.needsTheMac(error) {
                 KipCantAnswerCard(conv: conv)
                     .padding(.vertical, 6)
@@ -547,6 +549,15 @@ struct ConversationView: View {
         if let hit = store.limitHits[conv] {
             LimitReachedCard(hit: hit, conv: conv)
                 .padding(.vertical, 6)
+        }
+        if let early {
+            if let hit = early.limit {
+                LimitReachedCard(hit: hit, conv: conv)
+                    .padding(.vertical, 6)
+            } else {
+                EarlyStopCard(why: early.stop.why, run: early.run, conv: conv)
+                    .padding(.vertical, 6)
+            }
         }
         if let reauth = store.reauthNeeded[conv] {
             if store.isMacOwner {

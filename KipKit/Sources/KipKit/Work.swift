@@ -206,19 +206,27 @@ public struct RunTime: Hashable, Sendable, Decodable {
     public var seconds: Double?
     /// Why it ended without an answer, when it failed (kip#218).
     public var error: String?
+    /// It ended before its work was done, and why.
+    public var earlyStop: EarlyStop?
+    /// Today's usage limit, when that's why.
+    public var limit: UsageLimitHit?
 
     public var wasStopped: Bool { state == "cancelled" }
 
-    public init(run: String, state: String, seconds: Double? = nil, error: String? = nil) {
+    public init(run: String, state: String, seconds: Double? = nil, error: String? = nil,
+                earlyStop: EarlyStop? = nil, limit: UsageLimitHit? = nil) {
         self.run = run
         self.state = state
         self.seconds = seconds
         self.error = error
+        self.earlyStop = earlyStop
+        self.limit = limit
     }
 
     enum CodingKeys: String, CodingKey {
-        case run, state, ms, error
+        case run, state, ms, error, limit
         case waited = "waited_ms"
+        case earlyStop = "early_stop"
     }
 
     public init(from decoder: Decoder) throws {
@@ -228,6 +236,8 @@ public struct RunTime: Hashable, Sendable, Decodable {
         let waited = try c.decodeIfPresent(Double.self, forKey: .waited) ?? 0
         seconds = try c.decodeIfPresent(Double.self, forKey: .ms).map { max(0, $0 - waited) / 1000 }
         error = (try? c.decodeIfPresent(String.self, forKey: .error))?.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        earlyStop = try? c.decodeIfPresent(EarlyStop.self, forKey: .earlyStop)
+        limit = try? c.decodeIfPresent(UsageLimitHit.self, forKey: .limit)
     }
 }
 
