@@ -126,7 +126,14 @@ public struct DemoAgent: AgentService {
         let midnightUTC = utc.nextDate(after: Date(), matching: DateComponents(hour: 0, minute: 0), matchingPolicy: .nextTime)
         return UsageSummary(used: 1_240_000, limit: 2_000_000, dailyLimit: 2_000_000, standardLimit: 400_000,
                             resetsAt: midnightUTC, costUSD: 0.19, usdPerMillionTokens: 0.16,
-                            models: [UsageModel(model: "claude-haiku-4-5", name: "Claude Haiku 4.5", tokens: 1_240_000, costUSD: 0.19)])
+                            models: [UsageModel(model: "claude-haiku-4-5", name: "Claude Haiku 4.5", tokens: 1_240_000, costUSD: 0.19)],
+                            requestLimit: RequestLimit())
+    }
+
+    public func setRequestLimit(_ usd: Double?) async throws -> UsageSummary {
+        var u = try await usage()
+        u.requestLimit?.usd = usd
+        return u
     }
 
     public func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary {

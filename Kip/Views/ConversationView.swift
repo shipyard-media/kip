@@ -506,7 +506,9 @@ struct ConversationView: View {
 
     @ViewBuilder
     private func footer(for conv: String) -> some View {
-        if let error = store.runErrors[conv] {
+        let early = store.earlyStop(in: conv)
+        // One card for one stop: an early stop says more than the error does.
+        if let error = store.runErrors[conv], early == nil {
             RunErrorCard(error: error, conv: conv)
                 .padding(.vertical, 6)
         }
@@ -514,14 +516,29 @@ struct ConversationView: View {
             LimitReachedCard(hit: hit, conv: conv)
                 .padding(.vertical, 6)
         }
+        if let early {
+            if let hit = early.limit {
+                LimitReachedCard(hit: hit, conv: conv)
+                    .padding(.vertical, 6)
+            } else {
+                EarlyStopCard(why: early.stop.why, run: early.run, conv: conv)
+                    .padding(.vertical, 6)
+            }
+        }
         if let reauth = store.reauthNeeded[conv] {
             SubscriptionReauthCard(requirement: reauth, conv: conv)
                 .id(conv)
                 .padding(.vertical, 6)
         }
         ForEach(store.approvals(in: conv)) { approval in
-            ApprovalCard(approval: approval)
-                .padding(.vertical, 6)
+            Group {
+                if let spend = approval.spend {
+                    SpendCard(approval: approval, spend: spend)
+                } else {
+                    ApprovalCard(approval: approval)
+                }
+            }
+            .padding(.vertical, 6)
         }
         ForEach(store.modelOffers(in: conv)) { offer in
             ModelOfferCard(offer: offer)

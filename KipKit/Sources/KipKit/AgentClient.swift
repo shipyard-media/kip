@@ -207,6 +207,8 @@ public protocol AgentService: Sendable {
     func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary
     /// More tokens for today only.
     func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary
+    /// How much one request may use before Kip asks, in dollars. nil: no limit.
+    func setRequestLimit(_ usd: Double?) async throws -> UsageSummary
     /// Stop allowing a website; the agent asks again the next time it wants it.
     func removeAllowedSite(_ site: String) async throws
     /// The kinds of software you chose Always Allow for, like Node packages.
@@ -409,6 +411,7 @@ public extension AgentService {
     func usage() async throws -> UsageSummary { throw AgentError.needsUpdate }
     func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary { throw AgentError.needsUpdate }
     func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary { throw AgentError.needsUpdate }
+    func setRequestLimit(_ usd: Double?) async throws -> UsageSummary { throw AgentError.needsUpdate }
     func removeAllowedSite(_ site: String) async throws { throw AgentError.notAllowed }
     // A test double or a Mac too old to install software.
     func allowedSoftware() async throws -> [AllowedSoftware] { throw AgentError.needsUpdate }
@@ -1006,6 +1009,19 @@ public struct AgentClient: AgentService {
 
     public func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary {
         try await send("POST", "v1/usage/raise", body: ["tokens": tokens])
+    }
+
+    public func setRequestLimit(_ usd: Double?) async throws -> UsageSummary {
+        struct Body: Encodable {
+            var usd: Double?
+            enum CodingKeys: String, CodingKey { case usd }
+            // `null` on purpose: it means no limit.
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encode(usd, forKey: .usd)
+            }
+        }
+        return try await send("PUT", "v1/usage/request-limit", body: Body(usd: usd))
     }
 
     // MARK: Models

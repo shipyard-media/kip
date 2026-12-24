@@ -63,6 +63,89 @@ final class UsageTests: XCTestCase {
         XCTAssertNil(store.limitHits["c"])
     }
 
+    private func storeWithOneRequest() async -> (ChatStore, FakeAgent) {
+        let agent = FakeAgent()
+        agent.sendReceipts = [SendReceipt(run: "run_1", queued: false)]
+        let store = ChatStore(service: agent, address: DemoAgent.address)
+        await store.refresh()
+        await store.open("a")
+        await store.send("Read all of it", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        return (store, agent)
+    }
+
+    func testARunThatStoppedEarlyShowsItsOwnCardNotAnError() async throws {
+        let (store, _) = await storeWithOneRequest()
+        let json = #"{"type":"run","run":{"id":"run_1","conv":"a","state":"error","error":"x","early_stop":{"why":"repeating"}}}"#
+        guard case .run(let run)? = AgentEvent.decode(json) else { return XCTFail() }
+        store.apply(.run(run))
+        XCTAssertEqual(store.earlyStop(in: "a")?.stop.why, .repeating)
+        XCTAssertNil(store.runErrors["a"])
+        // Sending something moves on from it.
+        await store.send("Never mind", in: "a")
+        XCTAssertNil(store.earlyStop(in: "a"))
+    }
+
+    func testTheEarlyStopCardIsThereWhenTheChatIsOpenedLater() async throws {
+        let (store, _) = await storeWithOneRequest()
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "cancelled")))
+        let json = #"{"type":"run.time","conv":"a","run":"run_1","state":"error","ms":5,"waited_ms":0,"early_stop":{"why":"usage"},"limit":{"kind":"tokens","limit":400000}}"#
+        let event = try XCTUnwrap(AgentEvent.decode(json))
+        store.apply(event)
+        XCTAssertEqual(store.earlyStop(in: "a")?.limit?.limit, 400_000)
+    }
+
+    private let held = #"{"type":"approval","conv":"a","run":"run_1","approval":{"id":"tc_1","kind":"question","question":"Keep going?","options":["Add $5","Remove Limit","Finish Now"],"state":"STATE","timeout_secs":1800,"spend":{"used_usd":4.6,"limit_usd":5,"add_usd":5,"guessed":false,"min_usd":0.5,"max_usd":1000}}}"#
+
+    func testAHeldRequestAsksWithItsAmounts() async throws {
+        let (store, _) = await storeWithOneRequest()
+        store.apply(try XCTUnwrap(AgentEvent.decode(held.replacingOccurrences(of: "STATE", with: "pending"))))
+        let ask = try XCTUnwrap(store.approvals(in: "a").first)
+        let spend = try XCTUnwrap(ask.spend)
+        XCTAssertEqual(spend.used, 4.6)
+        XCTAssertEqual(spend.words(for: .add), "Add $5")
+        XCTAssertEqual(spend.words(for: .total(12.5)), "$12.50")
+        XCTAssertEqual(spend.words(for: .total(20)), "$20")
+        XCTAssertFalse(spend.allows(total: 4))
+        XCTAssertFalse(spend.allows(total: 5_000))
+        XCTAssertTrue(spend.allows(total: 8))
+
+        // Nobody answered: the card under the answer says so, not a second one.
+        store.apply(try XCTUnwrap(AgentEvent.decode(held.replacingOccurrences(of: "STATE", with: "expired"))))
+        XCTAssertTrue(store.approvals(in: "a").isEmpty)
+        XCTAssertTrue(store.timedOut(in: "a").isEmpty)
+    }
+
+    func testTheRequestLimitReadsWithAndWithoutAnAmount() throws {
+        func read(_ usd: String) throws -> RequestLimit? {
+            let json = #"{"available":true,"request_limit":{"usd":\#(usd),"standard_usd":5,"min_usd":0.5,"max_usd":1000}}"#
+            return try JSONDecoder().decode(UsageSummary.self, from: Data(json.utf8)).requestLimit
+        }
+        XCTAssertEqual(try read("12.5")?.usd, 12.5)
+        XCTAssertEqual(try read("12.5")?.choices, [1, 2, 5, 10, 12.5, 20, 50, 100])
+        let off = try XCTUnwrap(read("null"))
+        XCTAssertNil(off.usd)
+        // An older Mac has none, and Settings shows nothing for it.
+        XCTAssertNil(try JSONDecoder().decode(UsageSummary.self, from: Data(sample.utf8)).requestLimit)
+    }
+
+    func testAReasonThisKipDoesNotKnowStillReads() throws {
+        let stop = try JSONDecoder().decode(EarlyStop.self, from: Data(#"{"why":"steps"}"#.utf8))
+        XCTAssertEqual(stop.why, .other)
+    }
+
+    func testTheCardsWordsNameNoPartsAndNoStepCounts() {
+        for why in [EarlyStop.Why.usage, .spend, .memory, .repeating, .other] {
+            for owner in [true, false] {
+                let words = (EarlyStopWords.title(why) + EarlyStopWords.detail(why, isOwner: owner)).lowercased()
+                XCTAssertFalse(AgentWords.leaks(words), words)
+                XCTAssertFalse(words.contains("config") || words.contains("token"), words)
+            }
+        }
+        let seed = EarlyStopWords.newChat(asked: "Read it", answer: "Half done")
+        XCTAssertTrue(seed.contains("Read it") && seed.contains("Half done"))
+    }
+
     func testALimitWithAnUnknownKindIsStillTokens() throws {
         let hit = try JSONDecoder().decode(UsageLimitHit.self, from: Data(#"{"kind":"minutes","limit":"x"}"#.utf8))
         XCTAssertEqual(hit.kind, .tokens)
