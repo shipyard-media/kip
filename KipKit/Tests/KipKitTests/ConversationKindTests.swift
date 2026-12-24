@@ -40,6 +40,19 @@ final class ConversationKindTests: XCTestCase {
         XCTAssertEqual(event, .conversationSymbol(conv: "c1", symbol: "pawprint"))
     }
 
+    func testTheColorFollowsTheSymbol() {
+        XCTAssertEqual(ConversationKind.chat("fork.knife").subject, .food)
+        XCTAssertEqual(ConversationKind.chat("airplane").subject, .travel)
+        XCTAssertNil(ConversationKind.chat("music.note").subject)
+        XCTAssertNil(ConversationKind.chat(nil).subject)
+        XCTAssertNil(ConversationKind.reminder.subject)
+        XCTAssertNil(ConversationKind.code.subject)
+        // Each symbol is one a chat can have, with one meaning.
+        let all = ConversationKind.Subject.allCases.flatMap(\.symbols)
+        XCTAssertEqual(Set(all).count, all.count)
+        XCTAssertTrue(Set(all).isSubset(of: ConversationKind.topics))
+    }
+
     func testReminder() {
         XCTAssertEqual(ConversationKind.of(messages: [message(.reminder(late: false))], previews: [], work: []), .reminder)
     }

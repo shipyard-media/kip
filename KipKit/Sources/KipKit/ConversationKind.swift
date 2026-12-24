@@ -37,4 +37,25 @@ public enum ConversationKind: Equatable, Sendable {
         case .chat(let topic): return topic ?? "bubble.left"
         }
     }
+
+    /// What a plain chat's color stands for. Few, so that each keeps one meaning.
+    public enum Subject: String, CaseIterable, Sendable {
+        case food, travel, health, work, home
+
+        var symbols: Set<String> {
+            switch self {
+            case .food: return ["fork.knife", "cart"]
+            case .travel: return ["airplane", "car", "map", "mountain.2", "cloud.sun"]
+            case .health: return ["stethoscope", "dumbbell"]
+            case .work: return ["briefcase", "envelope", "chart.bar", "creditcard", "building.columns"]
+            case .home: return ["house", "hammer", "leaf", "pawprint", "tshirt"]
+            }
+        }
+    }
+
+    /// nil: its symbol stays gray.
+    public var subject: Subject? {
+        guard case .chat(let topic?) = self else { return nil }
+        return Subject.allCases.first { $0.symbols.contains(topic) }
+    }
 }

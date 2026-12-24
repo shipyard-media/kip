@@ -28,7 +28,8 @@ struct ConversationRow: View {
                     .frame(width: RowMetrics.tile, height: RowMetrics.tile)
                     .accessibilityHidden(true)
             } else {
-                ConversationIcon(conversation: conversation.id, symbol: conversation.symbol)
+                ConversationIcon(conversation: conversation.id, symbol: conversation.symbol,
+                                 selected: selected)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(store.title(of: conversation.id))
@@ -123,6 +124,8 @@ private struct ConversationIcon: View {
     @Environment(ChatStore.self) private var store
     let conversation: String
     let symbol: String?
+    /// The selection has a color of its own, so the symbol leaves its color out there.
+    let selected: Bool
 
     @State private var picture: Image?
 
@@ -131,7 +134,7 @@ private struct ConversationIcon: View {
                                        previews: store.previews[conversation] ?? [],
                                        work: store.work[conversation] ?? [],
                                        symbol: symbol)
-        RowTile {
+        RowTile(tint: selected ? nil : kind.subject?.color) {
             if case .made = kind, let picture {
                 picture
                     .resizable()
@@ -161,16 +164,31 @@ private struct ConversationIcon: View {
     }
 }
 
+private extension ConversationKind.Subject {
+    /// Soft in light and dark, and dark or light enough on its own tint to read at a glance.
+    var color: Color {
+        switch self {
+        case .food: return Color("SubjectFood")
+        case .travel: return Color("SubjectTravel")
+        case .health: return Color("SubjectHealth")
+        case .work: return Color("SubjectWork")
+        case .home: return Color("SubjectHome")
+        }
+    }
+}
+
 /// The rounded square a row's picture or symbol sits in.
 private struct RowTile<Content: View>: View {
+    /// Gray without one.
+    var tint: Color?
     @ViewBuilder var content: Content
 
     var body: some View {
         content
             .font(.system(size: RowMetrics.symbol))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
             .frame(width: RowMetrics.tile, height: RowMetrics.tile)
-            .background(Color.primary.opacity(0.06))
+            .background(tint?.opacity(0.14) ?? Color.primary.opacity(0.06))
             .clipShape(RoundedRectangle(cornerRadius: RowMetrics.tile * 0.25, style: .continuous))
             .accessibilityHidden(true)
     }
