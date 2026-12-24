@@ -16,7 +16,7 @@ out=build/shots
 products=build/DerivedData/Build/Products
 ios_app="$products/Debug-iphonesimulator/Kip.app"
 mac_app="$products/Debug/Kip.app"
-bundle=com.toddw.Kip
+bundle=media.shipyard.kip   # iPhone and iPad; the Mac app is opened by its path
 
 # The last available simulator whose name starts with $1 (on the newest runtime listed),
 # skipping foldables (iPhone Duo and the like), which are captured separately.
