@@ -84,7 +84,7 @@ public struct ConversationPicture: Equatable, Sendable {
         ]),
         // Computers
         (.blue, [
-            "internaldrive", "laptopcomputer", "iphone", "chevron.left.forwardslash.chevron.right", "terminal",
+            "internaldrive", "laptopcomputer", "smartphone", "chevron.left.forwardslash.chevron.right", "terminal",
             "ladybug", "wifi", "lock", "server.rack", "cpu", "sparkles", "globe", "link", "printer",
             "puzzlepiece.extension",
         ]),
