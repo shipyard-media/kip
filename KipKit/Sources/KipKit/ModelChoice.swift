@@ -234,9 +234,15 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
     public var group: String?
     public var agentDefault: Bool
     public var baseURL: String?
+    /// Whether a newer model took this one's place, when the Mac says so either way. A Mac on
+    /// an earlier version says it only of some, and then the name decides.
+    public var isOlder: Bool?
+    /// Found by searching only: the Mac's services offer hundreds, and the list stays short.
+    public var searchOnly = false
 
     enum CodingKeys: String, CodingKey {
         case agentDefault = "agent_default"
+        case isOlder = "legacy"
         case alias, available, why, needs, kind, source, via, agent, auth, group
         case modelID = "model"
         case name
@@ -261,9 +267,13 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
         auth: String? = nil,
         baseURL: String? = nil,
         group: String? = nil,
-        agentDefault: Bool = false
+        agentDefault: Bool = false,
+        isOlder: Bool? = nil,
+        searchOnly: Bool = false
     ) {
         self.alias = alias
+        self.isOlder = isOlder
+        self.searchOnly = searchOnly
         self.modelID = modelID
         self.name = name
         self.provider = provider
@@ -305,6 +315,7 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
         group = try c.decodeIfPresent(String.self, forKey: .group)
         agentDefault = try c.decodeIfPresent(Bool.self, forKey: .agentDefault) ?? false
         baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL)
+        isOlder = try? c.decodeIfPresent(Bool.self, forKey: .isOlder)
 
         if let rawSource = try c.decodeIfPresent(String.self, forKey: .source) {
             source = ModelSource(rawValue: rawSource)
@@ -460,6 +471,7 @@ public struct ModelList: Decodable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case models = "aliases"
+        case more
         case defaultAlias = "default"
         case configDefaultAlias = "config_default"
         case egress
@@ -488,7 +500,17 @@ public struct ModelList: Decodable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        models = try c.decodeIfPresent([AgentModel].self, forKey: .models) ?? []
+        let listed = try c.decodeIfPresent([AgentModel].self, forKey: .models) ?? []
+        // The rest of what the Mac's services offer, for the picker's search. A row that can't
+        // be read is one model fewer, not an empty list.
+        let known = Set(listed.map(\.alias))
+        let more = ((try? c.decodeIfPresent([LenientElement<AgentModel>].self, forKey: .more)) ?? nil)?
+            .compactMap(\.value).filter { !known.contains($0.alias) } ?? []
+        models = listed + more.map {
+            var model = $0
+            model.searchOnly = true
+            return model
+        }
         // An older agent marks the default on its row instead of naming it.
         let flags = try c.decodeIfPresent([Flag].self, forKey: .models) ?? []
         defaultAlias = try c.decodeIfPresent(String.self, forKey: .defaultAlias)
@@ -596,7 +618,8 @@ public struct ModelPickerSection: Identifiable, Sendable {
 public struct ModelPickerCatalog: Sendable {
     public let primarySections: [ModelPickerSection]
     public let olderSections: [ModelPickerSection]
-    private let sections: [ModelPickerSection]
+    /// Everything a search looks through, also what isn't listed without one.
+    private let all: [ModelPickerSection]
 
     public init(models: [AgentModel], selectedAlias: String? = nil) {
         let chat = models.filter { model in
@@ -608,19 +631,20 @@ public struct ModelPickerCatalog: Sendable {
         let direct = chat.filter { $0.kind == .api && $0.groupLabel != "OpenRouter" && $0.effectiveAvailable }
         let directNames = Set(direct.map { Self.normalize($0.name) }).subtracting([""])
         let directIDs = Set(direct.compactMap { $0.modelID.map(Self.normalize) }).subtracting([""])
-        let visible = chat.filter { model in
+        let findable = chat.filter { model in
             guard model.kind == .api, model.groupLabel == "OpenRouter", model.alias != selectedAlias else { return true }
             return !directNames.contains(Self.normalize(model.name)) &&
                 !directIDs.contains(Self.normalize(model.modelID ?? ""))
         }
-        sections = Self.group(visible)
+        all = Self.group(findable)
+        let visible = findable.filter { !$0.searchOnly || $0.alias == selectedAlias }
         let older = Set(visible.filter(Self.isOlder).map(\.alias))
         // Decide "all older" from the models people can actually pick, so a newer but
         // unavailable row doesn't push every usable model under "Older models".
         let usable = visible.filter(\.effectiveAvailable)
         let considered = usable.isEmpty ? visible : usable
         if considered.allSatisfy({ older.contains($0.alias) }) {
-            primarySections = sections
+            primarySections = Self.group(visible)
             olderSections = []
         } else {
             primarySections = Self.group(visible.filter { !older.contains($0.alias) || $0.alias == selectedAlias })
@@ -631,7 +655,7 @@ public struct ModelPickerCatalog: Sendable {
     public func matching(_ query: String) -> [ModelPickerSection] {
         let tokens = query.lowercased().split(whereSeparator: \.isWhitespace)
         guard !tokens.isEmpty else { return primarySections }
-        return sections.compactMap { section in
+        return all.compactMap { section in
             let matches = section.models.filter { model in
                 let fields = [model.name, model.alias, model.modelID, model.groupLabel, model.provider, model.providerSlug]
                     .compactMap { $0?.lowercased() }
@@ -645,12 +669,14 @@ public struct ModelPickerCatalog: Sendable {
         (value.split(separator: "/").last ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
-    // Version boundaries keep e.g. 4.50 from matching 4.5. A four-digit snapshot must look like MMDD.
+    // Only for a Mac that doesn't say which models are older. Version boundaries keep e.g. 4.50
+    // from matching 4.5. A four-digit snapshot must look like MMDD.
     private static let olderVersion = #/(?:^|[^0-9])(?:4[.-][5-8]|3[.-][57]|2[.-][05])(?![0-9])/#
     private static let snapshot = #/[-\s](?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}|(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01]))\b/#
 
     private static func isOlder(_ model: AgentModel) -> Bool {
-        [model.modelID, model.alias, model.name].compactMap { $0 }.contains {
+        if let isOlder = model.isOlder { return isOlder }
+        return [model.modelID, model.alias, model.name].compactMap { $0 }.contains {
             $0.contains(olderVersion) || $0.contains(snapshot)
         }
     }
