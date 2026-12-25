@@ -674,4 +674,51 @@ extension ModelChoiceTests {
         XCTAssertNil(list.model("agent/grok/grok-build")?.signInAgentID)
         XCTAssertNil(list.model("local/qwen")?.signInAgentID)
     }
+
+    // MARK: New models without an app update
+
+    /// The Mac lists a few and keeps the rest for a search.
+    private func catalogWithMore() throws -> ModelList {
+        let json = #"""
+        {"default":"openrouter/anthropic/claude-opus-5.6","aliases":[
+          {"alias":"openrouter/anthropic/claude-opus-5.6","model":"anthropic/claude-opus-5.6","name":"Claude Opus 5.6","kind":"api","provider":"openrouter","provider_name":"OpenRouter","available":true,"legacy":false},
+          {"alias":"openrouter/maker/line-4.5","model":"maker/line-4.5","name":"Line 4.5","kind":"api","provider":"openrouter","provider_name":"OpenRouter","available":true,"legacy":false},
+          {"alias":"openrouter/maker/line-9","model":"maker/line-9","name":"Line 9","kind":"api","provider":"openrouter","provider_name":"OpenRouter","available":true,"legacy":true}
+        ],"more":[
+          {"alias":"openrouter/anthropic/claude-opus-5.6","model":"anthropic/claude-opus-5.6","name":"Claude Opus 5.6","kind":"api","provider":"openrouter","provider_name":"OpenRouter","available":true},
+          {"name":"a row with no alias"},
+          {"alias":"openrouter/zorblax/quux-9","model":"zorblax/quux-9","name":"Quux 9","kind":"api","provider":"openrouter","provider_name":"OpenRouter","available":true,"legacy":false}
+        ]}
+        """#
+        return try JSONDecoder().decode(ModelList.self, from: Data(json.utf8))
+    }
+
+    func testModelsOnlyASearchFindsAreFoundAndCanBePicked() throws {
+        let list = try catalogWithMore()
+        XCTAssertEqual(list.models.count, 4, "each once, and a row that can't be read is skipped")
+        let quux = "openrouter/zorblax/quux-9"
+        XCTAssertEqual(list.model(quux)?.effectiveAvailable, true)
+
+        let catalog = ModelPickerCatalog(models: list.models)
+        let listed = (catalog.primarySections + catalog.olderSections).flatMap(\.models).map(\.alias)
+        XCTAssertFalse(listed.contains(quux), "the list stays short")
+        XCTAssertEqual(catalog.matching("quux").flatMap(\.models).map(\.alias), [quux])
+
+        let picked = ModelPickerCatalog(models: list.models, selectedAlias: quux)
+        XCTAssertTrue(picked.primarySections.flatMap(\.models).contains { $0.alias == quux })
+    }
+
+    func testTheMacsWordOnWhatIsOlderComesBeforeTheName() throws {
+        let catalog = ModelPickerCatalog(models: try catalogWithMore().models)
+        let primary = catalog.primarySections.flatMap(\.models).map(\.alias)
+        XCTAssertTrue(primary.contains("openrouter/maker/line-4.5"), "looks old by its number, but isn't")
+        XCTAssertEqual(catalog.olderSections.flatMap(\.models).map(\.alias), ["openrouter/maker/line-9"])
+    }
+
+    func testAnEarlierMacStillGivesItsList() throws {
+        let json = #"{"aliases":[{"alias":"local/qwen","name":"Qwen","kind":"local","available":true}],"more":"?"}"#
+        let list = try JSONDecoder().decode(ModelList.self, from: Data(json.utf8))
+        XCTAssertEqual(list.models.map(\.alias), ["local/qwen"])
+        XCTAssertNil(list.models[0].isOlder)
+    }
 }
