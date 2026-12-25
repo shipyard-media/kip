@@ -134,8 +134,11 @@ struct PageComposer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Divider()
-            if let line { status(line) }
+            // The message field's bar has a line of its own.
+            if let line {
+                Divider()
+                status(line)
+            }
             Composer(text: Binding(get: { drafts.text(for: draftKey) }, set: { drafts.setText($0, for: draftKey) }),
                      fieldKey: fieldKey, draftKey: draftKey, attachments: $attachments, canAttach: store.canAttach,
                      isWorking: store.isWorking(in: conv), isCancelling: store.isCancelling(in: conv), focus: $composing) {
@@ -151,7 +154,7 @@ struct PageComposer: View {
             }
             .environment(\.dictationOwner, conv)
         }
-        .background(.bar)
+        .background(.background)
     }
 
     private struct Line {

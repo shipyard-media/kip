@@ -130,6 +130,7 @@ struct ConversationView: View {
                 }
             }
         }
+        .solidTitleBar()
         .overlay {
             if conv == nil, draft.isEmpty, attachments.isEmpty {
                 WelcomeView { suggestion in
@@ -713,6 +714,8 @@ private struct TrackBottom: ViewModifier {
     @State private var resting = true
     @State private var pastEnd = false
     @State private var distanceFromEnd: CGFloat = 0
+    /// The same, with the bar under the conversation as part of the end.
+    @State private var aboveEnd: CGFloat = 0
     #if os(iOS)
     /// iOS lays a chat out again for the app switcher, and that isn't you either.
     @Environment(\.scenePhase) private var scenePhase
@@ -742,6 +745,7 @@ private struct TrackBottom: ViewModifier {
                                                          bars: bars))
                 }) { old, new in
                     distanceFromEnd = new.distanceFromEnd
+                    aboveEnd = new.place.aboveEnd
                     pastEnd = new.pastEnd
                     if pastEnd, resting {
                         onPastEnd()
@@ -774,7 +778,13 @@ private struct TrackBottom: ViewModifier {
                         if !userScrolling { onTouch() }
                         userScrolling = true
                     case .idle:
-                        if userScrolling || jumped { atBottom = distanceFromEnd <= ScrollEnd.slack }
+                        if userScrolling || jumped {
+                            atBottom = distanceFromEnd <= ScrollEnd.slack
+                        } else if atBottom, aboveEnd > ScrollEnd.drift {
+                            // The reply grew while the chat was on its way to its end, so it
+                            // stopped short, with the last lines under the message field (kip#229).
+                            onPastEnd()
+                        }
                         userScrolling = false
                         if pastEnd { onPastEnd() }
                     default:
