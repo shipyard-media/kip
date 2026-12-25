@@ -280,12 +280,18 @@ public enum Markdown {
             return (indent, Int(digits), String(after.dropFirst(2)))
         }
 
+        /// Bullets and numbers in a row are two lists (kip#236), except further in.
         mutating func list() {
             var items: [MarkdownListItem] = []
             var indents: [Int] = []
+            func startsAnother(_ item: (indent: Int, number: Int?, text: String)) -> Bool {
+                guard let first = items.first, let outer = indents.first else { return false }
+                return item.indent <= outer && (item.number == nil) != (first.number == nil)
+            }
             while i < lines.count {
                 let line = lines[i]
                 if let item = Self.listItem(line) {
+                    if startsAnother(item) { break }
                     // How deep this item sits: deeper than an item above it if it's indented past it.
                     while let last = indents.last, item.indent < last { indents.removeLast() }
                     if indents.isEmpty || item.indent > indents.last! { indents.append(item.indent) }
