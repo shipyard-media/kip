@@ -8,19 +8,26 @@ struct RichText: View {
     let blocks: [MarkdownBlock]
     /// Only as wide as its words, as in a bubble. Otherwise the whole width.
     var hugs = false
+    /// Laid out to read at length: larger headings, and more room between the lines.
+    var isDocument = false
 
-    init(text: String) { blocks = Markdown.blocks(text) }
+    init(text: String, isDocument: Bool = false) {
+        blocks = Markdown.blocks(text)
+        self.isDocument = isDocument
+    }
+
     init(blocks: [MarkdownBlock], hugs: Bool = false) {
         self.blocks = blocks
         self.hugs = hugs
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: isDocument ? 14 : 10) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                BlockView(block: block, isFirst: index == 0)
+                BlockView(block: block, isFirst: index == 0, isDocument: isDocument)
             }
         }
+        .lineSpacing(isDocument ? 4 : 0)
         .frame(maxWidth: hugs ? nil : .infinity, alignment: .leading)
     }
 
@@ -31,13 +38,15 @@ struct RichText: View {
 private struct BlockView: View {
     let block: MarkdownBlock
     let isFirst: Bool
+    let isDocument: Bool
+    @ScaledMetric(relativeTo: .title3) private var documentHeading: CGFloat = 20
 
     var body: some View {
         switch block {
         case .heading(let level, let text):
             Text(RichText.inline(text))
                 .font(font(for: level))
-                .padding(.top, isFirst ? 0 : 6)
+                .padding(.top, isFirst ? 0 : isDocument ? 12 : 6)
                 .accessibilityAddTraits(.isHeader)
         case .paragraph(let text):
             Text(RichText.inline(text))
@@ -64,6 +73,7 @@ private struct BlockView: View {
     }
 
     private func font(for level: Int) -> Font {
+        if isDocument, level < 3 { return .system(size: documentHeading, weight: .semibold) }
         switch level {
         case 1: return .title2.weight(.bold)
         case 2: return .title3.weight(.semibold)

@@ -48,7 +48,7 @@ public enum ReplySegments {
     /// history rows (`segment == nil`).
     public static func replyText(run: String, in messages: [ChatMessage]) -> String {
         ReplyTurn.shown(messages.filter { $0.run == run && isReplyText($0) && !isBlank($0) }, live: nil)
-            .map(\.text)
+            .map { ReplyDocument.find(in: $0.text)?.document.whole ?? $0.text }
             .joined(separator: "\n\n")
     }
 }

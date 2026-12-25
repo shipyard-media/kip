@@ -4,7 +4,7 @@ import SwiftUI
 import AppKit
 #endif
 
-/// A conversation with a page beside it, and a divider to drag between them (kip#163). On the
+/// A conversation with a page or a document beside it, and a divider to drag between them (kip#163). On the
 /// Mac and iPad; a narrow window, and iPhone, open the page on its own.
 struct SideBySide<Chat: View>: View {
     @Environment(Navigator.self) private var navigator
@@ -26,15 +26,15 @@ struct SideBySide<Chat: View>: View {
 
     var body: some View {
         let hasRoom = width >= Self.leastChat + Self.leastPage
-        let page = navigator.beside.flatMap { $0.conv == conv ? $0.page : nil }
+        let item = navigator.beside.flatMap { $0.conv == conv ? $0.item : nil }
         HStack(spacing: 0) {
             chat
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .environment(\.openBeside, hasRoom ? { open($0) } : nil)
-            if let page, hasRoom {
+                .environment(\.openBeside, hasRoom ? { open(.page($0)) } : nil)
+                .environment(\.openDocumentBeside, hasRoom ? { open(.document($0)) } : nil)
+            if let item, hasRoom {
                 divider(width: width)
-                PreviewViewer(preview: page, conv: conv) { close() }
-                    .id("\(page.conv ?? "")/\(page.path)")
+                beside(item)
                     .frame(width: pageWidth(in: width))
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing))
             }
@@ -50,8 +50,20 @@ struct SideBySide<Chat: View>: View {
         }
     }
 
-    private func open(_ page: AgentPreview) {
-        withAnimation(reduceMotion ? nil : .snappy) { navigator.openBeside(page, conv: conv) }
+    @ViewBuilder
+    private func beside(_ item: Navigator.Beside) -> some View {
+        switch item {
+        case .page(let page):
+            PreviewViewer(preview: page, conv: conv) { close() }
+                .id("\(page.conv ?? "")/\(page.path)")
+        case .document(let place):
+            DocumentViewer(place: place) { close() }
+                .id(place)
+        }
+    }
+
+    private func open(_ item: Navigator.Beside) {
+        withAnimation(reduceMotion ? nil : .snappy) { navigator.openBeside(item, conv: conv) }
     }
 
     private func close() {
@@ -107,11 +119,21 @@ private struct OpenBesideKey: EnvironmentKey {
     static let defaultValue: ((AgentPreview) -> Void)? = nil
 }
 
+private struct OpenDocumentBesideKey: EnvironmentKey {
+    static let defaultValue: ((DocumentPlace) -> Void)? = nil
+}
+
 extension EnvironmentValues {
     /// Opens a page beside the conversation. nil where there's no room.
     var openBeside: ((AgentPreview) -> Void)? {
         get { self[OpenBesideKey.self] }
         set { self[OpenBesideKey.self] = newValue }
+    }
+
+    /// The same for a long answer's document.
+    var openDocumentBeside: ((DocumentPlace) -> Void)? {
+        get { self[OpenDocumentBesideKey.self] }
+        set { self[OpenDocumentBesideKey.self] = newValue }
     }
 }
 

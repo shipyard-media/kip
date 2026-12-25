@@ -8,12 +8,15 @@ import UIKit
 
 /// One message. Yours sit on the right in a bubble in the accent color, as in Messages. Kip's
 /// words sit on the left in gray ones, with its tables, code and cards between them (kip#227).
+/// A really long answer is a short one with a document to open under it (kip#230).
 struct MessageBubble: View {
     let message: ChatMessage
     /// The conversation it's in, for fetching its photos and files.
     var conv: String?
     /// It comes with a page: its first lines show, and the rest waits behind More.
     var folds = false
+    /// Its document has a newer version further down, and this goes there.
+    var showNewerDocument: (() -> Void)?
     var reauthRequired = false
     var onRetry: () -> Void = {}
     var onReauth: (() -> Void)? = nil
@@ -125,8 +128,9 @@ struct MessageBubble: View {
     /// Kip's side: its words in bubbles, and its tables, code, lists to tick, picks and stories
     /// on cards of their own between them.
     private var reply: some View {
-        let lead = lead
-        let bubbles = ReplyBubble.bubbles(of: parts(of: unfolded ? message.text : lead ?? message.text))
+        let found = conv == nil ? nil : ReplyDocument.find(in: message.text, isWriting: message.status == .streaming)
+        let lead = found == nil ? self.lead : nil
+        let bubbles = ReplyBubble.bubbles(of: parts(of: found?.lead ?? (unfolded ? message.text : lead ?? message.text)))
         return VStack(alignment: .leading, spacing: ReplyLook.gap) {
             ForEach(Array(bubbles.enumerated()), id: \.offset) { _, bubble in
                 switch bubble {
@@ -140,6 +144,15 @@ struct MessageBubble: View {
                 }
             }
             if lead != nil { moreButton }
+            if let document = found?.document, let conv {
+                if let showNewerDocument {
+                    OlderDocumentLine(title: document.title, showNewest: showNewerDocument)
+                } else {
+                    DocumentCard(document: document, place: DocumentPlace(message: message, title: document.title, conv: conv),
+                                 isWriting: message.status == .streaming)
+                        .modifier(ReplyHold(message: message, conv: conv))
+                }
+            }
         }
     }
 

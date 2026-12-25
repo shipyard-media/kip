@@ -31,6 +31,8 @@ struct ConversationView: View {
     @State private var found: String?
     /// The newest rows are laid out for real, so the chat opens where its messages are.
     @State private var newest = NewestRows()
+    /// Which documents have a newer version.
+    @State private var documents = DocumentIndex()
     /// The history that has found its place. Until it's the latest one, the chat is opening.
     @State private var settledLoad: Int?
     private var historyLoad: Int { conv.flatMap { store.historyLoads[$0] } ?? 0 }
@@ -218,7 +220,16 @@ struct ConversationView: View {
             }
             .environment(store)
         }
+        .fullScreenCover(item: $opener.document) { place in
+            DocumentViewer(place: place)
+                .environment(store)
+        }
         #else
+        .sheet(item: $opener.document) { place in
+            DocumentViewer(place: place) { opener.document = nil }
+                .environment(store)
+                .frame(minWidth: 520, idealWidth: 680, minHeight: 480, idealHeight: 720)
+        }
         .sheet(item: $opener.sharing) { preview in
             ShareLinkSheet(preview: preview)
                 .environment(store)
@@ -291,8 +302,9 @@ struct ConversationView: View {
 
     private enum Row: Identifiable {
         case time(Date)
-        /// `folds` when it comes with a page, which says most of it better.
-        case message(ChatMessage, bottomPadding: CGFloat, folds: Bool)
+        /// `folds` when it comes with a page, which says most of it better. `newerDocument` is the
+        /// message with the newest version of the document in this one.
+        case message(ChatMessage, bottomPadding: CGFloat, folds: Bool, newerDocument: String?)
         /// Something the agent made, just after what it said about it.
         case preview(PageCards.Card)
         /// The end of what Kip did for a request: the buttons for its last words, if it had any,
@@ -302,7 +314,7 @@ struct ConversationView: View {
         var id: String {
             switch self {
             case .time(let date): return "time-\(date.timeIntervalSince1970)"
-            case .message(let m, _, _): return m.id
+            case .message(let m, _, _, _): return m.id
             case .preview(let card): return "preview-\(card.preview.id)"
             case .foot(let run, _, _): return "foot-\(run)"
             }
@@ -317,7 +329,7 @@ struct ConversationView: View {
         var replyRun: String? {
             switch self {
             case .time: return nil
-            case .message(let message, _, _): return message.role == .assistant ? message.run : nil
+            case .message(let message, _, _, _): return message.role == .assistant ? message.run : nil
             case .preview(let card): return card.preview.run
             case .foot(let run, _, _): return run
             }
@@ -338,6 +350,7 @@ struct ConversationView: View {
             if ReplySegments.isReplyText(message), !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lastText[run] = i }
         }
         let previewAnchors = ReplySegments.previewAnchors(messages)
+        let newerDocuments = documents.newer(in: messages)
         let live = store.activeRuns[conv]
         // Kip's side of a finished request ends with its buttons, under the last thing it said,
         // made or asked. While Kip works, the line at the end of the chat has their place.
@@ -388,7 +401,7 @@ struct ConversationView: View {
                 // What comes under the reply brings its own space, and as much while Kip works as
                 // once it's done.
                 let endsLive = next == nil && live != nil && message.run == live && message.role == .assistant
-                rows.append(.message(message, bottomPadding: !made.isEmpty ? ReplyLook.gap : foot != nil || endsLive ? 0 : bottomPadding, folds: folds))
+                rows.append(.message(message, bottomPadding: !made.isEmpty ? ReplyLook.gap : foot != nil || endsLive ? 0 : bottomPadding, folds: folds, newerDocument: newerDocuments[message.id]))
                 rows.append(contentsOf: made.map(Row.preview))
             }
             if let foot { rows.append(foot) }
@@ -459,7 +472,7 @@ struct ConversationView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 6)
                 .frame(maxWidth: .infinity)
-        case .message(let message, let bottomPadding, let folds):
+        case .message(let message, let bottomPadding, let folds, let newerDocument):
             if case .schedule(let item) = message.kind {
                 ScheduleCard(item: item, asks: message.id == newestScheduleCard)
                     .padding(.bottom, 12)
@@ -480,6 +493,7 @@ struct ConversationView: View {
                         message: message,
                         conv: conv,
                         folds: folds,
+                        showNewerDocument: newerDocument.map { id in { found = id } },
                         reauthRequired: needsReauth,
                         onRetry: {
                             guard let conv else { return }

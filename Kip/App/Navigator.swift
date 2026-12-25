@@ -45,12 +45,19 @@ final class Navigator {
         // One thing beside the conversation at a time (kip#163).
         didSet { if showingInspector { beside = nil } }
     }
-    /// The page open beside a conversation, where it changes as you ask, and whose it is.
-    private(set) var beside: (page: AgentPreview, conv: String)?
+    enum Beside: Hashable {
+        /// It changes as you ask.
+        case page(AgentPreview)
+        /// A long answer, to read.
+        case document(DocumentPlace)
+    }
 
-    func openBeside(_ page: AgentPreview, conv: String) {
+    /// What's open beside a conversation, and whose it is.
+    private(set) var beside: (item: Beside, conv: String)?
+
+    func openBeside(_ item: Beside, conv: String) {
         showingInspector = false
-        beside = (page, conv)
+        beside = (item, conv)
     }
 
     func closeBeside() { beside = nil }
