@@ -12,6 +12,8 @@ struct ConversationRow: View {
     let conversation: ConversationSummary
     /// The row the sidebar has selected, which keeps its selection look and gets no hover fill.
     var selected = false
+    /// Off where the section's heading already says the day, which leaves the name more room.
+    var showsDate = true
     /// Demo mode only: drawn as if the pointer were over it, for screenshots (`KIP_DEMO_HOVER_ROW`).
     var demoHovered = false
     #if os(macOS)
@@ -48,7 +50,7 @@ struct ConversationRow: View {
                     .fill(Color("Sunset"))
                     .frame(width: 9, height: 9)
                     .accessibilityLabel(Text("Needs your approval"))
-            } else if !working, let date = conversation.updated {
+            } else if showsDate, !working, let date = conversation.updated {
                 Text(RelativeDay.string(for: date))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
