@@ -108,6 +108,19 @@ final class AgentEventTests: XCTestCase {
         XCTAssertEqual(a.timeoutSecs, 600)
     }
 
+    func testWhatAPageNeedsFromOtherSitesIsOneQuestionThatNamesThemAll() {
+        let json = #"{"type":"approval","approval":{"id":"ap_8bed2e1eac16","label":"load files from fonts.net, shopcdn.com for shop.com","detail":"fonts.net, shopcdn.com","created":"2026-12-17T04:46:12.744135535+00:00","state":"pending","sites":["fonts.net","shopcdn.com"],"page":"shop.com","expires":"2026-12-17T04:56:12.744139475+00:00"},"conv":"conv_1","run":"run_1"}"#
+        guard case .approval(let a)? = AgentEvent.decode(json) else { return XCTFail("not an approval") }
+        XCTAssertEqual(a.kind, .site)
+        XCTAssertNil(a.site)
+        XCTAssertEqual(a.pageSites, ["fonts.net", "shopcdn.com"])
+        XCTAssertEqual(a.title, "Let shop.com load files from other websites?")
+        XCTAssertEqual(a.target, "fonts.net and shopcdn.com")
+        XCTAssertFalse(a.ended)
+        // One odd name and the card can't say what a yes would open, so it isn't this card.
+        XCTAssertEqual(ExeatApproval(id: "ap_1", label: "x", state: "pending", sites: ["fonts.net", "a b"]).approval.kind, .sandbox)
+    }
+
     func testAnInstallAsksWhatAndWhyInPlainWords() {
         let json = #"{"type":"approval","approval":{"id":"ap_8bed2e1eac15","sandbox":"sbx_2a683f2c","label":"install Node packages vite, three","detail":"npm install -g vite three","created":"2026-12-17T04:46:12.744135535+00:00","state":"pending","install":{"kind":"npm","what":"Node packages","packages":["vite","three"],"why":"to build the tugboat page"},"expires":"2026-12-17T04:56:12.744139475+00:00"},"conv":"conv_1","run":"run_1"}"#
         guard case .approval(let a)? = AgentEvent.decode(json) else { return XCTFail("not an approval") }
