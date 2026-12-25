@@ -3647,7 +3647,9 @@ public final class ChatStore {
                 approvals.append(approval)
             } else {
                 // A held request nobody answered has its own card, under its answer.
-                if approval.isExpired, var ended = known, ended.spend == nil,
+                // One that went away with its step was never yours to answer, so it just goes
+                // (kip#233).
+                if approval.isExpired, !approval.ended, var ended = known, ended.spend == nil,
                    !timedOut.contains(where: { $0.id == approval.id }) {
                     // The end event may carry only the id and state; keep what the card said.
                     ended.state = approval.state
@@ -4380,8 +4382,9 @@ public final class ChatStore {
             case .site:
                 // The card's own question ("Allow Kip to open …?") reads oddly after the fact;
                 // keep it the way the agent's history words it.
-                record = Record(outcome: outcome, title: String(localized: "Opening a website"),
-                                target: approval.site)
+                record = Record(outcome: outcome, title: approval.pageSites.isEmpty
+                                    ? String(localized: "Opening a website") : ToolLabel.pageFiles,
+                                target: approval.site ?? approval.target)
             case .install:
                 // Worded the way the agent's history words it: "Installing Node packages".
                 let plain = ToolLabel.installing(approval.install)

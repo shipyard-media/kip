@@ -59,13 +59,20 @@ struct ApprovalCard: View {
                         Text(verbatim: target)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                            // A yes opens every website named here, so all of them show.
+                            .lineLimit(approval.pageSites.isEmpty ? 2 : nil)
                             .truncationMode(.middle)
+                            .fixedSize(horizontal: false, vertical: !approval.pageSites.isEmpty)
                     }
                 }
                 .accessibilityElement(children: .combine)
             }
-            if approval.kind == .site {
+            if !approval.pageSites.isEmpty {
+                Text("The page doesn\u{2019}t work without them. They can be pictures, styles or scripts.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if approval.kind == .site {
                 Text("Some sites only show their pages to people who are signed in, so Kip may still see little there.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -267,6 +274,7 @@ struct ApprovalCard: View {
         case .tool: return "Kip would like your OK"
         case .question: return "Kip has a question"
         case .sandbox: return "Kip would like access"
+        case .site where !approval.pageSites.isEmpty: return "Kip needs more to show a page"
         case .site: return "Kip would like to open a website"
         case .install: return "Kip would like to install software"
         }

@@ -126,6 +126,9 @@ public enum ToolLabel {
         return .lookUp
     }
 
+    /// A page that needs files from other websites (kip#233).
+    static var pageFiles: String { String(localized: "Loading files from other websites") }
+
     /// What an approval card says, in plain words: a phrase for what the agent wants to do and,
     /// when there is one, what it's about. The agent labels its asks `tool: target`
     /// ("exeat.read: README.md"), which becomes "Reading a file" and "README.md". The sandbox's
@@ -163,6 +166,11 @@ public enum ToolLabel {
         if lower.hasPrefix("connect ") {
             let host = String(label.dropFirst("connect ".count)).trimmingCharacters(in: .whitespaces)
             return (String(localized: "Connecting to a website"), host.isEmpty ? nil : host)
+        }
+        // "load files from fonts.net, shopcdn.com for shop.com" (kip#233).
+        if lower.hasPrefix("load files from ") {
+            let names = label.dropFirst("load files from ".count).components(separatedBy: " for ")[0]
+            return (pageFiles, names)
         }
         if lower.hasPrefix("open "), let site = ExeatApproval.plainSite(String(label.dropFirst("open ".count))) {
             // A website the rules don't list: "open linkedin.com".
