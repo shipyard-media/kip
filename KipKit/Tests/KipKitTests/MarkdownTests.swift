@@ -58,6 +58,18 @@ final class MarkdownTests: XCTestCase {
         ])
     }
 
+    func testBulletsAndThenNumbersAreTwoLists() {
+        XCTAssertEqual(Markdown.blocks("- a\n- b\n\n1. Go"), [
+            .list([MarkdownListItem(text: "a"), MarkdownListItem(text: "b")]),
+            .list([MarkdownListItem(text: "Go", number: 1)]),
+        ])
+        // Bullets inside a numbered item stay with it.
+        XCTAssertEqual(Markdown.blocks("1. Go\n\n   - a\n\n2. Stop"), [
+            .list([MarkdownListItem(text: "Go", number: 1), MarkdownListItem(text: "a", depth: 1),
+                   MarkdownListItem(text: "Stop", number: 2)]),
+        ])
+    }
+
     func testCodeBlocksKeepTheirTextAndLanguage() {
         XCTAssertEqual(Markdown.blocks("Run:\n```sh\nnpm test\n  # indented\n```\nDone."), [
             .paragraph("Run:"),

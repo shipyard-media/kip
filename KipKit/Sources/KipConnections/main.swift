@@ -5,6 +5,8 @@
 //   kip-connections route                          picks a message's route with Apple's
 //                                                  on-device model: {instructions, prompt,
 //                                                  routes} on stdin, {"route": name} out
+//   kip-connections title                          names a chat with the same model:
+//                                                  {instructions, prompt} in, {"title": text} out
 //
 // The agent on the Mac starts it for each connection that's on. It holds no keys, opens no
 // network connections, and never asks macOS for access itself: Kip for Mac does that, in the
@@ -21,7 +23,7 @@ func fail(_ message: String) -> Never {
     exit(2)
 }
 
-let usage = "usage: kip-connections mcp contacts|notes|reminders | kip-connections status | kip-connections route"
+let usage = "usage: kip-connections mcp contacts|notes|reminders | kip-connections status | kip-connections route | kip-connections title"
 
 /// The route Apple's on-device model picks for a message, limited to the names it's given.
 /// planloopd asks this before a message starts (its decision step) and waits only briefly;
@@ -54,12 +56,42 @@ func route() async {
     #endif
     fail("route: the on-device model needs a newer macOS")
 }
+
+/// A chat's name in a few words, from Apple's on-device model. planloopd asks when a plan
+/// answers the chat, so that naming it costs nothing.
+func title() async {
+    let input = FileHandle.standardInput.readDataToEndOfFile()
+    guard let object = try? JSONSerialization.jsonObject(with: input) as? [String: Any],
+          let instructions = object["instructions"] as? String,
+          let prompt = object["prompt"] as? String
+    else { fail("title: expected {instructions, prompt} on stdin") }
+    #if canImport(FoundationModels)
+    if #available(macOS 26.0, *) {
+        guard case .available = SystemLanguageModel.default.availability else { fail("title: the on-device model isn't available") }
+        do {
+            let session = LanguageModelSession(instructions: instructions)
+            let options = GenerationOptions(temperature: 0, maximumResponseTokens: 40)
+            let response = try await session.respond(to: prompt, options: options)
+            let out = try JSONSerialization.data(withJSONObject: ["title": response.content])
+            FileHandle.standardOutput.write(out)
+            FileHandle.standardOutput.write(Data("\n".utf8))
+            exit(0)
+        } catch {
+            fail("title: \(error.localizedDescription)")
+        }
+    }
+    #endif
+    fail("title: the on-device model needs a newer macOS")
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1"
 
 switch args.first {
 case "route":
     await route()
+case "title":
+    await title()
 case "status":
     var report: [String: JSONValue] = [:]
     for kind in AppleConnections.Kind.allCases {

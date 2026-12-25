@@ -112,7 +112,7 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
     public var queuedCount: Int
     /// The model this conversation keeps. nil: it follows the app-wide default.
     public var alias: String?
-    /// The symbol your Mac picked for what it's about (`ConversationKind.topics`). nil: none fits,
+    /// The symbol your Mac picked for what it's about (`ConversationPicture.tints`). nil: none fits,
     /// or an older Mac.
     public var symbol: String?
 

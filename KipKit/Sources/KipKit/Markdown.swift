@@ -311,7 +311,10 @@ public enum Markdown {
                     // A blank line ends the list unless another item follows it.
                     var j = i + 1
                     while j < lines.count, lines[j].trimmingCharacters(in: .whitespaces).isEmpty { j += 1 }
-                    guard j < lines.count, Self.listItem(lines[j]) != nil else { break }
+                    guard j < lines.count, let next = Self.listItem(lines[j]) else { break }
+                    // Bullets and then numbers, or the other way round, are two lists.
+                    if let outer = indents.first, let first = items.first, next.indent <= outer,
+                       (next.number == nil) != (first.number == nil) { break }
                     i = j
                 } else if !items.isEmpty, Self.startsBlock(line) == false {
                     // A line carried on from the item above.
