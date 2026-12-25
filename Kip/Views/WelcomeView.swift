@@ -31,7 +31,10 @@ struct WelcomeView: View {
                     HelloView(name: name)
                 } else {
                     KipMark(size: markSize)
+                        .modifier(TurnsByHand(size: markSize))
                         .padding(.top, 8)
+                        // It grows over what's around it while you hold it.
+                        .zIndex(1)
 
                     VStack(spacing: 6) {
                         Text(Greeting.now)

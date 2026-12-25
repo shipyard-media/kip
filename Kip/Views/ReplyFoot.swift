@@ -3,8 +3,9 @@ import SwiftUI
 
 /// The line that ends one of Kip's replies: "Worked for 40 seconds · 4 steps", in plain gray,
 /// which opens the steps, and the reply's buttons. The newest reply has Kip's boat at the start
-/// of it, small and still: the only one in the conversation (kip#174). A quick answer has
-/// nothing to say about its work, so there it's the boat and the buttons.
+/// of it, small: the only one in the conversation (kip#174). It finishes there what it was
+/// doing when Kip got done, then stays still (kip#212). A quick answer has nothing to say about
+/// its work, so there it's the boat and the buttons.
 struct ReplyFoot: View {
     @Environment(ChatStore.self) private var store
     let conv: String
@@ -69,7 +70,7 @@ struct ReplyFoot: View {
 
     private func summary(_ rows: [WorkOutline.Row], steps: [WorkStep], plan: AgentPlan?) -> some View {
         HStack(spacing: FootBoat.gap) {
-            if hasBoat { FootBoat() }
+            if hasBoat { FootBoat(clock: store.boats[conv]) }
             if let words = words(rows, steps: steps, plan: plan) {
                 Button {
                     withAnimation(.snappy) { expanded.toggle() }
@@ -200,13 +201,25 @@ struct LiveFoot: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// The boat rocks and the words shimmer on one clock. It stops while nobody is looking, and
+    /// with Reduce Motion.
+    @ViewBuilder
     private func words(opens: Bool) -> some View {
+        if line.state == .working, !reduceMotion, scenePhase != .background {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+                words(opens: opens, at: context.date)
+            }
+        } else {
+            words(opens: opens, at: nil)
+        }
+    }
+
+    private func words(opens: Bool, at date: Date?) -> some View {
         HStack(spacing: FootBoat.gap) {
-            FootBoat()
+            FootBoat(clock: store.boats[conv], date: date)
             HStack(spacing: 5) {
                 if line.state == .working {
-                    // Still while nobody is looking, and with Reduce Motion.
-                    LiveWorkText(text: line.words, lines: line.isKipsWords ? 2 : 1, moves: !reduceMotion && scenePhase != .background)
+                    LiveWorkText(text: line.words, lines: line.isKipsWords ? 2 : 1, date: date)
                 } else {
                     Text(line.words)
                         .font(FootText.live)
@@ -229,14 +242,71 @@ struct LiveFoot: View {
     }
 }
 
-/// Kip's boat in a conversation: small, and it never moves.
+/// Kip's boat in a conversation: small. It rocks and puffs while Kip works, levels out when Kip
+/// is done or needs you, and nods after a longer job that went well (kip#212). Otherwise it's
+/// still, and always with Reduce Motion or in Low Power Mode.
 private struct FootBoat: View {
     static let size: CGFloat = 24
     static let gap: CGFloat = 8
     /// Where the words beside it start.
     static let indent = size + gap
 
-    var body: some View { KipMark(size: Self.size) }
+    /// When it rocks, from the store: whichever line has the boat next goes on where this one is.
+    let clock: BoatClock?
+    /// The moment to draw, from a line that keeps time already. Without one, the boat keeps its own
+    /// until it's still.
+    var date: Date?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var savesPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    var body: some View {
+        boat
+            .frame(width: Self.size, height: Self.size)
+            .accessibilityHidden(true)
+            .task {
+                for await _ in NotificationCenter.default.notifications(named: .NSProcessInfoPowerStateDidChange) {
+                    savesPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var boat: some View {
+        if let clock, !reduceMotion, !savesPower {
+            if let date {
+                drawing(clock.pose(at: date))
+            } else if let rests = clock.restsAt {
+                TimelineView(UntilThen(end: rests)) { context in
+                    drawing(clock.pose(at: context.date))
+                }
+            } else {
+                KipMark(size: Self.size)
+            }
+        } else {
+            KipMark(size: Self.size)
+        }
+    }
+
+    private func drawing(_ pose: BoatPose) -> some View {
+        ZStack {
+            // Behind the boat, so they come out of the funnel. They rise past the top of its square.
+            ForEach(Array(pose.puffs.enumerated()), id: \.offset) { _, puff in
+                if let smoke = KipArt.work.picture("puff") {
+                    BoatPicture(image: smoke)
+                        .frame(width: Self.size * puff.size, height: Self.size * puff.size)
+                        .opacity(puff.opacity)
+                        .position(x: Self.size * puff.x, y: Self.size * puff.y)
+                }
+            }
+            if let name = pose.picture.name, let picture = KipArt.work.picture(name) {
+                BoatPicture(image: picture)
+            } else {
+                KipMark(size: Self.size)
+            }
+        }
+        .frame(width: Self.size, height: Self.size)
+    }
 }
 
 private enum FootText {
@@ -355,14 +425,14 @@ private struct PlanStepRow: View {
 /// What Kip is doing right now ("Kip is on it…", "Reading README.md…"), with a soft band of
 /// light sweeping across it while Kip works (#90).
 ///
-/// The sweep runs on a TimelineView, so it stops by itself when the words go away: there's no
-/// timer to leak. With Reduce Motion on there's no sweep, only the text in the primary color.
-/// It's still just Text, so VoiceOver reads it as it is.
+/// The line it's in keeps the time, on a TimelineView, so it stops by itself when the words go
+/// away: there's no timer to leak. With no time to go by there's no sweep, only the text in the
+/// primary color. It's still just Text, so VoiceOver reads it as it is.
 private struct LiveWorkText: View {
     let text: String
     /// Kip's own words may need a second one.
     var lines = 1
-    let moves: Bool
+    let date: Date?
 
     private static let shimmer = Shimmer()
     /// Between sweeps, and outside the band, the text is as strong as secondary text...
@@ -371,10 +441,8 @@ private struct LiveWorkText: View {
     private static let highlight = Color.primary
 
     var body: some View {
-        if moves {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-                label.foregroundStyle(gradient(at: context.date))
-            }
+        if let date {
+            label.foregroundStyle(gradient(at: date))
         } else {
             label.foregroundStyle(.primary)
         }

@@ -32,6 +32,9 @@ final class Navigator {
     /// A pairing link from Scan Code, or opened from outside the app (the Camera app, a
     /// pasted link), waiting in Settings for you to tap Pair.
     var pairing: PairingLink?
+    /// iPhone and iPad: this device just paired for the first time, and when. The boat arrives
+    /// over the list until it's nil again.
+    var arrived: Date?
     /// The conversation the Rename alert is open for.
     var renaming: ConversationSummary?
     /// The conversation waiting for you to confirm Delete.
@@ -117,6 +120,8 @@ final class Navigator {
             nav.inspectorTab = DemoScreen(environment: environment) == .inspectorLinks ? .links : .media
         case .approvals:
             nav.show(.approvals)
+        case .pairedHello:
+            nav.arrived = Date()
         case .settings, .pairing, .pairingProblem:
             nav.showingSettings = true
         case .subscriptionSignIn:
