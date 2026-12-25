@@ -52,6 +52,9 @@ public enum ToolLabel {
         if name == "preview.check" {
             return String(localized: "Trying it out on your Mac")
         }
+        if isPhoto(name) {
+            return String(localized: "Looking at a photo again")
+        }
         if name.hasPrefix("user.") {
             return verb == "notify"
                 ? String(localized: "Letting you know")
@@ -106,6 +109,12 @@ public enum ToolLabel {
         default:
             return String(localized: "Using a tool")
         }
+    }
+
+    /// photos.open, photos__open: Kip looks at a photo from earlier in the conversation.
+    static func isPhoto(_ tool: String) -> Bool {
+        let name = tool.lowercased()
+        return name.hasPrefix("photos.") || name.hasPrefix("photos__")
     }
 
     /// What a skill tool does. Nil when the tool isn't about skills.

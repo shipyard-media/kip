@@ -238,7 +238,7 @@ public struct RunTime: Hashable, Sendable, Decodable {
 
 /// What kind of step it was, for counting and for its symbol.
 public enum WorkKind: Hashable, Sendable, CaseIterable {
-    case readFile, editFile, search, webSearch, command, install, webPage, website, memoryRead, memoryWrite, project, show, skill, skillUse, skillWrite, skillDelete, ask, other
+    case readFile, photo, editFile, search, webSearch, command, install, webPage, website, memoryRead, memoryWrite, project, show, skill, skillUse, skillWrite, skillDelete, ask, other
 
     public init(tool: String) {
         let name = tool.lowercased()
@@ -264,6 +264,7 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
             self = saves ? .memoryWrite : .memoryRead
             return
         }
+        if ToolLabel.isPhoto(name) { self = .photo; return }
         if name == "user.show" || name == "user.send_file" || name == "preview.check" { self = .show; return }
         if name.hasPrefix("user.") { self = .ask; return }
         if verb.contains("fetch") || verb.contains("browse") || name == "web.get" { self = .webPage; return }
@@ -284,6 +285,7 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
     public var symbol: String {
         switch self {
         case .readFile: return "doc.text"
+        case .photo: return "photo"
         case .editFile: return "pencil"
         case .search, .webSearch: return "magnifyingglass"
         case .command: return "apple.terminal"
@@ -302,6 +304,7 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
     func past(_ count: Int) -> String? {
         switch self {
         case .readFile: return count == 1 ? String(localized: "read a file") : String(localized: "read \(count) files")
+        case .photo: return String(localized: "looked at a photo again")
         case .editFile: return count == 1 ? String(localized: "edited a file") : String(localized: "edited \(count) files")
         case .search: return String(localized: "searched your files")
         case .webSearch: return String(localized: "searched the web")

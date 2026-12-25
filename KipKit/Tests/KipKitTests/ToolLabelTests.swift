@@ -39,6 +39,8 @@ final class ToolLabelTests: XCTestCase {
         XCTAssertEqual(ToolLabel.describe("user.notify"), "Letting you know")
         XCTAssertEqual(ToolLabel.describe("user.show"), "Showing you what it made")
         XCTAssertEqual(ToolLabel.describe("preview.check"), "Trying it out on your Mac")
+        XCTAssertEqual(ToolLabel.describe("photos.open"), "Looking at a photo again")
+        XCTAssertEqual(ToolLabel.describe("photos__open"), "Looking at a photo again")
         XCTAssertEqual(ToolLabel.describe("skills.find"), "Looking up a skill")
         XCTAssertEqual(ToolLabel.describe("something.new"), "Using a tool")
     }

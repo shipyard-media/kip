@@ -14,6 +14,8 @@ final class WorkTests: XCTestCase {
                        "Read 3 files, ran a command, and checked its memory")
         XCTAssertNil(WorkSummary.text(for: [step("user.show")]))
         XCTAssertNil(WorkSummary.text(for: []))
+        XCTAssertEqual(WorkKind(tool: "photos.open"), .photo)
+        XCTAssertEqual(WorkSummary.text(for: [step("photos.open")]), "Looked at a photo again")
     }
 
     func testSkillStepsAreCountedAsSkillsNotMemory() {
