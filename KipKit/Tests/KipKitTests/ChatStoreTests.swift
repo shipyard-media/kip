@@ -2208,6 +2208,21 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertNotEqual(rows.first?.disposition, .interrupted)
     }
 
+    // MARK: Chats that start somewhere else
+
+    func testAChatStartedElsewhereGetsItsName() async throws {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        agent.add(ConversationSummary(id: "script", title: "Weekly numbers", renamed: true, symbol: "chart.bar"))
+        store.apply(.run(RunInfo(id: "r9", conv: "script", state: "running")))
+        XCTAssertEqual(store.title(of: "script"), "New Conversation", "until the Mac says")
+        for _ in 0..<200 where store.conversations.first(where: { $0.id == "script" })?.title == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(store.title(of: "script"), "Weekly numbers")
+        XCTAssertEqual(store.conversations.first?.symbol, "chart.bar")
+        XCTAssertEqual(store.conversations.filter { $0.id == "script" }.count, 1)
+    }
 }
 
 /// An agent that records what Kip asked of it.
@@ -2226,6 +2241,7 @@ final class FakeAgent: AgentService, @unchecked Sendable {
         ConversationSummary(id: "c", title: "Third"),
     ]
     private let original = ["a": "First", "b": "Second", "c": "Third"]
+    func add(_ row: ConversationSummary) { rows.append(row) }
 
     private func check() throws {
         if fail { throw AgentError.server(500, "No.") }

@@ -4462,6 +4462,23 @@ public final class ChatStore {
             if conversations[i].title == nil, let title { conversations[i].title = String(title.prefix(60)) }
         } else {
             conversations.insert(ConversationSummary(id: conv, title: title.map { String($0.prefix(60)) }, updated: Date()), at: 0)
+            if title == nil { loadName(of: conv) }
+        }
+    }
+
+    /// A conversation that started somewhere else may have its name and symbol already, and no
+    /// event says so (kip#235).
+    private func loadName(of conv: String) {
+        guard let service, !isLocalConversation(conv) else { return }
+        let paired = pairing
+        Task {
+            guard let known = try? await service.conversations().first(where: { $0.id == conv }), paired == pairing,
+                  let i = conversations.firstIndex(where: { $0.id == conv }) else { return }
+            if conversations[i].title == nil {
+                conversations[i].title = known.title
+                conversations[i].renamed = known.renamed
+            }
+            if conversations[i].symbol == nil { conversations[i].symbol = known.symbol }
         }
     }
 
