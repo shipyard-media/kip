@@ -15,6 +15,8 @@ struct ReplyFoot: View {
     let message: ChatMessage?
     /// The newest one, and Kip isn't working on the next.
     let isNewest: Bool
+    /// The boat that has gone, by when it left: its fade starts here.
+    @State private var gone: Date?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -56,32 +58,31 @@ struct ReplyFoot: View {
         #endif
     }
 
-    @ViewBuilder
+    /// The boat while it nods, then the buttons. The boat's own pictures decide nothing here: the
+    /// buttons are there, and work, from the moment it goes.
     private var row: some View {
-        if isNewest, let clock = store.boats[conv], let leaves = clock.leavesAt, !reduceMotion,
-           !ProcessInfo.processInfo.isLowPowerModeEnabled {
-            TimelineView(UntilThen(end: leaves.addingTimeInterval(BoatClock.fade))) { context in
-                let boat = clock.presence(at: context.date)
-                ZStack(alignment: .leading) {
-                    buttons(shown: 1 - boat)
-                    if boat > 0 {
-                        FootBoat(clock: clock, date: context.date)
-                            .opacity(boat)
-                    }
-                }
+        let clock = isNewest && !reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled ? store.boats[conv] : nil
+        let leaves = clock?.leavesAt
+        let hasBoat = clock?.isLeaving(at: Date()) == true && gone != leaves
+        return ZStack(alignment: .leading) {
+            ReplyActions(message: message, conv: conv, run: run)
+                .modifier(FootHeight())
+                .opacity(isShown && !hasBoat ? 1 : 0)
+                .allowsHitTesting(isShown && !hasBoat)
+                .accessibilityHidden(hasBoat)
+                .animation(.easeInOut(duration: 0.15), value: isShown)
+            if hasBoat {
+                FootBoat(clock: clock)
+                    .transition(.opacity)
             }
-        } else {
-            buttons(shown: isShown ? 1 : 0)
         }
-    }
-
-    private func buttons(shown: Double) -> some View {
-        ReplyActions(message: message, conv: conv, run: run)
-            .modifier(FootHeight())
-            .opacity(shown)
-            .allowsHitTesting(shown == 1)
-            .accessibilityHidden(shown < 1 && isNewest)
-            .animation(.easeInOut(duration: 0.15), value: isShown)
+        .task(id: leaves) {
+            guard let leaves else { return }
+            let wait = leaves.timeIntervalSinceNow
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: BoatClock.fade)) { gone = leaves }
+        }
     }
 }
 

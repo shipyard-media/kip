@@ -457,11 +457,20 @@ public struct DemoAgent: AgentService {
 
     /// `KIP_DEMO_WORK=1`: a coding job goes by its stages in "Green title for my page", to see the
     /// line at the end of the chat without a real job.
-    private static var showsWork: Bool { ProcessInfo.processInfo.environment["KIP_DEMO_WORK"] == "1" }
+    /// `KIP_DEMO_WORK=quick`: a short question there is answered in 2 seconds instead.
+    private static var demoWork: String? { ProcessInfo.processInfo.environment["KIP_DEMO_WORK"] }
+    private static var showsWork: Bool { demoWork == "1" || demoWork == "quick" }
 
     private static var workedExample: [(Double, AgentEvent)] {
         let run = "run_demo_work"
         var events: [(Double, AgentEvent)] = [(4, .run(RunInfo(id: run, conv: page, state: "running")))]
+        if demoWork == "quick" {
+            events.append((2, .message(conv: page, run: run, delta: "The title is ", content: nil)))
+            events.append((0.1, .message(conv: page, run: run, delta: nil, content: "The title is deep green.")))
+            events.append((0.1, .runTime(conv: page, RunTime(run: run, state: "success", seconds: 2))))
+            events.append((0.1, .run(RunInfo(id: run, conv: page, state: "done"))))
+            return events
+        }
         for (i, stage) in [WorkStage.plan, .code, .verify, .review].enumerated() {
             var step = WorkStep(id: "st_work_\(i)", run: run, tool: "", role: .stage(stage))
             events.append((i == 0 ? 2 : 0.2, .step(conv: page, step)))

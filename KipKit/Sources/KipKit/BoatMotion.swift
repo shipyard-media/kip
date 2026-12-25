@@ -160,10 +160,12 @@ public struct BoatClock: Equatable, Sendable {
     /// none. nil while Kip works.
     public var leavesAt: Date? { spell.nods ? spell.restsAt : spell.ended }
 
-    /// How much of the boat is left: 1 while Kip works, 0 once the buttons have its place.
-    public func presence(at now: Date) -> Double {
-        guard let leavesAt else { return 1 }
-        return 1 - Ease.inOut(0, Self.fade, now.timeIntervalSince(leavesAt))
+    /// Whether the boat still has the buttons' place. It goes by the time alone: whenever it's
+    /// asked once the fade is over, the answer is no, so the buttons can't be left waiting for a
+    /// last picture of the boat that never came (kip#234).
+    public func isLeaving(at now: Date) -> Bool {
+        guard let leavesAt else { return false }
+        return now < leavesAt.addingTimeInterval(Self.fade)
     }
 
     /// Kip works, or goes on after waiting for you.

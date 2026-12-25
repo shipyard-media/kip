@@ -76,24 +76,43 @@ struct BoatMotionTests {
     @Test("The buttons take its place after the nod, or at once when there's none")
     func givesWay() {
         var long = BoatClock(workingSince: start)
-        #expect(long.leavesAt == nil && long.presence(at: at(9)) == 1)
+        #expect(long.leavesAt == nil && !long.isLeaving(at: at(9)))
         long.finish(well: true, at: at(10))
         #expect(long.leavesAt == long.restsAt)
-        #expect(long.presence(at: at(11.4)) == 1)
-        #expect(long.presence(at: at(11.75)) == 0)
+        #expect(long.isLeaving(at: at(11.4)))
+        #expect(!long.isLeaving(at: at(11.75)))
         for (well, seconds) in [(true, 4.0), (false, 60.0)] {
             var clock = BoatClock(workingSince: start)
             clock.finish(well: well, at: at(seconds))
             #expect(clock.leavesAt == at(seconds))
-            #expect(clock.presence(at: at(seconds)) == 1)
-            #expect((0.4...0.6).contains(clock.presence(at: at(seconds + 0.1))))
-            #expect(clock.presence(at: at(seconds + 0.21)) == 0)
+            #expect(!clock.isLeaving(at: at(seconds + 0.21)))
         }
-        // An answer to what it asked brings it back.
-        var asked = BoatClock(workingSince: start)
-        asked.pause(at: at(3))
-        asked.work(at: at(20))
-        #expect(asked.presence(at: at(20)) == 1)
+    }
+
+    @Test("At the very end of its fade the boat is gone, whatever the time of day", arguments: 0..<200)
+    func neverStuck(n: Int) {
+        // Dates round to about a ten millionth of a second, which kept the buttons away (kip#234).
+        let began = Date(timeIntervalSinceReferenceDate: 820_000_000 + Double(n) * 1.234567)
+        for seconds in [2.0, 9.0] {
+            var clock = BoatClock(workingSince: began)
+            clock.finish(well: true, at: began.addingTimeInterval(seconds))
+            #expect(!clock.isLeaving(at: clock.leavesAt!.addingTimeInterval(BoatClock.fade)))
+        }
+    }
+
+    @MainActor
+    @Test("A reply that ends in an open chat leaves the boat's place to its buttons", arguments: ["success", "done", "error", "cancelled"])
+    func endsInAnOpenChat(state: String) throws {
+        let store = ChatStore()
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.message(conv: "c", run: "r", delta: "Santiago.", content: nil))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "Santiago."))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: state)))
+        #expect(store.liveLine(in: "c") == nil)
+        // The words its buttons are for are there and complete, not only after the chat loads again.
+        #expect(ReplySegments.lastWords(run: "r", in: store.messages["c"] ?? [])?.status == .sent)
+        let boat = try #require(store.boats["c"])
+        #expect(boat.leavesAt != nil && !boat.isLeaving(at: Date().addingTimeInterval(BoatClock.fade)))
     }
 
     @Test("The time before it had to ask counts, and an answer starts it rocking again")

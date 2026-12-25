@@ -113,12 +113,12 @@ struct KipBoatTests {
         #expect(places.sorted() == ["FamilyMemberViews.swift", "FamilySection.swift", "OwnPlansSection.swift", "ReplyFoot.swift", "WelcomeView.swift"])
     }
 
-    @Test("A finished reply keeps no boat: it's drawn for work, and only until its fade ends")
+    @Test("A finished reply keeps no boat: it's drawn for work, and until it has nodded")
     func noBoatOnceDone() throws {
         let source = try String(contentsOf: Self.repoRoot.appendingPathComponent("Kip/Views/ReplyFoot.swift"), encoding: .utf8)
-        // Once for the fade, once for the line while Kip works.
+        // Once for the nod, once for the line while Kip works.
         #expect(source.components(separatedBy: "FootBoat(clock:").count - 1 == 2)
-        #expect(source.contains("if boat > 0 {"))
+        #expect(source.contains("if hasBoat {"))
         #expect(!source.contains("FinishedWork."), "the time and steps are in the three-dots menu")
     }
 
