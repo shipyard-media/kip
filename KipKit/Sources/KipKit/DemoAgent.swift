@@ -126,7 +126,14 @@ public struct DemoAgent: AgentService {
         let midnightUTC = utc.nextDate(after: Date(), matching: DateComponents(hour: 0, minute: 0), matchingPolicy: .nextTime)
         return UsageSummary(used: 1_240_000, limit: 2_000_000, dailyLimit: 2_000_000, standardLimit: 400_000,
                             resetsAt: midnightUTC, costUSD: 0.19, usdPerMillionTokens: 0.16,
-                            models: [UsageModel(model: "claude-haiku-4-5", name: "Claude Haiku 4.5", tokens: 1_240_000, costUSD: 0.19)])
+                            models: [UsageModel(model: "claude-haiku-4-5", name: "Claude Haiku 4.5", tokens: 1_240_000, costUSD: 0.19)],
+                            requestLimit: RequestLimit())
+    }
+
+    public func setRequestLimit(_ usd: Double?) async throws -> UsageSummary {
+        var u = try await usage()
+        u.requestLimit?.usd = usd
+        return u
     }
 
     public func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary {
@@ -314,6 +321,17 @@ public struct DemoAgent: AgentService {
             ]
         default:
             lines = [
+                (.user, "run_demo_gift", "A present for Mom and Dad, around $150?", 60 * 27),
+                (.assistant, "run_demo_gift", """
+                I'd take the pottery class: it's something to do together, and it's within ~$150.
+
+                ### Together
+                - \u{1F3A8} **[Pottery class](https://example.com/pottery)** \u{00B7} ~$140 \u{00B7} an evening for two
+                - \u{1F37D}\u{FE0F} **Dinner on the pier** \u{00B7} ~$120 \u{00B7} if they'd rather go out
+
+                ### One each
+                - \u{1F4DA} **A book and a scarf** \u{00B7} ~$90 \u{00B7} something to unwrap
+                """, 60 * 27 - 1),
                 (.user, "run_demo_0", "Pack list for the camping trip", 60 * 26 + 10),
                 (.assistant, "run_demo_0", """
                 Here's a start.
@@ -439,11 +457,20 @@ public struct DemoAgent: AgentService {
 
     /// `KIP_DEMO_WORK=1`: a coding job goes by its stages in "Green title for my page", to see the
     /// line at the end of the chat without a real job.
-    private static var showsWork: Bool { ProcessInfo.processInfo.environment["KIP_DEMO_WORK"] == "1" }
+    /// `KIP_DEMO_WORK=quick`: a short question there is answered in 2 seconds instead.
+    private static var demoWork: String? { ProcessInfo.processInfo.environment["KIP_DEMO_WORK"] }
+    private static var showsWork: Bool { demoWork == "1" || demoWork == "quick" }
 
     private static var workedExample: [(Double, AgentEvent)] {
         let run = "run_demo_work"
         var events: [(Double, AgentEvent)] = [(4, .run(RunInfo(id: run, conv: page, state: "running")))]
+        if demoWork == "quick" {
+            events.append((2, .message(conv: page, run: run, delta: "The title is ", content: nil)))
+            events.append((0.1, .message(conv: page, run: run, delta: nil, content: "The title is deep green.")))
+            events.append((0.1, .runTime(conv: page, RunTime(run: run, state: "success", seconds: 2))))
+            events.append((0.1, .run(RunInfo(id: run, conv: page, state: "done"))))
+            return events
+        }
         for (i, stage) in [WorkStage.plan, .code, .verify, .review].enumerated() {
             var step = WorkStep(id: "st_work_\(i)", run: run, tool: "", role: .stage(stage))
             events.append((i == 0 ? 2 : 0.2, .step(conv: page, step)))
@@ -892,6 +919,10 @@ public struct DemoAgent: AgentService {
     }
 
     public func webSearch() async throws -> WebSearchChoice { WebSearchChoice(provider: "tavily") }
+
+    public func siteAccess() async throws -> SiteAccess { SiteAccess(newSites: .ask) }
+
+    public func setNewSites(_ choice: NewSitesChoice) async throws -> SiteAccess { SiteAccess(newSites: choice) }
 
     public func setWebSearch(_ provider: String) async throws -> WebSearchChoice { WebSearchChoice(provider: provider) }
 

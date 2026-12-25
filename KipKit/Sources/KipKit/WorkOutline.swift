@@ -151,7 +151,7 @@ public enum WorkOutline {
     }
 }
 
-/// The small gray line that stays above a reply: "Worked for 40 seconds · 4 steps".
+/// What a finished reply says about its work: "Worked for 40 seconds · 4 steps".
 public enum FinishedWork {
     /// Nil when there's nothing to say: a quick answer gets no line.
     public static func text(rows: [WorkOutline.Row], steps: [WorkStep], time: RunTime?) -> String? {
@@ -177,6 +177,21 @@ public enum FinishedWork {
         // A step that failed on the way to a good reply is only worth knowing if you look.
         if time.state != "success", !time.wasStopped, let failures = WorkSummary.failures(in: steps) { parts.append(failures) }
         return parts.joined(separator: " \u{00B7} ")
+    }
+
+    /// The same for the reply's menu, "Worked for 8 seconds, 1 step", where a quick answer says its
+    /// time too. A checklist with something left on it adds how far it got. Nil when nothing is
+    /// known about it.
+    public static func menuTitle(rows: [WorkOutline.Row], steps: [WorkStep], time: RunTime?, plan: AgentPlan? = nil) -> String? {
+        var parts: [String] = []
+        if !rows.isEmpty {
+            parts = text(rows: rows, steps: steps, time: time)?.components(separatedBy: " \u{00B7} ") ?? [String(localized: "Thought it over")]
+        } else if let time, let seconds = time.seconds {
+            let long = duration(seconds)
+            parts = [time.wasStopped ? String(localized: "Stopped after \(long)") : String(localized: "Worked for \(long)")]
+        }
+        if let plan { parts.append(String(localized: "\(plan.doneCount) of \(plan.steps.count) done")) }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     private static func allowed(_ rows: [WorkOutline.Row]) -> String? {

@@ -20,6 +20,8 @@ final class Navigator {
     var compactColumn: NavigationSplitViewColumn = .sidebar
     /// iPhone and iPad show Settings as a sheet; the Mac has its own Settings window.
     var settingsTab: SettingsTab = .general
+    /// Settings › Connections goes to Web Search when it opens, from the line under a reply.
+    var showsWebSearch = false
     var showingProfileMenu = false
     var showingModelsAndConnections = false
     var showingSettings = false
@@ -30,6 +32,9 @@ final class Navigator {
     /// A pairing link from Scan Code, or opened from outside the app (the Camera app, a
     /// pasted link), waiting in Settings for you to tap Pair.
     var pairing: PairingLink?
+    /// iPhone and iPad: this device just paired for the first time, and when. The boat arrives
+    /// over the list until it's nil again.
+    var arrived: Date?
     /// The conversation the Rename alert is open for.
     var renaming: ConversationSummary?
     /// The conversation waiting for you to confirm Delete.
@@ -40,12 +45,19 @@ final class Navigator {
         // One thing beside the conversation at a time (kip#163).
         didSet { if showingInspector { beside = nil } }
     }
-    /// The page open beside a conversation, where it changes as you ask, and whose it is.
-    private(set) var beside: (page: AgentPreview, conv: String)?
+    enum Beside: Hashable {
+        /// It changes as you ask.
+        case page(AgentPreview)
+        /// A long answer, to read.
+        case document(DocumentPlace)
+    }
 
-    func openBeside(_ page: AgentPreview, conv: String) {
+    /// What's open beside a conversation, and whose it is.
+    private(set) var beside: (item: Beside, conv: String)?
+
+    func openBeside(_ item: Beside, conv: String) {
         showingInspector = false
-        beside = (page, conv)
+        beside = (item, conv)
     }
 
     func closeBeside() { beside = nil }
@@ -115,6 +127,8 @@ final class Navigator {
             nav.inspectorTab = DemoScreen(environment: environment) == .inspectorLinks ? .links : .media
         case .approvals:
             nav.show(.approvals)
+        case .pairedHello:
+            nav.arrived = Date()
         case .settings, .pairing, .pairingProblem:
             nav.showingSettings = true
         case .subscriptionSignIn:

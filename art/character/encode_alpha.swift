@@ -1,11 +1,26 @@
+// Writes a folder of pictures (PNG or WebP, in order of name) as HEVC with a clear background,
+// which only a Mac can do:
+//
+//     swiftc -O encode_alpha.swift -o /tmp/encode_alpha
+//     /tmp/encode_alpha FOLDER OUT.mov [PICTURES A SECOND, 24 if left out]
+//
+// Kip's two clips, from this folder:
+//
+//     /tmp/encode_alpha pairing/leave  ../../Kip/Resources/Tugboat/kip-leave-alpha.mov  60
+//     /tmp/encode_alpha pairing/arrive ../../Kip/Resources/Tugboat/kip-arrive-alpha.mov 60
 import AVFoundation
-import AppKit
+import ImageIO
+
+func picture(_ file: URL) -> CGImage {
+    CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(file as CFURL, nil)!, 0, nil)!
+}
 
 let args = CommandLine.arguments
 let dir = URL(fileURLWithPath: args[1])
 let out = URL(fileURLWithPath: args[2])
-let files = try! FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).filter { $0.pathExtension == "png" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-let first = NSImage(contentsOf: files[0])!.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+let fps = args.count > 3 ? Int32(args[3])! : 24
+let files = try! FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).filter { ["png", "webp"].contains($0.pathExtension) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+let first = picture(files[0])
 let w = first.width, h = first.height
 try? FileManager.default.removeItem(at: out)
 let writer = try! AVAssetWriter(outputURL: out, fileType: .mov)
@@ -27,7 +42,7 @@ writer.startWriting()
 writer.startSession(atSourceTime: .zero)
 for (i, f) in files.enumerated() {
     while !input.isReadyForMoreMediaData { usleep(1000) }
-    let img = NSImage(contentsOf: f)!.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+    let img = picture(f)
     var pb: CVPixelBuffer?
     CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &pb)
     let buf = pb!
@@ -36,10 +51,10 @@ for (i, f) in files.enumerated() {
     ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
     ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
     CVPixelBufferUnlockBaseAddress(buf, [])
-    adaptor.append(buf, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 24))
+    adaptor.append(buf, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: fps))
 }
 input.markAsFinished()
 let sem = DispatchSemaphore(value: 0)
 writer.finishWriting { sem.signal() }
 sem.wait()
-print(writer.status.rawValue, writer.error ?? "ok")
+print(files.count, "pictures,", writer.status == .completed ? "written" : "failed: \(String(describing: writer.error))")

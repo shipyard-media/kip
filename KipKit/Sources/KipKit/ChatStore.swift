@@ -21,7 +21,12 @@ public final class ChatStore {
     public private(set) var conversations: [ConversationSummary] = []
     public private(set) var messages: [String: [ChatMessage]] = [:]
     /// The run each conversation is waiting on.
-    public private(set) var activeRuns: [String: String] = [:]
+    public private(set) var activeRuns: [String: String] = [:] {
+        didSet { keepBoats(Set(oldValue.keys).symmetricDifference(activeRuns.keys)) }
+    }
+    /// When each conversation's boat rocks, and when it last stopped (kip#212). Here rather than in
+    /// a view, so the boat never starts over when one line takes another's place.
+    public private(set) var boats: [String: BoatClock] = [:]
     /// Runs seen starting or ending over the event stream, so a send receipt that arrives late
     /// doesn't mark a message queued after its run has already started or finished.
     @ObservationIgnored private var startedRuns: Set<String> = []
@@ -81,14 +86,18 @@ public final class ChatStore {
     /// the Mac, which runs it and says so in its next report.
     @ObservationIgnored public var onDoctorFixRequested: (@MainActor (String, String) -> Void)?
     /// Pending approvals and questions, oldest first.
-    public private(set) var approvals: [Approval] = []
+    public private(set) var approvals: [Approval] = [] {
+        didSet { keepBoats(Set((oldValue + approvals).compactMap(\.conv))) }
+    }
     /// Runs currently stopping (`Stop` tapped or `cancelling` event received).
     public private(set) var cancellingRuns: Set<String> = []
     @ObservationIgnored private var serverCancellingRuns: Set<String> = []
     /// Local message IDs whose send has exceeded `slowSendThreshold` without confirmation.
     public private(set) var slowSendingIDs: Set<String> = []
     /// Conversations where a non-busy optimistic send is awaiting its initial run.
-    public private(set) var optimisticWorkingConversations: Set<String> = []
+    public private(set) var optimisticWorkingConversations: Set<String> = [] {
+        didSet { keepBoats(oldValue.symmetricDifference(optimisticWorkingConversations)) }
+    }
     /// Maps a local temporary conversation ID (`local-conv-...`) to its promoted server ID.
     public private(set) var promotedConversations: [String: String] = [:]
     @ObservationIgnored private var slowSendingTasks: [String: Task<Void, Never>] = [:]
@@ -152,10 +161,28 @@ public final class ChatStore {
     public private(set) var searchKeys: [ModelKey]?
     /// The one it looks things up with, by id.
     public private(set) var searchService: String?
+    /// Whether a search with it would work now, and if not, why. nil when your Mac can't say.
+    public private(set) var searchState: WebSearchChoice.State?
+    /// What Kip may reach on your Mac, for its owner. nil until Settings has asked, and when
+    /// your Mac can't say.
+    public private(set) var siteAccess: SiteAccess?
     /// Switch cards the agent offered, by conversation, until you tap Switch or Not Now.
     public private(set) var modelOffers: [String: [ModelOffer]] = [:]
     /// Conversations where coding work started on a Mac with no coding tool, until answered.
     public private(set) var codingToolOffers: Set<String> = []
+    /// The plans of the person using this device. nil until loaded, and from a Mac that can't say.
+    public private(set) var ownPlans: [OwnPlan]?
+    /// The reply under which to offer a family member a plan of their own, by conversation.
+    public private(set) var planOffers: [String: String] = [:]
+    /// The plan whose sign-in ended, and the reply that came without it, by conversation.
+    public private(set) var planSignInsEnded: [String: (run: String, plan: String)] = [:]
+    /// What a plan's limit did to a reply, by run.
+    public private(set) var planLimits: [String: PlanLimit] = [:]
+    /// Cards about a limit that were answered here.
+    private var answeredLimits: Set<String> = []
+    /// A plan the Mac finished getting ready after its sheet was closed.
+    public var planNowReady: ModelPlan?
+    @ObservationIgnored private var gettingPlansReady: [String: Task<Void, Never>] = [:]
     /// Settings cards Kip offered, by conversation, until you tap Not Now or put a changed
     /// card away.
     public private(set) var settingsOffers: [String: [SettingsOffer]] = [:]
@@ -285,6 +312,7 @@ public final class ChatStore {
         }
         Task { await refresh() }
         Task { await refreshMe() }
+        Task { await loadOwnPlans() }
     }
 
     /// Reads whose space this device works in.
@@ -409,7 +437,8 @@ public final class ChatStore {
         codingAgentsCache = nil
         family = KipFamily(people: [])
         take(keys: nil)
-        searchService = nil
+        take(search: nil)
+        siteAccess = nil
         modelList = ModelList(models: [], defaultAlias: nil)
         toolClosedMessages = []
         subscriptionAgentRuns = []
@@ -430,6 +459,14 @@ public final class ChatStore {
         plans = [:]
         modelOffers = [:]
         codingToolOffers = []
+        ownPlans = nil
+        planOffers = [:]
+        planSignInsEnded = [:]
+        planLimits = [:]
+        answeredLimits = []
+        planNowReady = nil
+        for task in gettingPlansReady.values { task.cancel() }
+        gettingPlansReady = [:]
         settingsOffers = [:]
         resetTransientState()
         // The previous Mac's reminders: its list, and whether it was read.
@@ -677,6 +714,106 @@ public final class ChatStore {
         try await macService().signOut(id, method: method, cancelOnly: cancelOnly)
     }
 
+    // MARK: Plans of your own (kip#137)
+
+    /// Reads this person's plans. An answer that doesn't come keeps what was known.
+    public func loadOwnPlans() async {
+        guard let service else {
+            ownPlans = nil
+            return
+        }
+        let generation = pairing
+        do {
+            let fresh = try await service.ownPlans()
+            if generation == pairing { ownPlans = fresh }
+        } catch AgentError.needsUpdate, AgentError.notAllowed, AgentError.server(404, _) {
+            if generation == pairing { ownPlans = nil }
+        } catch {
+            // Out of reach for a moment.
+        }
+    }
+
+    func planService() throws -> any AgentService { try connected() }
+
+    func take(ownPlans fresh: [OwnPlan]) { ownPlans = fresh }
+
+    public func signOutOfPlan(_ id: String) async throws {
+        try await connected().signOutOfPlan(id)
+        await plansChanged()
+    }
+
+    /// After signing in or out: what Kip can answer with changes with it.
+    public func plansChanged() async {
+        await loadOwnPlans()
+        let ready = Set((ownPlans ?? []).filter { $0.state == .ready }.map(\.id))
+        planSignInsEnded = planSignInsEnded.filter { !ready.contains($0.value.plan) }
+        if !ready.isEmpty { planOffers = [:] }
+        await refreshMe()
+        await loadModels()
+    }
+
+    /// Not Now on the offer of a plan, or a plan chosen from it: it never comes back.
+    public func answerPlanOffer() {
+        planOffers = [:]
+        guard let service else { return }
+        Task { try? await service.answerPlanOffer() }
+    }
+
+    /// Not Now on "Sign In to Claude Again". From then on only the row in Settings says it.
+    public func dismissEndedSignIn(in conv: String) {
+        planSignInsEnded[conv] = nil
+    }
+
+    /// Not Now on the card of a request that waits for a sign-in.
+    public func dismissReauth(in conv: String) {
+        reauthNeeded[resolvedConversationID(conv)] = nil
+    }
+
+    /// Not Now on a request that stopped at a plan's limit.
+    public func dismissLimit(_ limit: PlanLimit) {
+        answeredLimits.insert(limit.run)
+    }
+
+    /// The Mac does a request that stopped at a plan's limit when the plan is ready again. It
+    /// shows in the conversation as something scheduled.
+    public func doItLater(_ limit: PlanLimit, in conv: String) async throws {
+        try await connected().doItLater(plan: limit.plan, run: limit.run, in: conv)
+        answeredLimits.insert(limit.run)
+    }
+
+    /// The limit that ended the newest request in a conversation, while nothing has been done
+    /// about it.
+    public func limitThatStopped(_ conv: String) -> PlanLimit? {
+        guard activeRuns[conv] == nil, let run = lastRequestRun(in: conv),
+              let limit = planLimits[run], limit.stopped, !answeredLimits.contains(run) else { return nil }
+        // Asked for later already, here or on another device.
+        let request = request(for: run, in: conv)?.text
+        if scheduled.contains(where: { $0.conv == conv && $0.isActive && $0.kind == .task && $0.text == request }) { return nil }
+        return limit
+    }
+
+    /// The sheet was closed while the Mac still downloads what a plan needs: says so when it's
+    /// there, for as long as Kip is open.
+    public func tellWhenReady(_ plan: ModelPlan) {
+        guard gettingPlansReady[plan.id] == nil else { return }
+        gettingPlansReady[plan.id] = Task { [weak self] in
+            defer { self?.gettingPlansReady[plan.id] = nil }
+            // An hour is longer than any download takes.
+            for _ in 0..<720 {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !Task.isCancelled, self.address != nil else { return }
+                await self.loadOwnPlans()
+                switch self.ownPlans?.first(where: { $0.id == plan.id })?.state {
+                case .adding, nil: continue
+                case .signIn, .signInAgain:
+                    self.planNowReady = plan
+                    return
+                default: return
+                }
+            }
+        }
+    }
+
     // MARK: Model keys
 
     /// Whether Kip has a plan or a key to answer with.
@@ -705,6 +842,7 @@ public final class ChatStore {
         let change = try await macService().saveModelKey(id, value: value)
         if let keys = change.keys { take(keys: keys) }
         await loadModels()
+        await loadSearchService()
         return change
     }
 
@@ -712,6 +850,7 @@ public final class ChatStore {
         let change = try await macService().removeModelKey(id)
         if let keys = change.keys { take(keys: keys) }
         await loadModels()
+        await loadSearchService()
         return change
     }
 
@@ -729,21 +868,65 @@ public final class ChatStore {
 
     public func loadWebSearch() async {
         await loadModelKeys()
+        await loadSearchService()
+    }
+
+    private func loadSearchService() async {
         guard let service, isMacOwner else {
+            // The service and its key are the owner's. Whether search works stays known.
             searchService = nil
             return
         }
         do {
-            searchService = try await service.webSearch().provider
+            take(search: try await service.webSearch())
         } catch AgentError.needsUpdate, AgentError.notAllowed {
-            searchService = nil
+            take(search: nil)
         } catch {
             // Out of reach for a moment: keep what was known.
         }
     }
 
     public func setSearchService(_ id: String) async throws {
-        searchService = try await macService().setWebSearch(id).provider
+        take(search: try await macService().setWebSearch(id))
+    }
+
+    private func take(search: WebSearchChoice?) {
+        searchService = search?.provider
+        searchState = search?.state
+    }
+
+    /// Only whether search works, which anyone with a Kip on this Mac may ask: the line under a
+    /// reply that couldn't be checked online shows for them too (kip#225).
+    public func loadSearchState() async {
+        guard let service, let choice = try? await service.webSearch() else { return }
+        searchState = choice.state
+    }
+
+    // MARK: What Kip may reach
+
+    public func loadSiteAccess() async {
+        guard let service, isMacOwner else {
+            siteAccess = nil
+            return
+        }
+        do {
+            siteAccess = try await service.siteAccess()
+        } catch AgentError.needsUpdate, AgentError.notAllowed {
+            siteAccess = nil
+        } catch {
+            // Out of reach for a moment: keep what was known.
+        }
+    }
+
+    /// Ask about new websites, or open any. Only Kip on the owner's Mac can.
+    public func setNewSites(_ choice: NewSitesChoice) async throws {
+        siteAccess = try await macService().setNewSites(choice)
+    }
+
+    /// Lets the assistant use what a Mac set up earlier still lacks, and reads the models again.
+    public func updateAccess() async throws {
+        siteAccess = try await macService().updateAccess()
+        await loadModels()
     }
 
     /// Forgets the token and stops listening.
@@ -774,7 +957,8 @@ public final class ChatStore {
         codingAgentsCache = nil
         family = KipFamily(people: [])
         take(keys: nil)
-        searchService = nil
+        take(search: nil)
+        siteAccess = nil
         modelList = ModelList(models: [], defaultAlias: nil)
         activeRuns = [:]
         activity = [:]
@@ -1117,6 +1301,19 @@ public final class ChatStore {
         }
     }
 
+    /// Whether this device can change how much one request may use: the Mac's owner can.
+    public var canSetRequestLimit: Bool { isMacOwner && usage?.requestLimit != nil }
+
+    /// How much one request may use before Kip asks, in dollars; nil for no limit.
+    public func setRequestLimit(_ usd: Double?) async {
+        guard let service else { return }
+        do {
+            usage = try await service.setRequestLimit(usd)
+        } catch {
+            alert = message(for: error)
+        }
+    }
+
     /// Raise for Today. True when it was raised, so a card can carry on with your request.
     @discardableResult
     public func raiseDailyLimit(by tokens: Int) async -> Bool {
@@ -1136,6 +1333,11 @@ public final class ChatStore {
     public func raiseAndContinue(by tokens: Int, run: String?, in conv: String) async {
         guard await raiseDailyLimit(by: tokens) else { return }
         limitHits[conv] = nil
+        // It got somewhere before the limit: carry on from its answer instead of starting over.
+        if let run, runTimes[run]?.earlyStop != nil, answer(of: run, in: conv) != nil {
+            await send(EarlyStopWords.carryOn, in: conv)
+            return
+        }
         guard let run, let request = request(for: run, in: conv),
               let i = messages[conv]?.firstIndex(where: { $0.id == request.id }) else { return }
         var again = messages[conv]!.remove(at: i)
@@ -1523,6 +1725,11 @@ public final class ChatStore {
                 if m.disposition == .steered, m.steerState == nil {
                     m.steerState = .applied(at: nil)
                 }
+                if let active = history.activeRun, m.run == active, ReplyTurn.isWords(m), let said = m.date {
+                    m.stepsAfter = history.work.filter { step in
+                        step.run == active && step.role != .note && step.role != .thought && step.date.map { $0 >= said } == true
+                    }.count
+                }
                 return m
             }
             let savedUserRuns = Set(saved.filter { $0.role == .user && $0.disposition != .steered && $0.disposition != .stopped }.compactMap(\.run))
@@ -1628,6 +1835,7 @@ public final class ChatStore {
                 work[conv] = done + (work[conv] ?? []).filter { step in !done.contains { $0.id == step.id } }
             }
             for time in history.runTimes { runTimes[time.run] = time }
+            for limit in history.planLimits { planLimits[limit.run] = limit }
             show(history.ticks, in: conv)
             historyLoads[conv, default: 0] += 1
         } catch {
@@ -1826,6 +2034,8 @@ public final class ChatStore {
         messages[realID] = preRunLocal + existingReal + busyLocal
 
         if opened.remove(localID) != nil { opened.insert(realID) }
+        if let boat = boats.removeValue(forKey: localID) { boats[realID] = boat }
+        defer { keepBoats([realID]) }
         if let run = activeRuns.removeValue(forKey: localID), activeRuns[realID] == nil {
             activeRuns[realID] = run
         }
@@ -2172,6 +2382,21 @@ public final class ChatStore {
         messages[conv]?.first { $0.run == run && $0.role == .user && $0.kind == .message && $0.disposition != .steered && $0.disposition != .stopped && !$0.text.isEmpty }
     }
 
+    /// The conversation's newest request, when it ended before its work was done. Nothing once
+    /// you've sent something after it.
+    public func earlyStop(in conv: String) -> (run: String, stop: EarlyStop, limit: UsageLimitHit?)? {
+        guard activeRuns[conv] == nil, limitHits[conv] == nil,
+              let newest = messages[conv]?.last(where: { $0.role == .user && $0.kind == .message }),
+              newest.status == .sent, let run = newest.run,
+              let time = runTimes[run], let stop = time.earlyStop else { return nil }
+        return (run, stop, time.limit)
+    }
+
+    /// What Kip answered in a run, if it did.
+    public func answer(of run: String, in conv: String) -> String? {
+        messages[conv]?.last { $0.run == run && $0.role == .assistant && $0.kind == .message && !$0.isOpening && !$0.text.isEmpty }?.text
+    }
+
     /// Sends a message that failed again, reusing its `clientMessageID` for idempotency.
     public func retry(_ message: ChatMessage, in conv: String) async {
         let conv = resolvedConversationID(conv)
@@ -2494,10 +2719,23 @@ public final class ChatStore {
         let asks = approvals(in: conv)
         return LiveLine.reading(
             live: live,
+            said: isCancelling(in: conv) ? nil : run.flatMap { ReplyTurn.line(messages[conv] ?? [], live: $0) },
             plan: visiblePlan(in: conv),
             steps: run.map { work(in: conv, run: $0) } ?? [],
             asks: asks.isEmpty ? nil : asks.allSatisfy { $0.kind == .question } ? .question : .approval
         )
+    }
+
+    /// The boat rocks while Kip works, and not while it waits for your OK or your answer.
+    private func keepBoats(_ changed: Set<String>) {
+        let now = Date()
+        for conv in changed {
+            if isWorking(in: conv), approvals(in: conv).isEmpty {
+                if boats[conv] == nil { boats[conv] = BoatClock(workingSince: now) } else { boats[conv]?.work(at: now) }
+            } else if boats[conv]?.isWorking == true {
+                boats[conv]?.pause(at: now)
+            }
+        }
     }
 
     /// What the agent did for one reply, oldest first.
@@ -2637,6 +2875,7 @@ public final class ChatStore {
         promotedConversations.removeValue(forKey: conv)
         viewIdentities.removeValue(forKey: conv)
         optimisticWorkingConversations.remove(conv)
+        boats[conv] = nil
         messages[conv] = nil
         opened.remove(conv)
         activity[conv] = nil
@@ -2653,6 +2892,8 @@ public final class ChatStore {
         made.removeAll { $0.conv == conv }
         modelOffers[conv] = nil
         codingToolOffers.remove(conv)
+        planOffers[conv] = nil
+        planSignInsEnded[conv] = nil
         settingsOffers[conv] = nil
         work[conv] = nil
         assets[conv] = nil
@@ -2671,6 +2912,7 @@ public final class ChatStore {
         cancellingRuns = []
         serverCancellingRuns = []
         optimisticWorkingConversations = []
+        boats = [:]
         promotedConversations = [:]
         viewIdentities = [:]
         appliedSteers = [:]
@@ -2736,6 +2978,45 @@ public final class ChatStore {
         await send(String(localized: "Try that again."), in: conv)
     }
 
+    /// What you allowed on this device's own screen, by the ask's id, as the card showed it: the
+    /// Mac that runs a command checks it against what it's asked to run (kip#226). In memory
+    /// only, and taken once.
+    @ObservationIgnored private var commandsAllowedHere: [String: CommandAsk] = [:]
+
+    public func takeCommandAllowedHere(_ id: String) -> CommandAsk? {
+        commandsAllowedHere.removeValue(forKey: id)
+    }
+
+    /// Allow, on a command for a Mac. `way` is how this device can (`CommandAsk.way`).
+    public func allow(_ ask: CommandAsk, of approval: Approval, way: CommandAsk.Way) async {
+        switch way {
+        case .here:
+            // First, because the agent hands the command over as soon as it hears.
+            commandsAllowedHere[ask.id] = ask
+            await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
+            // It didn't go through, and the card is back.
+            if approvals.contains(where: { $0.id == approval.id }) { commandsAllowedHere[ask.id] = nil }
+        case .agent:
+            await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
+        case .linked(let key):
+            guard let proof = ask.proof(key: key) else { return }
+            await decide(approval, keeping: .allowed) { try await $0.approve(approval.id, proof: proof) }
+        case .notFromHere:
+            break
+        }
+    }
+
+    /// For Kip on the Mac: the next thing asked of it, and what came of one.
+    public func nextMacJob(_ hello: MacHello) async throws -> MacJob? {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.nextMacJob(hello)
+    }
+
+    public func reportMacJob(_ id: String, result: Data) async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.reportMacJob(id, result: result)
+    }
+
     public func approve(_ approval: Approval) async {
         await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
     }
@@ -2786,7 +3067,8 @@ public final class ChatStore {
 
     /// Cards whose run has no reply in the conversation (yet), so they still get a place.
     public func previewsWithoutReply(in conv: String) -> [AgentPreview] {
-        let runs = Set((messages[conv] ?? []).filter { $0.role == .assistant }.compactMap(\.run))
+        // What Kip said on the way isn't in the chat, so a card can't stand under it.
+        let runs = Set(ReplyTurn.shown(messages[conv] ?? [], live: activeRuns[conv]).filter { $0.role == .assistant }.compactMap(\.run))
         return (previews[conv] ?? []).filter { $0.run == nil || !runs.contains($0.run!) }
     }
 
@@ -3224,7 +3506,10 @@ public final class ChatStore {
                 serverCancellingRuns.remove(run.id)
                 pendingInterruptRuns.remove(run.id)
                 let wasActive = activeRuns[run.conv] == run.id
-                if wasActive { activeRuns[run.conv] = nil }
+                if wasActive {
+                    boats[run.conv]?.finish(well: run.endedWell, at: Date())
+                    activeRuns[run.conv] = nil
+                }
                 // A message of yours still shown as waiting for this run isn't waiting any more.
                 if var list = messages[run.conv] {
                     var changed = false
@@ -3255,7 +3540,15 @@ public final class ChatStore {
                     markStopped(run: run.id, in: run.conv)
                 }
                 if run.state == "error" || run.state == "limit" {
-                    if let hit = run.limit {
+                    if let stop = run.earlyStop {
+                        // Its card comes from `runTimes`, as it does when the chat is opened
+                        // later. This event can come first.
+                        var time = runTimes[run.id] ?? RunTime(run: run.id, state: run.state)
+                        time.earlyStop = stop
+                        time.limit = run.limit
+                        runTimes[run.id] = time
+                        if run.limit != nil { Task { await refreshUsage() } }
+                    } else if let hit = run.limit {
                         limitHits[run.conv] = hit
                         Task { await refreshUsage() }
                     } else if let req = run.subscriptionSignInRequirement {
@@ -3267,8 +3560,14 @@ public final class ChatStore {
                 }
                 bump(run.conv, title: nil)
             }
-        case .message(let conv, let run, let delta, let content, let segment):
+        case .message(let conv, let run, let delta, let content, let segment, let opening):
             receive(conv: conv, run: run, delta: delta, content: content, segment: segment)
+            if opening, let content,
+               let i = messages[conv]?.lastIndex(where: {
+                   $0.run == run && ReplySegments.isReplyText($0) && Self.matchesNormalizedReply($0.text, content)
+               }) {
+                messages[conv]?[i].isOpening = true
+            }
         case .userMessage(let conv, let run, let content, let attachments, let scheduled, let clientMessageID, let disposition, let steered, let steerID, let targetRun):
             receiveUserMessage(
                 conv: conv,
@@ -3347,7 +3646,8 @@ public final class ChatStore {
             if approval.isPending {
                 approvals.append(approval)
             } else {
-                if approval.isExpired, var ended = known,
+                // A held request nobody answered has its own card, under its answer.
+                if approval.isExpired, var ended = known, ended.spend == nil,
                    !timedOut.contains(where: { $0.id == approval.id }) {
                     // The end event may carry only the id and state; keep what the card said.
                     ended.state = approval.state
@@ -3363,10 +3663,11 @@ public final class ChatStore {
         case .file(let conv, let run, let tc, let text, let attachments):
             receiveFile(conv: conv, run: run, tc: tc, text: text, attachments: attachments)
             Task { await refreshMade() }
-        case .notify(let conv, let run, let text):
+        case .notify(let conv, let run, let text, let opening):
             guard let conv else { return }
             var list = messages[conv] ?? []
-            let note = ChatMessage(id: "note-\(UUID().uuidString)", role: .assistant, text: text, run: run, date: Date(), kind: .note)
+            var note = ChatMessage(id: "note-\(UUID().uuidString)", role: .assistant, text: text, run: run, date: Date(), kind: .note)
+            note.isOpening = opening
             list.insert(note, at: insertionIndex(for: run, in: list))
             messages[conv] = list
         case .preview(let conv, let preview):
@@ -3403,6 +3704,16 @@ public final class ChatStore {
             modelOffers[offer.conv] = list
         case .codingToolOffer(let conv):
             codingToolOffers.insert(conv)
+        case .planOffer(let conv, let run):
+            // Once: a second job doesn't add a second card.
+            if planOffers.isEmpty { planOffers[conv] = run }
+        case .planOfferAnswered:
+            planOffers = [:]
+        case .planSignInEnded(let conv, let run, let plan):
+            planSignInsEnded[conv] = (run, plan)
+            Task { await loadOwnPlans() }
+        case .planLimit(_, let limit):
+            planLimits[limit.run] = limit
         case .settingsOffer(let offer):
             var list = settingsOffers[offer.conv] ?? []
             guard !list.contains(where: { $0.id == offer.id }) else { return }
@@ -3865,8 +4176,19 @@ public final class ChatStore {
 
         if let content {
             // Content event closes one segment.
-            if let i = streaming,
+            if var i = streaming,
                segment == nil || list[i].segment == nil || list[i].segment == segment {
+                // A step can start in the middle of a sentence that's still on its way, which
+                // closed the first half of it. The two halves are one message (kip#215).
+                if segment == nil, let half = list[..<i].lastIndex(where: { $0.run == run && ReplySegments.isReplyText($0) }),
+                   toolClosedMessages.contains(list[half].id),
+                   Self.matchesNormalizedReply(list[half].text + list[i].text, content) {
+                    toolClosedMessages.remove(list[half].id)
+                    agentStreamedMessages.remove(list[half].id)
+                    list[i].stepsAfter += list[half].stepsAfter
+                    list.remove(at: half)
+                    i -= 1
+                }
                 settleReplyRow(at: i, in: &list, content: content, segment: segment)
             } else if let segment {
                 // For an intermediate or final content with a segment, look for an existing
@@ -4097,8 +4419,15 @@ public final class ChatStore {
             steps[i] = step
         } else {
             steps.append(step)
+            if !step.finished, step.role != .note, step.role != .thought { noteWork(in: conv, run: step.run) }
         }
         work[conv] = steps
+    }
+
+    /// Kip went on working after what it said last, so that wasn't its answer.
+    private func noteWork(in conv: String, run: String?) {
+        guard let run, let i = messages[conv]?.lastIndex(where: { $0.run == run && ReplyTurn.isWords($0) }) else { return }
+        messages[conv]?[i].stepsAfter += 1
     }
 
     /// Adds a step as it starts, and marks it done when it finishes.
@@ -4121,6 +4450,7 @@ public final class ChatStore {
         } else {
             steps.append(WorkStep(id: tc ?? "step-\(UUID().uuidString)", run: run, tool: tool, target: target,
                                   ok: finished ? ok : nil, finished: finished, agent: agent))
+            if !finished { noteWork(in: conv, run: run) }
         }
         work[conv] = steps
     }
@@ -4138,6 +4468,23 @@ public final class ChatStore {
             if conversations[i].title == nil, let title { conversations[i].title = String(title.prefix(60)) }
         } else {
             conversations.insert(ConversationSummary(id: conv, title: title.map { String($0.prefix(60)) }, updated: Date()), at: 0)
+            if title == nil { loadName(of: conv) }
+        }
+    }
+
+    /// A conversation that started somewhere else may have its name and symbol already, and no
+    /// event says so (kip#235).
+    private func loadName(of conv: String) {
+        guard let service, !isLocalConversation(conv) else { return }
+        let paired = pairing
+        Task {
+            guard let known = try? await service.conversations().first(where: { $0.id == conv }), paired == pairing,
+                  let i = conversations.firstIndex(where: { $0.id == conv }) else { return }
+            if conversations[i].title == nil {
+                conversations[i].title = known.title
+                conversations[i].renamed = known.renamed
+            }
+            if conversations[i].symbol == nil { conversations[i].symbol = known.symbol }
         }
     }
 
@@ -4152,4 +4499,22 @@ public final class ChatStore {
     private nonisolated func message(for error: Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
+}
+
+// MARK: What a plan's sign-in sheet asks of the Mac
+
+extension ChatStore: PlanSigning {
+    public func readPlans() async throws -> [OwnPlan] {
+        let fresh = try await planService().ownPlans()
+        take(ownPlans: fresh)
+        return fresh
+    }
+
+    public func addPlanTool(_ id: String) async throws { try await planService().addPlanTool(id) }
+    public func startPlanSignIn(_ id: String) async throws -> PlanSignIn { try await planService().startPlanSignIn(id) }
+    public func planSignIn(_ id: String) async throws -> PlanSignIn { try await planService().planSignIn(id) }
+    public func finishPlanSignIn(_ id: String, code: String) async throws -> PlanSignIn {
+        try await planService().finishPlanSignIn(id, code: code)
+    }
+    public func cancelPlanSignIn(_ id: String) async throws { try await planService().cancelPlanSignIn(id) }
 }

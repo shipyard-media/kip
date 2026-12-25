@@ -69,7 +69,7 @@ targets:
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Kip turns what you say into text on your own devices. Your voice isn't saved."
         # Scan Code and Take Photo on iPhone and iPad. Photos you pick from your library go
         # through Apple's picker, which needs no permission, and the Mac app never uses the camera.
-        "INFOPLIST_KEY_NSCameraUsageDescription[sdk=iphone*]": "Kip uses the camera to scan the pairing code on your Mac and to take photos you send in a message."
+        "INFOPLIST_KEY_NSCameraUsageDescription[sdk=iphone*]": "Kip uses the camera to scan a code on your Mac and to take photos you send in a message."
         # Apple Contacts, Notes and Reminders, on the Mac only. Kip asks when you turn one on in
         # Settings › Connections; its helper (which the agent starts) works under Kip's access.
         "INFOPLIST_KEY_NSContactsUsageDescription[sdk=macosx*]": "Kip looks up names, email addresses and phone numbers in your contacts when you ask, and asks you before it adds one."

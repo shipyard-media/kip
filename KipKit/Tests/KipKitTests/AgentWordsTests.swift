@@ -97,6 +97,37 @@ final class AgentWordsTests: XCTestCase {
         }
     }
 
+    // kip#237: when the Mac didn't start the reply, no service saw the message, so none is named.
+    func testAMessageStoppedOnTheMacBlamesNoService() {
+        let cases: [(String, String, Bool)] = [
+            ("Claude Code couldn't start on this Mac (the task is 8237 bytes; the limit is 8192).", "too long", true),
+            ("Claude Code couldn't start on this Mac (this daemon's policy has no 'claude' agent).", "couldn't start this reply", true),
+            ("Antigravity couldn't start on this Mac.", "couldn't start this reply", true),
+            ("Claude Code couldn't start because the sandbox on this Mac isn't running. Opening Kip on the Mac starts it again.", "workspace", false),
+            ("Claude Code couldn't start because Kip's workspace isn't fully set up on this Mac. Open Doctor in Kip on the Mac to finish.", "orkspace", false),
+            ("Codex isn't added on this Mac yet. It can be added under Coding in Kip's settings.", "isn't added on", false),
+        ]
+        for (raw, want, neverLeft) in cases {
+            // With the words in front that an older Mac adds, and without.
+            for text in [raw, "model server answered 400: \(raw)", "model server answered 500: \(raw)"] {
+                let shown = AgentWords.error(text)
+                assertPlain(shown)
+                XCTAssertTrue(shown.contains(want), "\(text) became \(shown)")
+                XCTAssertEqual(AgentWords.neverLeftTheMac(shown), neverLeft, shown)
+                for name in ["Anthropic", "Google", "OpenAI", "xAI", "turned this request down", "bytes", "8192"] {
+                    XCTAssertFalse(shown.contains(name), "\(name) in \(shown)")
+                }
+            }
+        }
+        XCTAssertTrue(AgentWords.canRetry(AgentWords.error("Claude Code couldn't start on this Mac (the task is 8237 bytes; the limit is 8192).")))
+    }
+
+    func testARealRefusalKeepsItsWords() {
+        let shown = AgentWords.error(#"model server answered 400: {"type":"error","error":{"type":"invalid_request_error","message":"claude: messages are malformed"}}"#)
+        XCTAssertEqual(shown, "Anthropic turned this request down. Pick another model, or say it a different way.")
+        XCTAssertFalse(AgentWords.neverLeftTheMac(shown))
+    }
+
     func testARefusedKeySaysWhichServiceAndWhatToDo() {
         let shown = AgentWords.error(#"model server answered 400: {"code":"invalid-argument","error":"Incorrect API key provided. You can obtain an API key from https://console.x.ai."}"#)
         XCTAssertTrue(shown.contains("xAI"), shown)

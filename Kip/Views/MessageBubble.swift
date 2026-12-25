@@ -7,14 +7,16 @@ import UIKit
 #endif
 
 /// One message. Yours sit on the right in a bubble in the accent color, as in Messages. Kip's
-/// replies read as open text on the left, laid out with their headings, lists and code, the
-/// way a note reads rather than a chat log.
+/// words sit on the left in gray ones, with its tables, code and cards between them (kip#227).
+/// A really long answer is a short one with a document to open under it (kip#230).
 struct MessageBubble: View {
     let message: ChatMessage
     /// The conversation it's in, for fetching its photos and files.
     var conv: String?
     /// It comes with a page: its first lines show, and the rest waits behind More.
     var folds = false
+    /// Its document has a newer version further down, and this goes there.
+    var showNewerDocument: (() -> Void)?
     var reauthRequired = false
     var onRetry: () -> Void = {}
     var onReauth: (() -> Void)? = nil
@@ -64,8 +66,8 @@ struct MessageBubble: View {
             }
             // Long replies wrap at a readable width on the Mac and iPad.
             .frame(maxWidth: isMine ? 560 : 680, alignment: isMine ? .trailing : .leading)
-            if !isMine { Spacer(minLength: 0) }
         }
+        .frame(maxWidth: .infinity, alignment: isMine ? .trailing : .leading)
     }
 
     @ViewBuilder
@@ -123,29 +125,47 @@ struct MessageBubble: View {
         }
     }
 
-    /// Kip's side: no bubble, full Markdown, with a list to tick or a story as a card of its own.
-    @ViewBuilder
+    /// Kip's side: its words in bubbles, and its tables, code, lists to tick, picks and stories
+    /// on cards of their own between them.
     private var reply: some View {
-        let parts = parts
-        if ReplyPart.isWords(parts) {
-            plainReply
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
-                    switch part {
-                    case .words(let blocks): words(RichText(blocks: blocks))
-                    case .ticks(let list): tickCard(list)
-                    case .story(let story): StoryCard(story: story, isWriting: message.status == .streaming)
-                    }
+        let found = conv == nil ? nil : ReplyDocument.find(in: message.text, isWriting: message.status == .streaming)
+        let lead = found == nil ? self.lead : nil
+        let bubbles = ReplyBubble.bubbles(of: parts(of: found?.lead ?? (unfolded ? message.text : lead ?? message.text)))
+        return VStack(alignment: .leading, spacing: ReplyLook.gap) {
+            ForEach(Array(bubbles.enumerated()), id: \.offset) { _, bubble in
+                switch bubble {
+                case .words(let blocks): words(blocks)
+                case .table(let header, let rows, let alignments): TableCard(header: header, rows: rows, alignments: alignments).modifier(ReplyHold(message: message, conv: conv))
+                case .code(let language, let text): CodeCard(language: language, code: text).modifier(ReplyHold(message: message, conv: conv))
+                case .card(.ticks(let list)): tickCard(list)
+                case .card(.picks(let list)): PicksCard(list: list)
+                case .card(.story(let story)): StoryCard(story: story, isWriting: message.status == .streaming)
+                case .card(.words): EmptyView()
+                }
+            }
+            if lead != nil { moreButton }
+            if let document = found?.document, let conv {
+                if let showNewerDocument {
+                    OlderDocumentLine(title: document.title, showNewest: showNewerDocument)
+                } else {
+                    DocumentCard(document: document, place: DocumentPlace(message: message, title: document.title, conv: conv),
+                                 isWriting: message.status == .streaming)
+                        .modifier(ReplyHold(message: message, conv: conv))
                 }
             }
         }
     }
 
+    /// The first lines of a reply that comes with a page, when there's more of it.
+    private var lead: String? {
+        guard folds, let lead = ReplyFold.shown(of: message.text), ReplyPart.isWords(parts(of: message.text)) else { return nil }
+        return lead
+    }
+
     /// An older Mac keeps no ticks: then its lists stay text.
-    private var parts: [ReplyPart] {
-        let first = message.text.contains("[") ? conv.map { store.firstItem(of: message, in: $0) } ?? 0 : 0
-        return ReplyPart.parts(of: message.text, firstItem: first, ticks: store.canTick)
+    private func parts(of text: String) -> [ReplyPart] {
+        let first = text.contains("[") ? conv.map { store.firstItem(of: message, in: $0) } ?? 0 : 0
+        return ReplyPart.parts(of: text, firstItem: first, ticks: store.canTick, isStreaming: message.status == .streaming)
     }
 
     private func tickCard(_ list: TickList) -> some View {
@@ -159,44 +179,35 @@ struct MessageBubble: View {
                         } : nil)
     }
 
-    @ViewBuilder
-    private var plainReply: some View {
-        let lead = folds ? ReplyFold.shown(of: message.text) : nil
-        words(RichText(text: unfolded ? message.text : lead ?? message.text))
-        if lead != nil {
-            Button(unfolded ? "Less" : "More") {
-                withAnimation(reduceMotion ? nil : .snappy) { unfolded.toggle() }
-            }
-            .buttonStyle(.plain)
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 4)
-            #if os(iOS)
-            .frame(minHeight: 44, alignment: .center)
-            #else
-            .padding(.vertical, 4)
-            #endif
-            .contentShape(Rectangle())
-            .accessibilityHint(unfolded ? Text("Shows the first lines") : Text("Shows the whole reply"))
+    private var moreButton: some View {
+        Button(unfolded ? "Less" : "More") {
+            withAnimation(reduceMotion ? nil : .snappy) { unfolded.toggle() }
         }
+        .buttonStyle(.plain)
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(Color.accentColor)
+        .padding(.horizontal, ReplyLook.inset)
+        #if os(iOS)
+        .frame(minHeight: 44, alignment: .center)
+        #else
+        .padding(.vertical, 4)
+        #endif
+        .contentShape(Rectangle())
+        .accessibilityHint(unfolded ? Text("Shows the first lines") : Text("Shows the whole reply"))
     }
 
-    private func words(_ text: RichText) -> some View {
-        text
+    private func words(_ blocks: [MarkdownBlock]) -> some View {
+        RichText(blocks: blocks, hugs: true)
             .font(.body)
             .tint(Color.accentColor)
             #if os(macOS)
             .textSelection(.enabled)
             #endif
-            .padding(.horizontal, 4)
-            .opacity(message.status == .streaming ? 0.96 : 1)
-            .contextMenu {
-                Button("Copy", systemImage: "doc.on.doc") {
-                    Clipboard.copy(message.text)
-                }
-            }
+            .modifier(BubbleShape(color: Color("IncomingBubble")))
+            .modifier(ReplyHold(message: message, conv: conv))
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Text("Kip"))
+            .modifier(BubbleWidth())
     }
 
     private var bubble: some View {
@@ -207,10 +218,7 @@ struct MessageBubble: View {
             #if os(macOS)
             .textSelection(.enabled)
             #endif
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(isMine ? Color.accentColor : Color("IncomingBubble"),
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .modifier(BubbleShape(color: isMine ? Color.accentColor : Color("IncomingBubble")))
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") {
                     Clipboard.copy(message.text)
@@ -229,9 +237,46 @@ struct MessageBubble: View {
     }
 
     /// Bold, italics, code and links; line breaks kept as written.
-    static func markdown(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    static func markdown(_ text: String) -> AttributedString { Markdown.inline(text) }
+}
+
+/// Where Kip's side of a conversation lines up.
+enum ReplyLook {
+    /// From the left edge to the words in a bubble, and to the line under a reply.
+    static let inset: CGFloat = 14
+    /// Between a bubble and what's under it.
+    static let gap: CGFloat = 8
+    /// How much of the chat's width a bubble takes at most.
+    static let share: CGFloat = 0.88
+}
+
+/// A message's bubble, yours or Kip's: no border, no shadow and no tail.
+private struct BubbleShape: ViewModifier {
+    let color: Color
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, ReplyLook.inset)
+            .padding(.vertical, 9)
+            .background(color, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+/// As wide as its words, up to most of the chat's width.
+private struct BubbleWidth: ViewModifier {
+    func body(content: Content) -> some View {
+        Fit { content }
+    }
+
+    private struct Fit: Layout {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            guard let bubble = subviews.first else { return .zero }
+            return bubble.sizeThatFits(ProposedViewSize(width: proposal.width.map { $0 * ReplyLook.share }, height: proposal.height))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        }
     }
 }
 

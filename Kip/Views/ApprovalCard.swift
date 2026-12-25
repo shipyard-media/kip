@@ -22,7 +22,7 @@ struct ApprovalCard: View {
                         Image(systemName: "hand.raised")
                             .foregroundStyle(.tint)
                             .accessibilityHidden(true)
-                        Text(verbatim: deed.question)
+                        Text(verbatim: approval.command?.question ?? deed.question)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .font(.headline)
@@ -46,7 +46,9 @@ struct ApprovalCard: View {
                 }
             }
 
-            if let thing = approval.thing {
+            if let ask = approval.command {
+                CommandAskView(ask: ask)
+            } else if let thing = approval.thing {
                 AskedThingView(thing: thing)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
@@ -74,7 +76,7 @@ struct ApprovalCard: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if approval.thing != nil {
+            if approval.thing != nil || approval.command != nil {
                 // All of it is drawn above.
             } else if let pull = approval.pullRequest {
                 PullRequestPreview(proposal: pull)
@@ -136,6 +138,10 @@ struct ApprovalCard: View {
                     .buttonStyle(.borderless)
                     .font(.callout)
                     .disabled(working)
+            } else if CommandAsk.isTool(approval.tool) {
+                commandButtons
+                    .controlSize(.large)
+                    .disabled(working)
             } else if approval.kind == .site || approval.kind == .install {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) { siteButtons }
@@ -180,6 +186,57 @@ struct ApprovalCard: View {
             Text("Allow").frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
+    }
+
+    /// A command on your Mac: Allow only where your OK can reach that Mac, and only for a request
+    /// Kip could read in full. There is no Always Allow.
+    @ViewBuilder private var commandButtons: some View {
+        if let ask = approval.command {
+            let way = ask.way(thisDevice: AgentClient.installID(), links: CommandKeys.shared.macs)
+            if way == .notFromHere {
+                AllowOnThatMac(ask: ask)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                dontAllowButton
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        dontAllowButton
+                        allowCommandButton(ask, way)
+                    }
+                    VStack(spacing: 8) {
+                        dontAllowButton
+                        allowCommandButton(ask, way)
+                    }
+                }
+            }
+        } else {
+            Text("Kip on this device can\u{2019}t show all of this request. Update Kip, then ask again.")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            dontAllowButton
+        }
+    }
+
+    private var dontAllowButton: some View {
+        Button(role: .destructive) { decide(approve: false) } label: {
+            Text("Don't Allow").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+    }
+
+    private func allowCommandButton(_ ask: CommandAsk, _ way: CommandAsk.Way) -> some View {
+        Button {
+            working = true
+            Task {
+                await store.allow(ask, of: approval, way: way)
+                working = false
+            }
+        } label: {
+            Text("Allow").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("allowCommand")
     }
 
     /// Allow Once, Always Allow and Don't Allow, side by side when they fit and stacked when
@@ -404,7 +461,11 @@ struct ApprovalsView: View {
         ScrollView {
             LazyVStack(spacing: 12) {
                 ForEach(store.pendingApprovals) { approval in
-                    ApprovalCard(approval: approval, showsConversation: true)
+                    if let spend = approval.spend {
+                        SpendCard(approval: approval, spend: spend, showsConversation: true)
+                    } else {
+                        ApprovalCard(approval: approval, showsConversation: true)
+                    }
                 }
             }
             .padding()

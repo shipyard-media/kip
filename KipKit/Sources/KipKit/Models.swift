@@ -218,6 +218,12 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     public var steerID: String?
     public var targetRun: String?
     public var steerState: SteerState?
+    /// Kip's line before long work, which only says what it's about to do (kip#215). It goes
+    /// once the answer is there.
+    public var isOpening = false
+    /// How many steps Kip started after it said this, while the request is still going. Live
+    /// only: a finished request tells its answer from the rest by what comes last.
+    public var stepsAfter = 0
 
     public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent,
                 attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil, scheduled: String? = nil,
@@ -309,6 +315,8 @@ public struct ConversationHistory: Decodable, Sendable {
     public var runTimes: [RunTime] = []
     /// What you ticked in the lists in the replies.
     public var ticks: [Tick] = []
+    /// Replies in which a plan reached its own limit.
+    public var planLimits: [PlanLimit] = []
 
     /// A row of the history. Notes the agent sent mid-run, questions you answered and
     /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
@@ -336,6 +344,7 @@ public struct ConversationHistory: Decodable, Sendable {
         var steered: Lenient<Bool>?
         var steer_id: Lenient<String>?
         var target_run: Lenient<String>?
+        var opening: Lenient<Bool>?
 
         /// The row as Kip shows it, or nil for a kind this Kip doesn't know.
         func message(in conv: String) -> ChatMessage? {
@@ -383,7 +392,7 @@ public struct ConversationHistory: Decodable, Sendable {
             let clientMessageID = client_message_id?.value.flatMap { $0.isEmpty ? nil : $0 }
             let steerID = steer_id?.value.flatMap { $0.isEmpty ? nil : $0 }
             let targetRun = target_run?.value.flatMap { $0.isEmpty ? nil : $0 }
-            return ChatMessage(
+            var message = ChatMessage(
                 id: "\(conv)#\(seq)",
                 role: role,
                 text: content ?? "",
@@ -399,6 +408,8 @@ public struct ConversationHistory: Decodable, Sendable {
                 targetRun: targetRun,
                 steerState: resolvedSteerState
             )
+            message.isOpening = opening?.value ?? false
+            return message
         }
     }
 
@@ -439,6 +450,7 @@ public struct ConversationHistory: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, messages, queued, previews, work, steps, runs, ticks
         case activeRun = "active_run"
+        case planLimits = "plan_limits"
         case plan
     }
 
@@ -459,6 +471,7 @@ public struct ConversationHistory: Decodable, Sendable {
         work = steps.isEmpty ? lines.enumerated().map { $0.element.step(at: $0.offset) } : steps
         runTimes = (try? c.decodeIfPresent([Lenient<RunTime>].self, forKey: .runs))?.compactMap(\.value) ?? []
         ticks = (try? c.decodeIfPresent([Lenient<Tick>].self, forKey: .ticks))?.compactMap(\.value) ?? []
+        planLimits = (try? c.decodeIfPresent([Lenient<PlanLimit>].self, forKey: .planLimits))?.compactMap(\.value) ?? []
     }
 }
 
@@ -628,15 +641,18 @@ public struct RunInfo: Decodable, Hashable, Sendable {
     public var errorAgent: String?
     /// The run stopped because today's usage limit was reached.
     public var limit: UsageLimitHit?
+    /// The run ended before its work was done, and why. Its answer says what it found.
+    public var earlyStop: EarlyStop?
 
     enum CodingKeys: String, CodingKey {
         case id, conv, state, alias, error, limit
+        case earlyStop = "early_stop"
         case errorCode = "code"
         case errorAgent = "agent"
     }
 
     public init(id: String, conv: String, state: String, alias: String? = nil, error: String? = nil,
-                errorCode: String? = nil, errorAgent: String? = nil, limit: UsageLimitHit? = nil) {
+                errorCode: String? = nil, errorAgent: String? = nil, limit: UsageLimitHit? = nil, earlyStop: EarlyStop? = nil) {
         self.id = id
         self.conv = conv
         self.state = state
@@ -645,6 +661,7 @@ public struct RunInfo: Decodable, Hashable, Sendable {
         self.errorCode = errorCode
         self.errorAgent = errorAgent
         self.limit = limit
+        self.earlyStop = earlyStop
     }
 
     public init(from decoder: Decoder) throws {
@@ -657,6 +674,7 @@ public struct RunInfo: Decodable, Hashable, Sendable {
         errorCode = (try? c.decodeIfPresent(Lenient<String>.self, forKey: .errorCode))?.value
         errorAgent = (try? c.decodeIfPresent(Lenient<String>.self, forKey: .errorAgent))?.value
         limit = try? c.decodeIfPresent(UsageLimitHit.self, forKey: .limit)
+        earlyStop = try? c.decodeIfPresent(EarlyStop.self, forKey: .earlyStop)
     }
 
     public var isRunning: Bool { state == "running" }
@@ -669,6 +687,8 @@ public struct RunInfo: Decodable, Hashable, Sendable {
     public var isCancelling: Bool { state == "cancelling" }
     public var isActive: Bool { isRunning || isCancelling }
     public var isTerminal: Bool { !isRunning && !isQueued && !isCancelling }
+    /// Done as it should be: not stopped, not failed, not out of today's limit.
+    public var endedWell: Bool { state == "success" || state == "done" }
 }
 
 /// Something waiting for you: a tool call planloop asks about, a question the agent put to
@@ -713,8 +733,14 @@ public struct Approval: Identifiable, Hashable, Sendable {
     /// What you're saying yes to, drawn as what it is, when Kip knows how (kip#158).
     public var thing: AskedThing?
     public var deed: Deed?
+    /// A request held near its amount, asking whether to go on (kip#219).
+    public var spend: SpendAsk?
+    /// A command to run on your Mac (kip#226), with everything the card has to show.
+    public var command: CommandAsk?
 
-    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = [], thing: AskedThing? = nil, deed: Deed? = nil) {
+    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = [], thing: AskedThing? = nil, deed: Deed? = nil, spend: SpendAsk? = nil, command: CommandAsk? = nil) {
+        self.spend = spend
+        self.command = command
         self.thing = thing
         self.deed = deed
         self.options = options
@@ -855,6 +881,7 @@ struct PlanloopApproval: Decodable {
     var state: String?
     var timeout_secs: Int?
     var options: Lenient<[String]>?
+    var spend: Lenient<SpendAsk>?
 
     var approval: Approval {
         let isQuestion = kind == "question"
@@ -885,7 +912,9 @@ struct PlanloopApproval: Decodable {
                     .filter { !$0.isEmpty }.prefix(6).map { $0 }
                 : [],
             thing: thing,
-            deed: isQuestion ? nil : Deed(tool: tool, name: plain.target ?? thing?.title ?? Deed.name(in: label))
+            deed: isQuestion ? nil : Deed(tool: tool, name: plain.target ?? thing?.title ?? Deed.name(in: label)),
+            spend: isQuestion ? spend?.value : nil,
+            command: isQuestion ? nil : CommandAsk(tool: tool, args: args)
         )
     }
 }
@@ -989,6 +1018,7 @@ struct EventApproval: Decodable {
     var pull_request: PullRequestProposal?
     var install: InstallAsk?
     var options: Lenient<[String]>?
+    var spend: Lenient<SpendAsk>?
 
     var isExeat: Bool { id.hasPrefix("ap_") }
 
@@ -997,7 +1027,7 @@ struct EventApproval: Decodable {
         if isExeat {
             a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires, site: site, pull_request: pull_request, install: install).approval
         } else {
-            a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs, options: options).approval
+            a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs, options: options, spend: spend).approval
         }
         if a.conv == nil { a.conv = eventConv }
         if a.run == nil { a.run = eventRun }

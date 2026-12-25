@@ -86,9 +86,36 @@ public struct ModelKeyChange: Decodable, Sendable, Equatable {
 
 /// The service Kip looks things up with: `GET /v1/web-search` (kip#201).
 public struct WebSearchChoice: Decodable, Sendable, Equatable {
+    /// Whether a search would work now, and if not, why (kip#222).
+    public enum State: String, Decodable, Sendable {
+        case on
+        /// No key is saved for the service.
+        case noKey = "no_key"
+        /// The service turned its key down.
+        case keyRefused = "key_refused"
+        /// A settings file on the Mac keeps the service off. A key doesn't change that.
+        case blocked
+        /// Kip's workspace isn't answering.
+        case unavailable
+    }
+
     /// The id of one of the keys used for search, such as "tavily".
     public var provider: String
-    public init(provider: String) { self.provider = provider }
+    /// nil when your Mac doesn't say, or says something this Kip doesn't know.
+    public var state: State?
+
+    public init(provider: String, state: State? = nil) {
+        self.provider = provider
+        self.state = state
+    }
+
+    private enum CodingKeys: String, CodingKey { case provider, state }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try values.decode(String.self, forKey: .provider)
+        state = try values.decodeIfPresent(String.self, forKey: .state).flatMap(State.init(rawValue:))
+    }
 }
 
 /// A plan a person may already pay for, that Kip can answer with. Each one signs in through the
@@ -103,8 +130,12 @@ public struct ModelPlan: Identifiable, Hashable, Sendable {
         ModelPlan(id: "claude", name: "Claude", summary: String(localized: "Pro, Max or Ultra")),
         ModelPlan(id: "codex", name: "ChatGPT", summary: String(localized: "Plus, Pro or Business")),
         ModelPlan(id: "grok", name: "Grok", summary: String(localized: "SuperGrok or X Premium")),
-        ModelPlan(id: "agy", name: "Google AI", summary: String(localized: "Google AI Pro or Ultra")),
+        ModelPlan(id: "agy", name: "Google AI", summary: String(localized: "Pro or Ultra, 18 or older")),
     ]
+
+    /// Google AI's sign-in doesn't work on the Mac yet (exeat#66): Kip lists it only for someone
+    /// who already has it.
+    public var canBeOffered: Bool { id != "agy" }
 
     public static func plan(_ agent: String?) -> ModelPlan? { all.first { $0.id == agent } }
 

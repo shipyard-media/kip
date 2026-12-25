@@ -30,7 +30,8 @@ struct LimitReachedCard: View {
                 }
             }
             HStack(spacing: 12) {
-                if hit.kind == .tokens, let usage = store.usage, usage.available {
+                // Only the Mac's owner can change the limit.
+                if store.isMacOwner, hit.kind == .tokens, let usage = store.usage, usage.available {
                     Button {
                         confirming = true
                     } label: {
@@ -49,7 +50,7 @@ struct LimitReachedCard: View {
                         Text(continueDetail(usage))
                     }
                 }
-                if hit.kind == .tokens {
+                if store.isMacOwner, hit.kind == .tokens {
                     Button("Change Limit\u{2026}", action: showSettings)
                         .buttonStyle(.borderless)
                         .font(.footnote)
@@ -82,12 +83,17 @@ struct LimitReachedCard: View {
         if let resets = hit.resetsAt {
             first += " " + String(localized: "It starts again \(UsageWords.reset(resets)).")
         }
+        if !store.isMacOwner, hit.kind == .tokens {
+            first += " " + String(localized: "Whoever set Kip up on the Mac can raise it sooner.")
+        }
         return first
     }
 
     private func continueDetail(_ usage: UsageSummary) -> String {
         let rest = RaiseWords.detail(usage)
-        let carryOn = String(localized: "Kip then sends your request again.")
+        let carryOn = store.earlyStop(in: conv) == nil
+            ? String(localized: "Kip then sends your request again.")
+            : String(localized: "Kip then carries on from here.")
         return rest.isEmpty ? carryOn : "\(rest) \(carryOn)"
     }
 
@@ -107,6 +113,7 @@ struct LimitReachedCard: View {
     }
 
     private func showSettings() {
+        navigator.settingsTab = .usage
         #if os(macOS)
         openSettings()
         #else

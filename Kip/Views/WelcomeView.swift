@@ -17,7 +17,7 @@ struct WelcomeView: View {
 
     var body: some View {
         if store.waitsForTheMacsOwner {
-            KipAlmostReadyView()
+            HowShouldKipAnswerView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             welcome
@@ -27,17 +27,24 @@ struct WelcomeView: View {
     private var welcome: some View {
         ScrollView {
             VStack(spacing: 22) {
-                KipMark(size: markSize)
-                    .padding(.top, 8)
+                if let name = store.helloName {
+                    HelloView(name: name)
+                } else {
+                    KipMark(size: markSize)
+                        .modifier(TurnsByHand(size: markSize))
+                        .padding(.top, 8)
+                        // It grows over what's around it while you hold it.
+                        .zIndex(1)
 
-                VStack(spacing: 6) {
-                    Text(Greeting.now)
-                        .font(.title2.weight(.semibold))
-                    Text("What should we work on?")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
+                    VStack(spacing: 6) {
+                        Text(Greeting.now)
+                            .font(.title2.weight(.semibold))
+                        Text("What should we work on?")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    }
+                    .multilineTextAlignment(.center)
                 }
-                .multilineTextAlignment(.center)
 
                 if store.needsSomethingToAnswer {
                     NeedsAModelCard()

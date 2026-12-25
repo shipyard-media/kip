@@ -299,6 +299,44 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(msgs.map(\.status), [.sent])
     }
 
+    /// kip#215: one line before long work is a message of its own. It stays above the answer, is
+    /// never one of the steps, and nothing shows twice.
+    func testTheLineBeforeTheWorkStaysAMessageAboveTheAnswer() {
+        let store = ChatStore()
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.message(conv: "c", run: "r", delta: "I'll read through ", content: nil))
+        store.apply(.message(conv: "c", run: "r", delta: "this codebase.", content: nil))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "I'll read through this codebase.", opening: true))
+        XCTAssertEqual(store.messages["c"]?.map(\.status), [.sent], "the line is done while the work goes on")
+        store.apply(.step(conv: "c", WorkStep(id: "t1", run: "r", tool: "files.read", target: "README.md")))
+        store.apply(.message(conv: "c", run: "r", delta: "It's a small ", content: nil))
+        store.apply(.message(conv: "c", run: "r", delta: "web app.", content: nil))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "It's a small web app."))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "success")))
+
+        let msgs = store.messages["c"] ?? []
+        XCTAssertEqual(msgs.map(\.text), ["I'll read through this codebase.", "It's a small web app."])
+        XCTAssertEqual(msgs.map(\.isOpening), [true, false])
+        XCTAssertEqual(msgs.map(\.status), [.sent, .sent])
+        XCTAssertEqual(store.work(in: "c", run: "r").map(\.role), [.tool])
+    }
+
+    /// The step's event can come before the rest of the line does.
+    func testALineCutInHalfByAStepIsOneMessage() {
+        let store = ChatStore()
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
+        store.apply(.message(conv: "c", run: "r", delta: "I'll look through ", content: nil))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "web.search", state: "started", ok: nil, summary: nil))
+        store.apply(.message(conv: "c", run: "r", delta: "your notes.", content: nil))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "I'll look through your notes."))
+        store.apply(.tool(conv: "c", run: "r", tc: "tc_1", tool: "web.search", state: "finished", ok: true, summary: nil))
+        store.apply(.message(conv: "c", run: "r", delta: "Three spots.", content: nil))
+        store.apply(.message(conv: "c", run: "r", delta: nil, content: "Three spots."))
+        store.apply(.run(RunInfo(id: "r", conv: "c", state: "success")))
+
+        XCTAssertEqual(store.messages["c"]?.map(\.text), ["I'll look through your notes.", "Three spots."])
+    }
+
     func testPreToolCommentaryAndDistinctPostToolFinalContentWithoutPostDeltasKept() {
         let store = ChatStore()
         store.apply(.run(RunInfo(id: "r", conv: "c", state: "running")))
@@ -2170,6 +2208,21 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertNotEqual(rows.first?.disposition, .interrupted)
     }
 
+    // MARK: Chats that start somewhere else
+
+    func testAChatStartedElsewhereGetsItsName() async throws {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        agent.add(ConversationSummary(id: "script", title: "Weekly numbers", renamed: true, symbol: "chart.bar"))
+        store.apply(.run(RunInfo(id: "r9", conv: "script", state: "running")))
+        XCTAssertEqual(store.title(of: "script"), "New Conversation", "until the Mac says")
+        for _ in 0..<200 where store.conversations.first(where: { $0.id == "script" })?.title == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(store.title(of: "script"), "Weekly numbers")
+        XCTAssertEqual(store.conversations.first?.symbol, "chart.bar")
+        XCTAssertEqual(store.conversations.filter { $0.id == "script" }.count, 1)
+    }
 }
 
 /// An agent that records what Kip asked of it.
@@ -2188,6 +2241,7 @@ final class FakeAgent: AgentService, @unchecked Sendable {
         ConversationSummary(id: "c", title: "Third"),
     ]
     private let original = ["a": "First", "b": "Second", "c": "Third"]
+    func add(_ row: ConversationSummary) { rows.append(row) }
 
     private func check() throws {
         if fail { throw AgentError.server(500, "No.") }

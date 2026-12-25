@@ -37,6 +37,24 @@ struct UsageSection: View {
                     try? await Task.sleep(for: .seconds(30))
                 }
             }
+            if store.canSetRequestLimit, let request = store.usage?.requestLimit {
+                Section {
+                    Picker("Limit for One Request", selection: requestBinding(request)) {
+                        Text("No Limit").tag(Double?.none)
+                        ForEach(request.choices, id: \.self) { usd in
+                            Text(usd == request.standard
+                                 ? String(localized: "\(UsageWords.amount(usd)) (Standard)")
+                                 : UsageWords.amount(usd))
+                                .tag(Optional(usd))
+                        }
+                    }
+                    #if os(macOS)
+                    .pickerStyle(.menu)
+                    #endif
+                } footer: {
+                    Text("When one request gets close to this, Kip pauses and asks before it uses more. It covers models that charge for what you use, not a plan you\u{2019}re signed in to.")
+                }
+            }
         }
     }
 
@@ -103,6 +121,15 @@ struct UsageSection: View {
                 } message: {
                     Text(RaiseWords.detail(usage))
                 }
+        }
+    }
+
+    private func requestBinding(_ request: RequestLimit) -> Binding<Double?> {
+        Binding {
+            request.usd
+        } set: { usd in
+            guard usd != request.usd else { return }
+            Task { await store.setRequestLimit(usd) }
         }
     }
 

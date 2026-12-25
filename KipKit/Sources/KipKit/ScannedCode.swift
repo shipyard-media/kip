@@ -10,6 +10,8 @@ public enum ScannedCode: Hashable, Sendable {
     case pairing(PairingLink)
     /// A pairing link that only works on the Mac that shows it.
     case onlyOnThatMac
+    /// A code from Kip on a Mac that lets this device allow commands there (kip#226).
+    case commands(CommandLink)
     /// Some other code.
     case notForKip
 
@@ -18,6 +20,10 @@ public enum ScannedCode: Hashable, Sendable {
 
     public init(_ payload: String) {
         let text = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.count <= Self.longest, let link = CommandLink(link: text) {
+            self = .commands(link)
+            return
+        }
         guard text.count <= Self.longest, let link = PairingLink(text) else {
             self = .notForKip
             return

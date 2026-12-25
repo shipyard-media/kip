@@ -32,9 +32,22 @@ final class MarkdownTests: XCTestCase {
                 MarkdownListItem(text: "Read the file", depth: 0, number: 1),
                 MarkdownListItem(text: "Fix it", depth: 0, number: 2),
                 MarkdownListItem(text: "the test too", depth: 1),
+            ]),
+            .list([
                 MarkdownListItem(text: "Done", depth: 0, checked: true),
                 MarkdownListItem(text: "Not yet", depth: 0, checked: false),
             ]),
+        ])
+    }
+
+    func testBulletsAndNumbersAreTwoLists() {
+        let bullets = MarkdownBlock.list([MarkdownListItem(text: "one"), MarkdownListItem(text: "two")])
+        let numbers = MarkdownBlock.list([MarkdownListItem(text: "Go", number: 1), MarkdownListItem(text: "Stop", number: 2)])
+        XCTAssertEqual(Markdown.blocks("- one\n- two\n\n1. Go\n2. Stop"), [bullets, numbers])
+        XCTAssertEqual(Markdown.blocks("1. Go\n2. Stop\n- one\n- two"), [numbers, bullets])
+        // Further in, they belong to the item above.
+        XCTAssertEqual(Markdown.blocks("- one\n  1. Go\n- two"), [
+            .list([MarkdownListItem(text: "one"), MarkdownListItem(text: "Go", depth: 1, number: 1), MarkdownListItem(text: "two")]),
         ])
     }
 

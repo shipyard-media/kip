@@ -51,6 +51,62 @@ public enum Markdown {
         blocks(text).allSatisfy { if case .paragraph = $0 { return true } else { return false } }
     }
 
+    /// Bold, italics, code and links; line breaks kept as written.
+    public static func inline(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: escapingSingleTildes(text), options: options)) ?? AttributedString(text)
+    }
+
+    /// The words alone, with no Markdown in them.
+    public static func plain(_ text: String) -> String {
+        String(inline(text).characters)
+    }
+
+    /// The system's Markdown crosses out what's between two single tildes, so "~$149 or ~$200"
+    /// lost its middle. Here a single one is a tilde, and only "~~two~~" cross out (kip#225).
+    /// Code and web addresses stay as they are.
+    static func escapingSingleTildes(_ text: String) -> String {
+        guard text.contains("~") else { return text }
+        let all = Array(text)
+        /// How many of the same character stand from `i` on.
+        func run(at i: Int) -> Int { all[i...].prefix { $0 == all[i] }.count }
+        var out = ""
+        var i = 0
+        /// Where the word that `i` is in starts.
+        var word = 0
+        while i < all.count {
+            let c = all[i]
+            if c.isWhitespace { word = i + 1 }
+            switch c {
+            case "\\" where i + 1 < all.count:
+                out += String(all[i...(i + 1)])
+                i += 2
+            case "`":
+                let ticks = run(at: i)
+                // To the end of the code, or past the ticks when nothing closes it.
+                var end = i + ticks
+                var j = end
+                while j < all.count {
+                    guard all[j] == "`" else { j += 1; continue }
+                    let more = run(at: j)
+                    j += more
+                    if more == ticks { end = j; break }
+                }
+                out += String(all[i..<end])
+                i = end
+            case "~":
+                let tildes = run(at: i)
+                let isAddress = String(all[word..<i]).contains("://")
+                out += tildes == 1 && !isAddress ? "\\~" : String(repeating: "~", count: tildes)
+                i += tildes
+            default:
+                out.append(c)
+                i += 1
+            }
+        }
+        return out
+    }
+
     private struct Parser {
         let lines: [String]
         var i = 0
@@ -224,12 +280,18 @@ public enum Markdown {
             return (indent, Int(digits), String(after.dropFirst(2)))
         }
 
+        /// Bullets and numbers in a row are two lists (kip#236), except further in.
         mutating func list() {
             var items: [MarkdownListItem] = []
             var indents: [Int] = []
+            func startsAnother(_ item: (indent: Int, number: Int?, text: String)) -> Bool {
+                guard let first = items.first, let outer = indents.first else { return false }
+                return item.indent <= outer && (item.number == nil) != (first.number == nil)
+            }
             while i < lines.count {
                 let line = lines[i]
                 if let item = Self.listItem(line) {
+                    if startsAnother(item) { break }
                     // How deep this item sits: deeper than an item above it if it's indented past it.
                     while let last = indents.last, item.indent < last { indents.removeLast() }
                     if indents.isEmpty || item.indent > indents.last! { indents.append(item.indent) }

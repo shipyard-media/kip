@@ -39,6 +39,18 @@ final class FamilyTests: XCTestCase {
         XCTAssertNil(older.newPersonModel)
     }
 
+    func testTheOwnerSeesThatSomeoneHasAPlanAndNeverWhich() throws {
+        func words(_ model: String) throws -> String? {
+            try JSONDecoder().decode(KipPerson.self, from: Data("""
+            {"id": "p_01ABCD", "name": "Jo", "owner": false, "devices": 1, "model": \(model)}
+            """.utf8)).howTheyAnswer
+        }
+        XCTAssertEqual(try words(#"{"alias": null, "can_chat": true, "own_plan": true}"#), "Uses a plan of their own")
+        XCTAssertEqual(try words(#"{"alias": "openrouter/x", "provider": "openrouter", "can_chat": true, "own_plan": true}"#), "Uses a plan of their own")
+        XCTAssertEqual(try words(#"{"alias": "openrouter/x", "provider": "openrouter", "can_chat": true, "own_plan": false}"#), "Uses your API key")
+        XCTAssertEqual(try words(#"{"alias": null, "can_chat": false}"#), "Can’t chat yet. Jo can sign in to a plan, or you can add an API key.")
+    }
+
     func testReadsWhetherAFamilyMembersKipCanAnswer() throws {
         func canChat(_ extra: String) throws -> Bool? {
             try JSONDecoder().decode(KipMe.self, from: Data("""
@@ -85,6 +97,13 @@ final class FamilyTests: XCTestCase {
         XCTAssertEqual(invite?.code, "0123456789abcdef")
         XCTAssertNil(FamilyMembership.invite(code: "no!", localURL: local))
         XCTAssertNil(FamilyMembership.invite(code: "0123456789abcdef", localURL: nil))
+    }
+
+    func testKnowsAnotherLoginsKipByItsRefusal() {
+        XCTAssertTrue(FamilyMembership.isUnpaired(status: 401, body: Data(#"{"error": "x", "code": "unpaired"}"#.utf8)))
+        XCTAssertFalse(FamilyMembership.isUnpaired(status: 401, body: Data("Unauthorized".utf8)))
+        XCTAssertFalse(FamilyMembership.isUnpaired(status: 200, body: Data(#"{"code": "unpaired"}"#.utf8)))
+        XCTAssertFalse(FamilyMembership.isUnpaired(status: nil, body: Data()))
     }
 
     func testRemembersJoiningAnotherLogin() {
