@@ -9,9 +9,9 @@ public enum AgentWords {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return String(localized: "Something went wrong.") }
         let l = t.lowercased()
-        guard leaks(l) else { return t }
+        guard leaks(l) || l.contains(notStarted) else { return t }
 
-        if let refusal = serviceRefusal(t, l) {
+        if let refusal = refusalOnTheMac(l) ?? serviceRefusal(t, l) {
             return refusal
         }
         if l.contains("shutting down") || l.contains("stopped before this") {
@@ -54,6 +54,37 @@ public enum AgentWords {
         return String(localized: "Something went wrong on your Mac. Try again.")
     }
 
+    /// What the Mac says when it didn't start the agent that was to answer.
+    private static let notStarted = "couldn't start on this mac"
+
+    /// The Mac itself didn't start the reply, so no model service ever saw the message
+    /// (kip#237). An older Mac puts "model server answered 400:" in front of the same words, and
+    /// the agent's own name in them ("Claude Code") says nothing about who refused.
+    private static func refusalOnTheMac(_ l: String) -> String? {
+        if l.contains("the task is"), l.contains("bytes; the limit is") {
+            return String(localized: "This chat got too long for Kip to pass on, so your message never left your Mac. Try again, or start a new chat.")
+        }
+        if l.contains(notStarted) {
+            return String(localized: "Kip couldn't start this reply, so your message never left your Mac. Try again, or pick another model.")
+        }
+        if l.contains("workspace isn't fully set up on this mac") || l.contains("sandbox on this mac isn't running") {
+            return String(localized: "Kip's workspace on your Mac couldn't start. The Doctor in Kip on your Mac shows what it needs.")
+        }
+        if l.contains("isn't added on this mac yet") {
+            return String(localized: "What this model runs on isn't added on your Mac yet. Add it under Coding in Kip's settings, or pick another model.")
+        }
+        if l.contains("subscription agent `agent/") {
+            return String(localized: "Sign in on your Mac to use this model.")
+        }
+        return nil
+    }
+
+    /// Whether an error, as shown, is the Mac's own refusal, whose words say what happened. The
+    /// card shows them even though sending again can work.
+    public static func neverLeftTheMac(_ shown: String) -> Bool {
+        shown.lowercased().contains("your message never left your mac")
+    }
+
     /// A model service turned the request down ("model server answered 401: {…}"): say which
     /// service and what to do, never its raw reply (kip#146).
     private static func serviceRefusal(_ text: String, _ l: String) -> String? {
@@ -94,7 +125,7 @@ public enum AgentWords {
     public static func canRetry(_ shown: String) -> Bool {
         let l = shown.lowercased()
         let noUse = ["didn't accept the key", "sign in", "usage limit", "turned this request down", "needs credit",
-                     "isn't set up", "need attention", "needs attention", "isn't allowed", "add it in kip"]
+                     "isn't set up", "isn't added on", "need attention", "needs attention", "isn't allowed", "add it in kip"]
         return !noUse.contains(where: l.contains)
     }
 

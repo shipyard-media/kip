@@ -985,6 +985,9 @@ struct RunErrorCard: View {
     let conv: String
 
     private var retryHelps: Bool { AgentWords.canRetry(error) }
+    /// What happened is said right away when sending again wouldn't help (#146), and when the
+    /// message was stopped on the Mac (#237). Otherwise it's under Details.
+    private var saysWhy: Bool { !retryHelps || AgentWords.neverLeftTheMac(error) }
 
     @State private var showingDetails = false
 
@@ -992,8 +995,7 @@ struct RunErrorCard: View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Kip couldn\u{2019}t finish that")
-                // What happened and what to do, when sending it again wouldn't help (#146).
-                Text(retryHelps ? String(localized: "You can send it again, or say it a different way.") : error)
+                Text(saysWhy ? error : String(localized: "You can send it again, or say it a different way."))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -1007,14 +1009,16 @@ struct RunErrorCard: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
-                    Button(showingDetails ? "Hide Details" : "Details") {
-                        withAnimation(.snappy) { showingDetails.toggle() }
+                    if !saysWhy {
+                        Button(showingDetails ? "Hide Details" : "Details") {
+                            withAnimation(.snappy) { showingDetails.toggle() }
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.footnote)
                     }
-                    .buttonStyle(.borderless)
-                    .font(.footnote)
                 }
             }
-            if showingDetails && retryHelps {
+            if showingDetails && !saysWhy {
                 Text(error)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
