@@ -14,7 +14,7 @@ For this branch only. Don't merge this file to main.
 ## 1. Tests
 
 1. KipKit, only what changed: `swift test --filter "BoatMotion|KipBoat|Markdown|ReplyBubble|TicksAndMade|Picks|ChatStore"`. Then all of it once, before the build goes out.
-2. The new UI test, on an iPhone simulator: `FinishedReplyUITests`. It watches a 2 second answer and a longer job finish in an open chat, and presses Copy under each. Run it once on 217's code first: it should fail there. If it passes there, the cause was something else, so look again before calling this fixed.
+2. The new UI test, on an iPhone simulator: `FinishedReplyUITests`. It watches a 2 second answer and a longer job finish in an open chat, and presses Copy under each. Run it once on 217's code first, with this branch's `DemoAgent.swift` for the quick answer: it should fail there. If it passes there, the cause was something else, so look again before calling this fixed.
 
 ## 2. The three fixes, in new test chats
 
