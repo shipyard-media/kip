@@ -286,7 +286,7 @@ struct PlanSignInSheet: View {
     private func openPage() {
         guard let url = flow.page else { return }
         if case .enter(let code) = flow.step {
-            Clipboard.copy(code)
+            SignInClipboard.copy(code)
             page.open(url, closesOnCopy: false) {}
         } else {
             page.open(url, closesOnCopy: true) { flow.pageClosed() }
@@ -296,7 +296,7 @@ struct PlanSignInSheet: View {
     private func stepped(to step: PlanSignInFlow.Step) {
         switch step {
         case .enter(let code):
-            Clipboard.copy(code)
+            SignInClipboard.copy(code)
         case .done:
             page.close()
             Task {
@@ -318,7 +318,7 @@ private extension AgentModel {
 /// The clipboard, only as far as signing in needs it: Kip puts a code there, and sees that
 /// something was copied, never what.
 @MainActor
-enum Clipboard {
+enum SignInClipboard {
     static var changes: Int {
         #if os(iOS)
         UIPasteboard.general.changeCount
@@ -365,12 +365,12 @@ final class ServicePage: NSObject, ASWebAuthenticationPresentationContextProvidi
             return
         }
         guard closesOnCopy else { return }
-        let before = Clipboard.changes
+        let before = SignInClipboard.changes
         watching = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled else { return }
-                if Clipboard.changes != before {
+                if SignInClipboard.changes != before {
                     self?.close()
                     closed()
                     return
