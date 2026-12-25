@@ -730,6 +730,12 @@ public struct Approval: Identifiable, Hashable, Sendable {
     /// For a `.site` ask, the website as people know it: "linkedin.com", not
     /// "www.linkedin.com:443".
     public var site: String?
+    /// For a `.site` ask about files a page needs from other websites (kip#233): those websites.
+    /// Empty when the ask is about opening `site`.
+    public var pageSites: [String] = []
+    /// It went away with the step or the request it belonged to, before its time was up. Nobody
+    /// left it unanswered, so nothing is shown for it.
+    public var ended = false
     /// When the agent wants to open a pull request on GitHub: what it would open.
     public var pullRequest: PullRequestProposal?
     /// For an `.install` ask: what kind of software, which packages and why.
@@ -937,6 +943,8 @@ struct ExeatApproval: Decodable {
     var host: String?
     var expires: String?
     var site: String?
+    var sites: [String]? = nil
+    var page: String? = nil
     var pull_request: PullRequestProposal?
     var install: InstallAsk?
 
@@ -972,6 +980,24 @@ struct ExeatApproval: Decodable {
                 timeoutSecs: timeout,
                 site: site
             )
+        }
+        let pageSites = (sites ?? []).compactMap(Self.plainSite)
+        if !pageSites.isEmpty, pageSites.count == sites?.count {
+            // One question for everything a page needs from other websites. All of them are
+            // named: a yes opens every one.
+            let title = Self.plainSite(page).map { String(localized: "Let \($0) load files from other websites?") }
+                ?? String(localized: "Let this page load files from other websites?")
+            var ask = Approval(
+                id: id,
+                kind: .site,
+                title: title,
+                target: pageSites.formatted(.list(type: .and)),
+                created: created,
+                state: state ?? "pending",
+                timeoutSecs: timeout
+            )
+            ask.pageSites = pageSites
+            return ask
         }
         var plain = ToolLabel.approval(tool: nil, label: label ?? host.map { "connect \($0)" })
         if let pull_request {
@@ -1022,6 +1048,9 @@ struct EventApproval: Decodable {
     var host: String?
     var expires: String?
     var site: String?
+    var sites: [String]?
+    var page: String?
+    var ended: Lenient<Bool>?
     var pull_request: PullRequestProposal?
     var install: InstallAsk?
     var options: Lenient<[String]>?
@@ -1032,12 +1061,13 @@ struct EventApproval: Decodable {
     func approval(conv eventConv: String?, run eventRun: String?) -> Approval {
         var a: Approval
         if isExeat {
-            a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires, site: site, pull_request: pull_request, install: install).approval
+            a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires, site: site, sites: sites, page: page, pull_request: pull_request, install: install).approval
         } else {
             a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs, options: options, spend: spend).approval
         }
         if a.conv == nil { a.conv = eventConv }
         if a.run == nil { a.run = eventRun }
+        a.ended = ended?.value == true
         return a
     }
 }

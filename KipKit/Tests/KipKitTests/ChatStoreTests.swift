@@ -516,6 +516,15 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(store.timedOut(in: "c").count, 1)
     }
 
+    func testACardThatGoesWithItsStepIsNotTimedOut() throws {
+        let store = ChatStore()
+        store.apply(.approval(Approval(id: "ap_1", kind: .site, title: "Allow Kip to open example.com?", conv: "c", run: "r")))
+        let gone = #"{"type":"approval","conv":"c","run":"r","approval":{"id":"ap_1","state":"expired","ended":true}}"#
+        store.apply(try XCTUnwrap(AgentEvent.decode(gone)))
+        XCTAssertTrue(store.pendingApprovals.isEmpty)
+        XCTAssertTrue(store.timedOut(in: "c").isEmpty)
+    }
+
     func testTryAgainAsksTheAgentAgainAndClearsTheCard() async {
         let store = ChatStore(service: DemoAgent(), address: DemoAgent.address)
         store.apply(.approval(Approval(id: "ap_1", kind: .sandbox, title: "Connecting to a website", conv: "c")))
