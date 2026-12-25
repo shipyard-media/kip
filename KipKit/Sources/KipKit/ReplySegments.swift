@@ -38,6 +38,11 @@ public enum ReplySegments {
         return message.role == .assistant ? 16 : 10
     }
 
+    /// The last thing Kip said for a request: the one its thumbs are kept with.
+    public static func lastWords(run: String, in messages: [ChatMessage]) -> ChatMessage? {
+        messages.last { $0.run == run && isReplyText($0) && !isBlank($0) }
+    }
+
     /// A run's answer as text, for Copy: what the chat shows of it, without notes, file captions
     /// and what Kip said on the way. Works for live segments, older planloopd replies, and
     /// history rows (`segment == nil`).

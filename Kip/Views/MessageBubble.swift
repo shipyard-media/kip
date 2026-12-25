@@ -131,8 +131,8 @@ struct MessageBubble: View {
             ForEach(Array(bubbles.enumerated()), id: \.offset) { _, bubble in
                 switch bubble {
                 case .words(let blocks): words(blocks)
-                case .table(let header, let rows, let alignments): TableCard(header: header, rows: rows, alignments: alignments)
-                case .code(let language, let text): CodeCard(language: language, code: text)
+                case .table(let header, let rows, let alignments): TableCard(header: header, rows: rows, alignments: alignments).modifier(ReplyHold(message: message, conv: conv))
+                case .code(let language, let text): CodeCard(language: language, code: text).modifier(ReplyHold(message: message, conv: conv))
                 case .card(.ticks(let list)): tickCard(list)
                 case .card(.picks(let list)): PicksCard(list: list)
                 case .card(.story(let story)): StoryCard(story: story, isWriting: message.status == .streaming)
@@ -191,11 +191,7 @@ struct MessageBubble: View {
             .textSelection(.enabled)
             #endif
             .modifier(BubbleShape(color: Color("IncomingBubble")))
-            .contextMenu {
-                Button("Copy", systemImage: "doc.on.doc") {
-                    Clipboard.copy(message.text)
-                }
-            }
+            .modifier(ReplyHold(message: message, conv: conv))
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Text("Kip"))
             .modifier(BubbleWidth())

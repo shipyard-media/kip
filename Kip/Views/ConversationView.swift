@@ -9,6 +9,8 @@ struct ConversationView: View {
     let conv: String?
     /// The viewer on iPhone and iPad, and the share link sheet on the Mac.
     @State private var opener = PreviewOpener()
+    /// The reply you point at, and the one whose steps are open.
+    @State private var focus = ReplyFocus()
 
     /// What you're writing, kept per conversation.
     private var drafts: ComposerDrafts { .shared }
@@ -63,7 +65,8 @@ struct ConversationView: View {
                                 ForEach(rows.dropFirst(older)) { placedRow($0, newestFoot: newestFoot, isLive: live != nil) }
                                 if let conv {
                                     footer(for: conv)
-                                    if let live {
+                                    // While Kip waits for you, the card that asks says it.
+                                    if let live, live.state == .working {
                                         LiveFoot(line: live, conv: conv)
                                             .padding(.vertical, 4)
                                     }
@@ -247,12 +250,21 @@ struct ConversationView: View {
                 composing = true
             }
         }
+        #if os(iOS)
+        .sheet(item: $focus.steps) { reply in
+            ReplySteps(conv: reply.conv, run: reply.run)
+        }
+        #endif
+        .environment(focus)
         // A light tap when Kip finishes a reply, as Messages taps when one arrives.
         #if os(iOS)
         .sensoryFeedback(.impact(weight: .light), trigger: finishedReplies)
         #endif
         .onChange(of: conv.map(store.isWorking(in:)) ?? false) { was, now in
-            if was, !now { finishedReplies += 1 }
+            if was, !now {
+                finishedReplies += 1
+                if endedWell { AccessibilityNotification.Announcement(String(localized: "Kip is done")).post() }
+            }
         }
         #if os(macOS)
         .onChange(of: conv) { _, _ in
@@ -283,22 +295,32 @@ struct ConversationView: View {
         case message(ChatMessage, bottomPadding: CGFloat, folds: Bool)
         /// Something the agent made, just after what it said about it.
         case preview(PageCards.Card)
-        /// The end of what Kip did for a request: how long it worked, with its steps and what you
-        /// allowed along the way, and the buttons for its last words, if it had any.
-        case foot(run: String, records: [DatedRecord], message: ChatMessage?, bottomPadding: CGFloat)
+        /// The end of what Kip did for a request: the buttons for its last words, if it had any,
+        /// with how long it worked, its steps and what you allowed along the way behind them.
+        case foot(run: String, message: ChatMessage?, bottomPadding: CGFloat)
 
         var id: String {
             switch self {
             case .time(let date): return "time-\(date.timeIntervalSince1970)"
             case .message(let m, _, _): return m.id
             case .preview(let card): return "preview-\(card.preview.id)"
-            case .foot(let run, _, _, _): return "foot-\(run)"
+            case .foot(let run, _, _): return "foot-\(run)"
             }
         }
 
         var isFoot: Bool {
             if case .foot = self { return true }
             return false
+        }
+
+        /// The request it's part of Kip's answer to.
+        var replyRun: String? {
+            switch self {
+            case .time: return nil
+            case .message(let message, _, _): return message.role == .assistant ? message.run : nil
+            case .preview(let card): return card.preview.run
+            case .foot(let run, _, _): return run
+            }
         }
     }
 
@@ -317,20 +339,20 @@ struct ConversationView: View {
         }
         let previewAnchors = ReplySegments.previewAnchors(messages)
         let live = store.activeRuns[conv]
-        // Kip's side of a finished request ends with one line on what it did, under the last
-        // thing it said, made or asked. While Kip works, the line at the end of the chat says it.
+        // Kip's side of a finished request ends with its buttons, under the last thing it said,
+        // made or asked. While Kip works, the line at the end of the chat has their place.
         var ends: [String: Int] = [:]
         for (i, message) in messages.enumerated() where message.role == .assistant || !message.isBubble {
             if let run = message.run, run != live { ends[run] = i }
         }
-        // Only a request with something to open has the line's words.
-        var worked: [String: [DatedRecord]] = [:]
+        // The requests with steps to open.
+        var worked: Set<String> = []
         for run in ends.keys {
             let records = messages.compactMap { m -> DatedRecord? in
                 guard m.run == run, case .record(let record) = m.kind else { return nil }
                 return DatedRecord(record, date: m.date, step: m.about)
             }
-            if !WorkOutline.rows(store.work(in: conv, run: run), records: records).isEmpty { worked[run] = records }
+            if !WorkOutline.rows(store.work(in: conv, run: run), records: records).isEmpty { worked.insert(run) }
         }
         var rows: [Row] = []
         var lastDate: Date?
@@ -353,8 +375,8 @@ struct ConversationView: View {
             var foot: Row?
             if let run = message.run, ends[run] == i {
                 let words = lastText[run].map { messages[$0] }.flatMap { $0.status == .streaming ? nil : $0 }
-                if words != nil || worked[run] != nil {
-                    foot = .foot(run: run, records: worked[run] ?? [], message: words, bottomPadding: bottomPadding)
+                if words != nil || worked.contains(run) {
+                    foot = .foot(run: run, message: words, bottomPadding: bottomPadding)
                 }
             }
             if !isInFoot(message, live: live, worked: worked) {
@@ -363,7 +385,10 @@ struct ConversationView: View {
                 let made = previewAnchors[i] == nil ? [] : cards
                 // Folded from the start, so nothing you were reading goes away when Kip finishes.
                 let folds = message.run.map { lastText[$0] == i } == true && PageCards.foldsReply(cards)
-                rows.append(.message(message, bottomPadding: !made.isEmpty ? ReplyLook.gap : foot != nil ? 4 : bottomPadding, folds: folds))
+                // What comes under the reply brings its own space, and as much while Kip works as
+                // once it's done.
+                let endsLive = next == nil && live != nil && message.run == live && message.role == .assistant
+                rows.append(.message(message, bottomPadding: !made.isEmpty ? ReplyLook.gap : foot != nil || endsLive ? 0 : bottomPadding, folds: folds))
                 rows.append(contentsOf: made.map(Row.preview))
             }
             if let foot { rows.append(foot) }
@@ -375,16 +400,21 @@ struct ConversationView: View {
         return rows
     }
 
-    /// Whether the line at the end of the request says it already, or will once Kip is done.
-    private func isInFoot(_ message: ChatMessage, live: String?, worked: [String: [DatedRecord]]) -> Bool {
-        guard let run = message.run else { return false }
-        // It says it was stopped, when your Mac says how long Kip worked.
-        if message.kind == .stopped { return worked[run] != nil && store.runTimes[run]?.wasStopped == true }
-        guard !message.isBubble else { return false }
+    /// Whether the request's steps say it already, or will once Kip is done. That a reply was
+    /// stopped is said above its buttons.
+    private func isInFoot(_ message: ChatMessage, live: String?, worked: Set<String>) -> Bool {
+        guard let run = message.run, message.kind != .stopped, !message.isBubble else { return false }
         // What you decided along the way. Until Kip is done, what a card became stays where the
         // card was.
         if run == live, case .record(let record) = message.kind { return record.deed == nil }
-        return worked[run] != nil
+        return worked.contains(run)
+    }
+
+    /// For VoiceOver: nothing under the reply says that it stopped before its end.
+    private var endedWell: Bool {
+        guard let conv else { return false }
+        return store.runErrors[conv] == nil && store.limitHits[conv] == nil && store.earlyStop(in: conv) == nil
+            && store.reauthNeeded[conv] == nil && store.messages[conv]?.last?.kind != .stopped
     }
 
     /// Whether this is the last time its reminder went off.
@@ -399,13 +429,19 @@ struct ConversationView: View {
         return store.messages[conv]?.last(where: \.isScheduleCard)?.id
     }
 
-    /// A row across the whole column. Kip's boat is only on the end of the newest reply, and not
-    /// while the line at the end of the chat has it.
+    /// A row across the whole column. Only the newest reply shows its buttons, and not while Kip
+    /// works on the next one.
     private func placedRow(_ row: Row, newestFoot: String?, isLive: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            rowView(row, isNewest: row.id == newestFoot, hasBoat: row.id == newestFoot && !isLive)
+            rowView(row, isNewest: row.id == newestFoot && !isLive)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        #if os(macOS)
+        .onHover { inside in
+            guard let run = row.replyRun else { return }
+            if inside { focus.pointed = (row.id, run) } else if focus.pointed?.row == row.id { focus.pointed = nil }
+        }
+        #endif
     }
 
     /// The chat has opened, or you've taken over: from now on what's on screen stays put.
@@ -416,7 +452,7 @@ struct ConversationView: View {
     }
 
     @ViewBuilder
-    private func rowView(_ row: Row, isNewest: Bool, hasBoat: Bool) -> some View {
+    private func rowView(_ row: Row, isNewest: Bool) -> some View {
         switch row {
         case .time(let date):
             TimeHeader(date: date)
@@ -499,10 +535,11 @@ struct ConversationView: View {
                 PreviewCard(preview: card.preview, isUpdate: card.isUpdate, highlighted: found == row.id)
                     .padding(.bottom, 8)
             }
-        case .foot(let run, let records, let message, let bottomPadding):
+        case .foot(let run, let message, let bottomPadding):
             if let conv {
-                ReplyFoot(conv: conv, run: run, records: records, message: message, isNewest: isNewest, hasBoat: hasBoat)
-                    .padding(.bottom, bottomPadding)
+                ReplyFoot(conv: conv, run: run, message: message, isNewest: isNewest)
+                    // The newest one ends where the line with the boat did.
+                    .padding(.bottom, isNewest ? 4 : bottomPadding)
             }
         }
     }

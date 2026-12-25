@@ -1,51 +1,28 @@
 import KipKit
 import SwiftUI
 
-/// The line that ends one of Kip's replies: "Worked for 40 seconds · 4 steps", in plain gray,
-/// which opens the steps, and the reply's buttons. The newest reply has Kip's boat at the start
-/// of it, small: the only one in the conversation (kip#174). It finishes there what it was
-/// doing when Kip got done, then stays still (kip#212). A quick answer has nothing to say about
-/// its work, so there it's the boat and the buttons.
+/// What ends one of Kip's replies: its buttons, and nothing else (kip#231). They're what says that
+/// Kip is done, so they take the boat's place: after its nod when the job was a longer one, else
+/// at once. Only the newest reply shows them. An older one has them under your finger, or under
+/// the pointer on the Mac.
 struct ReplyFoot: View {
     @Environment(ChatStore.self) private var store
+    @Environment(ReplyFocus.self) private var focus
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let conv: String
     let run: String
-    /// What became of things Kip asked your OK for during this reply.
-    let records: [DatedRecord]
     /// The reply's last words, for its buttons. Nil when it ended without any.
     let message: ChatMessage?
+    /// The newest one, and Kip isn't working on the next.
     let isNewest: Bool
-    /// The newest one, unless the boat is at the line under it that says what Kip is doing.
-    let hasBoat: Bool
-
-    @Environment(\.dynamicTypeSize) private var textSize
-    @State private var expanded = false
 
     var body: some View {
-        let steps = store.work(in: conv, run: run)
-        let rows = WorkOutline.rows(steps, records: records)
-        // A checklist with something left on it stays within reach.
-        let plan = hasBoat ? store.visiblePlan(in: conv) : nil
         VStack(alignment: .leading, spacing: 0) {
-            if textSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 0) {
-                    summary(rows, steps: steps, plan: plan)
-                    buttons
-                }
-            } else {
-                HStack(spacing: 0) {
-                    // The words come before the empty space, so they're cut short only when needed.
-                    summary(rows, steps: steps, plan: plan)
-                        .layoutPriority(1)
-                    Spacer(minLength: 8)
-                    buttons
-                }
+            if Self.hasRow(message: message, isNewest: isNewest) {
+                row
+                    .padding(.top, 4)
             }
-            if expanded, !rows.isEmpty || plan != nil {
-                StepsDone(plan: plan, isWorking: false, rows: rows, run: run)
-                    .padding(.leading, hasBoat ? FootBoat.indent : 0)
-            }
-            SearchOffLine(conv: conv, run: run, reply: message?.text ?? "", steps: steps)
+            SearchOffLine(conv: conv, run: run, reply: message?.text ?? "", steps: store.work(in: conv, run: run))
             // A plan reached its limit here, and something else answered.
             if let note = store.planLimits[run]?.note(isOwner: store.isMacOwner) {
                 Text(note)
@@ -61,48 +38,50 @@ struct ReplyFoot: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// On iPhone and iPad an older reply keeps no room for buttons: they come when you touch and
+    /// hold its words. One without words has nothing to hold, so its button stays.
+    static func hasRow(message: ChatMessage?, isNewest: Bool) -> Bool {
+        #if os(macOS)
+        return true
+        #else
+        return isNewest || message == nil
+        #endif
+    }
+
+    private var isShown: Bool {
+        #if os(macOS)
+        isNewest || focus.pointed?.run == run || focus.steps?.run == run
+        #else
+        true
+        #endif
+    }
+
     @ViewBuilder
-    private var buttons: some View {
-        if let message {
-            ReplyActions(message: message, conv: conv, run: run, alwaysShown: isNewest)
-        }
-    }
-
-    private func summary(_ rows: [WorkOutline.Row], steps: [WorkStep], plan: AgentPlan?) -> some View {
-        HStack(spacing: FootBoat.gap) {
-            if hasBoat { FootBoat(clock: store.boats[conv]) }
-            if let words = words(rows, steps: steps, plan: plan) {
-                Button {
-                    withAnimation(.snappy) { expanded.toggle() }
-                } label: {
-                    HStack(spacing: 5) {
-                        // Never wraps: with little room, only its first part stays.
-                        ViewThatFits(in: .horizontal) {
-                            Text(words)
-                            Text(words.components(separatedBy: " \u{00B7} ").first ?? words)
-                        }
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        FootChevron(isOpen: expanded)
+    private var row: some View {
+        if isNewest, let clock = store.boats[conv], let leaves = clock.leavesAt, !reduceMotion,
+           !ProcessInfo.processInfo.isLowPowerModeEnabled {
+            TimelineView(UntilThen(end: leaves.addingTimeInterval(BoatClock.fade))) { context in
+                let boat = clock.presence(at: context.date)
+                ZStack(alignment: .leading) {
+                    buttons(shown: 1 - boat)
+                    if boat > 0 {
+                        FootBoat(clock: clock, date: context.date)
+                            .opacity(boat)
                     }
-                    .modifier(FootHeight())
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityHint(expanded ? Text("Hides the steps") : Text("Shows each step"))
             }
+        } else {
+            buttons(shown: isShown ? 1 : 0)
         }
     }
 
-    /// Nil when there's nothing to say or to open.
-    private func words(_ rows: [WorkOutline.Row], steps: [WorkStep], plan: AgentPlan?) -> String? {
-        let work = rows.isEmpty ? nil
-            : FinishedWork.text(rows: rows, steps: steps, time: store.runTimes[run]) ?? String(localized: "Thought it over")
-        let left = plan.map { String(localized: "\($0.doneCount) of \($0.steps.count) done") }
-        let parts = [work, left].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
+    private func buttons(shown: Double) -> some View {
+        ReplyActions(message: message, conv: conv, run: run)
+            .modifier(FootHeight())
+            .opacity(shown)
+            .allowsHitTesting(shown == 1)
+            .accessibilityHidden(shown < 1 && isNewest)
+            .animation(.easeInOut(duration: 0.15), value: isShown)
     }
 }
 
@@ -158,9 +137,9 @@ private struct SearchOffLine: View {
     }
 }
 
-/// The line at the end of the conversation while Kip works or waits for you, with the boat:
-/// what it's doing now, and the steps when you tap it. Once Kip is done, `ReplyFoot` takes its
-/// place under the reply.
+/// The line at the end of the conversation while Kip works, with the boat: what it's doing now,
+/// and the steps when you tap it. Once Kip is done, `ReplyFoot` takes its place under the reply,
+/// as tall as this one.
 struct LiveFoot: View {
     @Environment(ChatStore.self) private var store
     let line: LiveLine
@@ -193,7 +172,7 @@ struct LiveFoot: View {
                     .accessibilityAddTraits(.updatesFrequently)
             }
             if expanded, opens {
-                StepsDone(plan: plan, isWorking: line.state == .working, rows: rows, run: run)
+                StepsDone(plan: plan, isWorking: true, rows: rows, run: run)
                     .padding(.leading, FootBoat.indent)
             }
         }
@@ -205,7 +184,7 @@ struct LiveFoot: View {
     /// with Reduce Motion.
     @ViewBuilder
     private func words(opens: Bool) -> some View {
-        if line.state == .working, !reduceMotion, scenePhase != .background {
+        if !reduceMotion, scenePhase != .background {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
                 words(opens: opens, at: context.date)
             }
@@ -218,14 +197,7 @@ struct LiveFoot: View {
         HStack(spacing: FootBoat.gap) {
             FootBoat(clock: store.boats[conv], date: date)
             HStack(spacing: 5) {
-                if line.state == .working {
-                    LiveWorkText(text: line.words, lines: line.isKipsWords ? 2 : 1, date: date)
-                } else {
-                    Text(line.words)
-                        .font(FootText.live)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                LiveWorkText(text: line.words, lines: line.isKipsWords ? 2 : 1, date: date)
                 if let course = line.course {
                     Text("\(course.step) of \(course.count)")
                         .font(FootText.live)
@@ -242,9 +214,9 @@ struct LiveFoot: View {
     }
 }
 
-/// Kip's boat in a conversation: small. It rocks and puffs while Kip works, levels out when Kip
-/// is done or needs you, and nods after a longer job that went well (kip#212). Otherwise it's
-/// still, and always with Reduce Motion or in Low Power Mode.
+/// Kip's boat in a conversation: small, and only there while Kip works (kip#231). It rocks and
+/// puffs, and after a longer job that went well it levels out and nods before it goes (kip#212).
+/// It's still with Reduce Motion or in Low Power Mode.
 private struct FootBoat: View {
     static let size: CGFloat = 24
     static let gap: CGFloat = 8
@@ -329,7 +301,8 @@ private struct FootChevron: View {
     }
 }
 
-/// Easy to hit with a finger, and tighter for a pointer.
+/// Easy to hit with a finger, and tighter for a pointer. The same while Kip works and once it's
+/// done, so nothing moves in between.
 private struct FootHeight: ViewModifier {
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -340,8 +313,9 @@ private struct FootHeight: ViewModifier {
     }
 }
 
-/// What the line opens: Kip's checklist when it made one, and what it did.
-private struct StepsDone: View {
+/// What the line, or a finished reply's menu, opens: Kip's checklist when it made one, and what it
+/// did.
+struct StepsDone: View {
     let plan: AgentPlan?
     let isWorking: Bool
     let rows: [WorkOutline.Row]

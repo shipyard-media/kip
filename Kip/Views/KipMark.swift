@@ -1,8 +1,8 @@
 import ImageIO
 import SwiftUI
 
-/// Kip, the little toy boat, still and with nothing behind it: at the end of the newest reply in a
-/// conversation, and larger on the welcome screen (kip#174). It moves only where there's a
+/// Kip, the little toy boat, with nothing behind it: at the end of a conversation while Kip works
+/// (kip#231), and larger on the welcome screen (kip#174). It moves only where there's a
 /// reason to: while Kip works, under your finger on the welcome screen, and the first time a
 /// device pairs (kip#212). All of those start and end on this picture.
 struct KipMark: View {

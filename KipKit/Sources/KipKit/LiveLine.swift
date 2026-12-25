@@ -1,8 +1,8 @@
 import Foundation
 
-/// The line at the end of a conversation while Kip works or waits for you: what it's doing now,
-/// and which step it's on when it knows how many there are (kip#174). Once Kip is done, the line
-/// under its reply says what it did instead.
+/// The line at the end of a conversation while Kip works: what it's doing now, and which step
+/// it's on when it knows how many there are (kip#174). Once Kip is done, the reply's buttons take
+/// its place. While Kip waits for you, the card that asks says so and no line is drawn (kip#231).
 public struct LiveLine: Hashable, Sendable {
     public enum State: Hashable, Sendable {
         case working

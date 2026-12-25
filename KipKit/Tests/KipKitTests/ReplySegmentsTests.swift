@@ -41,6 +41,17 @@ final class ReplySegmentsTests: XCTestCase {
         XCTAssertEqual(ReplySegments.replyText(run: "r", in: msgs), "- one\n- two\n\nThat's all of it.")
     }
 
+    func testTheThumbsGoWithTheLastWords() {
+        let msgs: [ChatMessage] = [
+            ChatMessage(id: "1", role: .user, text: "Prompt", run: "r"),
+            ChatMessage(id: "2", role: .assistant, text: "Here it is.", run: "r", segment: 1),
+            ChatMessage(id: "3", role: .assistant, text: " ", run: "r", segment: 2),
+            ChatMessage(id: "4", role: .assistant, text: "Another", run: "r2"),
+        ]
+        XCTAssertEqual(ReplySegments.lastWords(run: "r", in: msgs)?.id, "2")
+        XCTAssertNil(ReplySegments.lastWords(run: "none", in: msgs))
+    }
+
     func testReplyTextIgnoresOtherRunsAndNonReplyRows() {
         let msgs: [ChatMessage] = [
             ChatMessage(id: "1", role: .assistant, text: "Other run", run: "r_other", segment: 1),

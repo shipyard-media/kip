@@ -4,7 +4,7 @@ import ImageIO
 import Testing
 
 /// Kip's boat shows with no tile behind it (#66), drawn from a transparent picture. These check the
-/// art itself, and that a conversation has one boat (#174). How it moves is in BoatMotionTests.
+/// art itself, and that a conversation has one boat (#174), there only while Kip works (#231). How it moves is in BoatMotionTests.
 @Suite("Kip's boat")
 struct KipBoatTests {
     static let repoRoot = URL(fileURLWithPath: #filePath)
@@ -102,7 +102,7 @@ struct KipBoatTests {
         #expect(s.hullBlue.b - s.hullBlue.r > 100, "\(name): hull blue \(s.hullBlue)")
     }
 
-    @Test("The boat is drawn at the end of the newest reply, on the welcome screen, on the empty Family page, and where a family member waits for Kip or picks a plan")
+    @Test("The boat is drawn at the end of a conversation while Kip works, on the welcome screen, on the empty Family page, and where a family member waits for Kip or picks a plan")
     func oneBoat() throws {
         let views = Self.repoRoot.appendingPathComponent("Kip")
         let files = try #require(FileManager.default.enumerator(at: views, includingPropertiesForKeys: nil))
@@ -111,6 +111,15 @@ struct KipBoatTests {
             if try String(contentsOf: file, encoding: .utf8).contains("KipMark(") { places.append(file.lastPathComponent) }
         }
         #expect(places.sorted() == ["FamilyMemberViews.swift", "FamilySection.swift", "OwnPlansSection.swift", "ReplyFoot.swift", "WelcomeView.swift"])
+    }
+
+    @Test("A finished reply keeps no boat: it's drawn for work, and only until its fade ends")
+    func noBoatOnceDone() throws {
+        let source = try String(contentsOf: Self.repoRoot.appendingPathComponent("Kip/Views/ReplyFoot.swift"), encoding: .utf8)
+        // Once for the fade, once for the line while Kip works.
+        #expect(source.components(separatedBy: "FootBoat(clock:").count - 1 == 2)
+        #expect(source.contains("if boat > 0 {"))
+        #expect(!source.contains("FinishedWork."), "the time and steps are in the three-dots menu")
     }
 
     @Test("The line with the boat never draws it inside a disabled button")
