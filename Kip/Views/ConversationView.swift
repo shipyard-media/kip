@@ -334,6 +334,7 @@ struct ConversationView: View {
             case .time: return nil
             case .message(let message, _, _, _): return message.role == .assistant ? message.run : nil
             case .preview(let card): return card.preview.run
+            case .cart(let cart): return cart.run
             case .foot(let run, _, _): return run
             }
         }
