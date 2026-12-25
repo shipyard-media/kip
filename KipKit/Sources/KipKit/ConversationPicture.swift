@@ -84,7 +84,7 @@ public struct ConversationPicture: Equatable, Sendable {
         ]),
         // Computers
         (.blue, [
-            "internaldrive", "laptopcomputer", "iphone", "chevron.left.forwardslash.chevron.right", "terminal",
+            "internaldrive", "laptopcomputer", "smartphone", "chevron.left.forwardslash.chevron.right", "terminal",
             "ladybug", "wifi", "lock", "server.rack", "cpu", "sparkles", "globe", "link", "printer",
             "puzzlepiece.extension",
         ]),
@@ -129,7 +129,7 @@ public struct ConversationPicture: Equatable, Sendable {
 
     /// What an earlier version could pick, for a conversation that still has it.
     static let earlier: [(Tint, [String])] = [
-        (.blue, ["desktopcomputer"]),
+        (.blue, ["desktopcomputer", "iphone"]),
         (.purple, ["pencil", "x.squareroot"]),
     ]
 }

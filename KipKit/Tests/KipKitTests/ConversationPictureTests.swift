@@ -48,6 +48,7 @@ final class ConversationPictureTests: XCTestCase {
         XCTAssertEqual(Set(names).count, 132)
         XCTAssertEqual(ConversationPicture.tints["airplane"], .teal)
         XCTAssertEqual(ConversationPicture.tints["desktopcomputer"], .blue, "from an earlier version")
+        XCTAssertFalse(names.contains("iphone"), "Apple keeps it for its own")
     }
 
     #if canImport(AppKit)
