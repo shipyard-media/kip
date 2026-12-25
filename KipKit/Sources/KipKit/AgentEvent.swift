@@ -76,8 +76,8 @@ public enum AgentEvent: Sendable, Equatable {
     /// A conversation got a new name (yours, or the agent's suggestion), on this device or
     /// another one. `title` nil goes back to the first message.
     case conversationRenamed(conv: String, title: String?, renamed: Bool)
-    /// The Mac picked a symbol for what the conversation is about.
-    case conversationSymbol(conv: String, symbol: String)
+    /// The Mac picked a symbol for what the conversation is about. nil: nothing fits.
+    case conversationSymbol(conv: String, symbol: String?)
     /// A conversation was deleted, here or on another device.
     case conversationDeleted(String)
     /// The list's order changed, top first.
@@ -337,8 +337,7 @@ public enum AgentEvent: Sendable, Equatable {
             case "renamed", "titled":
                 return .conversationRenamed(conv: conv, title: raw.title, renamed: raw.renamed ?? false)
             case "symbol":
-                guard let symbol = raw.symbol else { return nil }
-                return .conversationSymbol(conv: conv, symbol: symbol)
+                return .conversationSymbol(conv: conv, symbol: raw.symbol)
             case "deleted":
                 return .conversationDeleted(conv)
             default:

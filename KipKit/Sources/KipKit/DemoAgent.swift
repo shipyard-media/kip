@@ -231,7 +231,7 @@ public struct DemoAgent: AgentService {
             ConversationSummary(id: Self.page, title: "Green title for my page", runs: 4, updated: Self.ago(17)),
             ConversationSummary(id: Self.dentist, title: "Find a time for the dentist next week", runs: 1, updated: Self.ago(60 * 5), symbol: "stethoscope"),
             ConversationSummary(id: Self.story, title: "A bedtime story about a lighthouse", runs: 1, updated: Self.ago(60 * 22)),
-            ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26), symbol: "mountain.2"),
+            ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26), symbol: "tent"),
         ]
         if let requests = Self.longChatRequests {
             list.append(ConversationSummary(id: Self.long, title: "Sort out the kitchen", runs: requests, updated: Self.ago(2)))

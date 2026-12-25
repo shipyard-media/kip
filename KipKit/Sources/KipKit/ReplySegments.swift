@@ -19,18 +19,6 @@ public enum ReplySegments {
         message.role == .assistant && message.kind == .message && message.attachments.isEmpty
     }
 
-    /// A conversation without the lines that only said what Kip was about to do, for every
-    /// request that has an answer by now (kip#225). The answer takes the line's place as it
-    /// starts to come in; without one, the line stays.
-    public static func withoutAnsweredOpenings(_ messages: [ChatMessage]) -> [ChatMessage] {
-        guard messages.contains(where: \.isOpening) else { return messages }
-        let answered = Set(messages.filter { isReplyText($0) && !$0.isOpening && !isBlank($0) }.compactMap(\.run))
-        return messages.filter { message in
-            guard message.isOpening, let run = message.run else { return true }
-            return !answered.contains(run)
-        }
-    }
-
     private static func isBlank(_ message: ChatMessage) -> Bool {
         message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -50,12 +38,17 @@ public enum ReplySegments {
         return message.role == .assistant ? 16 : 10
     }
 
-    /// A run's assistant reply text (text segments only, excluding notify notes and file
-    /// captions), oldest first, joined with "\n\n". Works for live segments, older planloopd
-    /// replies, and history rows (`segment == nil`).
+    /// The last thing Kip said for a request: the one its thumbs are kept with.
+    public static func lastWords(run: String, in messages: [ChatMessage]) -> ChatMessage? {
+        messages.last { $0.run == run && isReplyText($0) && !isBlank($0) }
+    }
+
+    /// A run's answer as text, for Copy: what the chat shows of it, without notes, file captions
+    /// and what Kip said on the way. Works for live segments, older planloopd replies, and
+    /// history rows (`segment == nil`).
     public static func replyText(run: String, in messages: [ChatMessage]) -> String {
-        withoutAnsweredOpenings(messages.filter { $0.run == run && isReplyText($0) && !isBlank($0) })
-            .map(\.text)
+        ReplyTurn.shown(messages.filter { $0.run == run && isReplyText($0) && !isBlank($0) }, live: nil)
+            .map { ReplyDocument.find(in: $0.text)?.document.whole ?? $0.text }
             .joined(separator: "\n\n")
     }
 }

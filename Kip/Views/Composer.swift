@@ -252,18 +252,67 @@ private struct FieldBackground: ViewModifier {
     }
 }
 
-/// Before Liquid Glass, the composer sits on a bar like a toolbar's; with it, the scroll view's
-/// edge effect does that job.
+/// The bar the field and + sit on. It's solid, so nothing in the conversation can be read
+/// through it or through the glass of the field (kip#229).
 private struct BarBackground: ViewModifier {
     func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26, macOS 26, *) {
-            content
+        #if os(macOS)
+        // Before Liquid Glass the Mac has a bar like a toolbar's, which nothing shows through.
+        if #available(macOS 26, *) {
+            solid(content)
         } else {
             content.background(.bar)
         }
         #else
-        content.background(.bar)
+        solid(content)
         #endif
     }
+
+    private func solid(_ content: Content) -> some View {
+        content
+            .background(.background)
+            .overlay(alignment: .top) { Divider() }
+    }
+}
+
+extension View {
+    /// A solid bar behind an iPhone's title and buttons, which have none of their own on iOS 26:
+    /// the conversation passes behind it. The Mac's title bar has one already.
+    func solidTitleBar() -> some View { modifier(SolidTitleBar()) }
+}
+
+private struct SolidTitleBar: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        plain(content)
+            // No height of its own: what's drawn is its background, up to the top of the screen.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Color.clear
+                    .frame(height: 0)
+                    .frame(maxWidth: .infinity)
+                    .background(.background, ignoresSafeAreaEdges: .top)
+                    .overlay(alignment: .bottom) { Divider() }
+            }
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(.background, for: .navigationBar)
+        #else
+        content
+        #endif
+    }
+
+    #if os(iOS)
+    /// Without the system's own blur at the edges, which lets the words shine through.
+    @ViewBuilder
+    private func plain(_ content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, *) {
+            content.scrollEdgeEffectHidden(true, for: .all)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+    #endif
 }

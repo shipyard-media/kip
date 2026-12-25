@@ -31,13 +31,25 @@ final class ReplySegmentsTests: XCTestCase {
         XCTAssertEqual(ReplySegments.bottomPadding(after: u2, next: nil, groupedWithNext: false), 10)
     }
 
-    func testReplyTextJoinsMultipleSegments() {
+    func testReplyTextIsWhatTheChatShows() {
         let msgs: [ChatMessage] = [
             ChatMessage(id: "1", role: .user, text: "Prompt", run: "r"),
-            ChatMessage(id: "2", role: .assistant, text: "Part one", run: "r", segment: 1),
-            ChatMessage(id: "3", role: .assistant, text: "Part two", run: "r", segment: 2),
+            ChatMessage(id: "2", role: .assistant, text: "I'll look at it.", run: "r", segment: 1),
+            ChatMessage(id: "3", role: .assistant, text: "- one\n- two", run: "r", segment: 2),
+            ChatMessage(id: "4", role: .assistant, text: "That's all of it.", run: "r", segment: 3),
         ]
-        XCTAssertEqual(ReplySegments.replyText(run: "r", in: msgs), "Part one\n\nPart two")
+        XCTAssertEqual(ReplySegments.replyText(run: "r", in: msgs), "- one\n- two\n\nThat's all of it.")
+    }
+
+    func testTheThumbsGoWithTheLastWords() {
+        let msgs: [ChatMessage] = [
+            ChatMessage(id: "1", role: .user, text: "Prompt", run: "r"),
+            ChatMessage(id: "2", role: .assistant, text: "Here it is.", run: "r", segment: 1),
+            ChatMessage(id: "3", role: .assistant, text: " ", run: "r", segment: 2),
+            ChatMessage(id: "4", role: .assistant, text: "Another", run: "r2"),
+        ]
+        XCTAssertEqual(ReplySegments.lastWords(run: "r", in: msgs)?.id, "2")
+        XCTAssertNil(ReplySegments.lastWords(run: "none", in: msgs))
     }
 
     func testReplyTextIgnoresOtherRunsAndNonReplyRows() {
@@ -46,10 +58,10 @@ final class ReplySegmentsTests: XCTestCase {
             ChatMessage(id: "2", role: .assistant, text: "Mid-run note", run: "r", kind: .note),
             ChatMessage(id: "3", role: .assistant, text: "Here's the screenshot", run: "r", attachments: [sampleAttachment]),
             ChatMessage(id: "4", role: .assistant, text: "Question?", run: "r", kind: .question),
-            ChatMessage(id: "5", role: .assistant, text: "Part one", run: "r", segment: 1),
+            ChatMessage(id: "5", role: .assistant, text: "- Part one", run: "r", segment: 1),
             ChatMessage(id: "6", role: .assistant, text: "Part two", run: "r", segment: 2),
         ]
-        XCTAssertEqual(ReplySegments.replyText(run: "r", in: msgs), "Part one\n\nPart two")
+        XCTAssertEqual(ReplySegments.replyText(run: "r", in: msgs), "- Part one\n\nPart two")
     }
 
     func testReplyTextIgnoresEmptySegments() {
@@ -62,18 +74,18 @@ final class ReplySegmentsTests: XCTestCase {
 
     func testReplyTextKeepsOrder() {
         let msgs: [ChatMessage] = [
-            ChatMessage(id: "1", role: .assistant, text: "B", run: "r", segment: 2),
-            ChatMessage(id: "2", role: .assistant, text: "A", run: "r", segment: 1),
+            ChatMessage(id: "1", role: .assistant, text: "- B", run: "r", segment: 2),
+            ChatMessage(id: "2", role: .assistant, text: "- A", run: "r", segment: 1),
         ]
-        XCTAssertEqual(ReplySegments.replyText(run: "r", in: msgs), "B\n\nA")
+        XCTAssertEqual(ReplySegments.replyText(run: "r", in: msgs), "- B\n\n- A")
     }
 
     func testReplyTextWorksForHistoryAndOlderPlanloopdWithoutSegments() {
         let msgs: [ChatMessage] = [
-            ChatMessage(id: "c#1", role: .assistant, text: "One", run: "r"),
+            ChatMessage(id: "c#1", role: .assistant, text: "- One", run: "r"),
             ChatMessage(id: "c#2", role: .assistant, text: "Two", run: "r"),
         ]
-        XCTAssertEqual(ReplySegments.replyText(run: "r", in: msgs), "One\n\nTwo")
+        XCTAssertEqual(ReplySegments.replyText(run: "r", in: msgs), "- One\n\nTwo")
     }
 
     // A page Kip made shows right after the run's last reply, below the words about it, not
@@ -92,27 +104,5 @@ final class ReplySegmentsTests: XCTestCase {
         XCTAssertNil(anchors[1])
         XCTAssertEqual(anchors[4], "r2", "the changed page under the newest reply, not a Stopped line")
         XCTAssertEqual(anchors.count, 2)
-    }
-
-    /// kip#225: "I'll look into that" goes once the answer is there, and stays without one.
-    func testTheLineBeforeTheWorkGoesOnceThereIsAnAnswer() {
-        func message(_ id: String, _ text: String, run: String = "r", kind: ChatMessage.Kind = .message, opening: Bool = false) -> ChatMessage {
-            var m = ChatMessage(id: id, role: .assistant, text: text, run: run, kind: kind)
-            m.isOpening = opening
-            return m
-        }
-        let you = ChatMessage(id: "you", role: .user, text: "Which one?", run: "r")
-        let line = message("line", "I'll look into that online.", opening: true)
-        let left = { (messages: [ChatMessage]) in ReplySegments.withoutAnsweredOpenings(messages).map(\.id) }
-
-        XCTAssertEqual(left([you, line]), ["you", "line"])
-        XCTAssertEqual(left([you, line, message("a", " ")]), ["you", "line", "a"])
-        XCTAssertEqual(left([you, line, message("a", "The red one.")]), ["you", "a"])
-        // Another request's answer, or a note on the way, isn't the answer.
-        XCTAssertEqual(left([you, line, message("n", "Still looking", kind: .note), message("b", "Hi", run: "r2")]), ["you", "line", "n", "b"])
-        // An agent can send the line as a note.
-        XCTAssertEqual(left([message("n", "I'll look into that.", kind: .note, opening: true), message("a", "The red one.")]), ["a"])
-        XCTAssertEqual(ReplySegments.replyText(run: "r", in: [you, line, message("a", "The red one.")]), "The red one.")
-        XCTAssertEqual(ReplySegments.replyText(run: "r", in: [you, line]), "I'll look into that online.")
     }
 }

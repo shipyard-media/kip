@@ -73,6 +73,29 @@ struct BoatMotionTests {
         }
     }
 
+    @Test("The buttons take its place after the nod, or at once when there's none")
+    func givesWay() {
+        var long = BoatClock(workingSince: start)
+        #expect(long.leavesAt == nil && long.presence(at: at(9)) == 1)
+        long.finish(well: true, at: at(10))
+        #expect(long.leavesAt == long.restsAt)
+        #expect(long.presence(at: at(11.4)) == 1)
+        #expect(long.presence(at: at(11.75)) == 0)
+        for (well, seconds) in [(true, 4.0), (false, 60.0)] {
+            var clock = BoatClock(workingSince: start)
+            clock.finish(well: well, at: at(seconds))
+            #expect(clock.leavesAt == at(seconds))
+            #expect(clock.presence(at: at(seconds)) == 1)
+            #expect((0.4...0.6).contains(clock.presence(at: at(seconds + 0.1))))
+            #expect(clock.presence(at: at(seconds + 0.21)) == 0)
+        }
+        // An answer to what it asked brings it back.
+        var asked = BoatClock(workingSince: start)
+        asked.pause(at: at(3))
+        asked.work(at: at(20))
+        #expect(asked.presence(at: at(20)) == 1)
+    }
+
     @Test("The time before it had to ask counts, and an answer starts it rocking again")
     func goesOnAfterAsking() {
         var clock = BoatClock(workingSince: start)

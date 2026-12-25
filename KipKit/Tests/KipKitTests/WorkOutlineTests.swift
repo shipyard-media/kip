@@ -133,6 +133,22 @@ final class WorkOutlineTests: XCTestCase {
         XCTAssertEqual(FinishedWork.duration(59.7), "1 minute")
     }
 
+    // MARK: The reply's menu
+
+    func testTheMenuSaysTheTimeOfAQuickAnswerToo() {
+        func title(_ steps: [WorkStep], state: String = "success", seconds: Double? = 8, plan: AgentPlan? = nil) -> String? {
+            FinishedWork.menuTitle(rows: WorkOutline.rows(steps), steps: steps,
+                                   time: seconds.map { RunTime(run: "r", state: state, seconds: $0) }, plan: plan)
+        }
+        XCTAssertEqual(title([tool("1", "exeat.read")]), "Worked for 8 seconds, 1 step")
+        XCTAssertEqual(title([]), "Worked for 8 seconds")
+        XCTAssertEqual(title([], state: "cancelled", seconds: 3), "Stopped after 3 seconds")
+        XCTAssertNil(title([], seconds: nil), "nothing is known about it")
+        let plan = AgentPlan(steps: [.init(id: "1", text: "One", state: .done), .init(id: "2", text: "Two", state: .active)])
+        XCTAssertEqual(title([tool("1", "exeat.read")], plan: plan), "Worked for 8 seconds, 1 step, 1 of 2 done")
+        XCTAssertEqual(title([], seconds: nil, plan: plan), "1 of 2 done")
+    }
+
     // MARK: What the agent sends
 
     func testHistoryCarriesTheStepsAndHowLongTheyTook() throws {

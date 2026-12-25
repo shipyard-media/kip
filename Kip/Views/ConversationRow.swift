@@ -4,9 +4,9 @@ import AppKit
 import KipKit
 import SwiftUI
 
-/// One conversation in the sidebar, on one line: a picture of what it's about, its name, and
-/// when it was last used. While Kip works in it the picture is a spinner, and a second line
-/// says what Kip is doing; when it waits for you, the second line says for what.
+/// One conversation in the list: a picture of what it's about, its name with when it was last
+/// used, and one gray line with the last thing said. While Kip works in it the picture is a
+/// spinner and the line says what Kip is doing; when it waits for you, the line says for what.
 struct ConversationRow: View {
     @Environment(ChatStore.self) private var store
     let conversation: ConversationSummary
@@ -28,32 +28,33 @@ struct ConversationRow: View {
                     .frame(width: RowMetrics.tile, height: RowMetrics.tile)
                     .accessibilityHidden(true)
             } else {
-                ConversationIcon(conversation: conversation.id, symbol: conversation.symbol,
-                                 selected: selected)
+                ConversationIcon(conversation: conversation.id, symbol: conversation.symbol, selected: selected)
             }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(store.title(of: conversation.id))
-                    .lineLimit(1)
-                if let status = statusLine(waiting: waiting, working: working) {
-                    Text(status)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(store.title(of: conversation.id))
+                        .fontWeight(.medium)
                         .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if !waiting.isEmpty {
+                        Circle()
+                            .fill(Color("Sunset"))
+                            .frame(width: 9, height: 9)
+                            .accessibilityLabel(Text("Needs your approval"))
+                    } else if !working, let date = conversation.updated {
+                        Text(RelativeDay.string(for: date))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    }
                 }
-            }
-            // The separator starts where the text does, as in Messages.
-            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-            Spacer(minLength: 6)
-            if !waiting.isEmpty {
-                Circle()
-                    .fill(Color("Sunset"))
-                    .frame(width: 9, height: 9)
-                    .accessibilityLabel(Text("Needs your approval"))
-            } else if !working, let date = conversation.updated {
-                Text(RelativeDay.string(for: date))
+                // A space keeps the row's height until the conversation has loaded.
+                Text(statusLine(waiting: waiting, working: working) ?? lastSaid ?? " ")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .monospacedDigit()
+                    .lineLimit(1)
             }
         }
         .padding(.vertical, RowMetrics.inset)
@@ -81,7 +82,14 @@ struct ConversationRow: View {
     static let hoverCornerRadius: CGFloat = 6
     #endif
 
-    /// What waits for you, else what Kip is doing. Nothing otherwise: the name says enough.
+    /// Kept for every row, so a word coming in anywhere doesn't work them all out again.
+    private static let lastSaid = LastSaid()
+
+    private var lastSaid: String? {
+        Self.lastSaid.line(for: conversation.id, in: store.messages[conversation.id] ?? [])
+    }
+
+    /// What waits for you, else what Kip is doing. nil: the last thing said shows.
     private func statusLine(waiting: [Approval], working: Bool) -> String? {
         if let first = waiting.first {
             let what = first.title
@@ -102,14 +110,17 @@ struct StackRow: View {
 
     var body: some View {
         HStack(spacing: RowMetrics.spacing) {
-            RowTile { Image(systemName: "square.stack") }
-            Text(title)
-                .lineLimit(1)
-            Spacer(minLength: 6)
-            Text(count, format: .number)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            RowTile(tint: .blue) { Image(systemName: "square.stack") }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                Text("\(count) chats")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
         }
         .padding(.vertical, RowMetrics.inset)
         .padding(.horizontal, 2)
@@ -118,94 +129,110 @@ struct StackRow: View {
     }
 }
 
-/// A small picture of what a conversation is about: the page or photo Kip made in it, or a
-/// symbol for a reminder, work on files or the subject of a plain chat.
+/// A small picture of what a conversation is about: the page or photo Kip made in it, cropped
+/// close, or a symbol for its subject in that subject's color.
 private struct ConversationIcon: View {
     @Environment(ChatStore.self) private var store
     let conversation: String
     let symbol: String?
-    /// The selection has a color of its own, so the symbol leaves its color out there.
     let selected: Bool
 
-    @State private var picture: Image?
+    @State private var crop: Image?
 
     var body: some View {
-        let kind = ConversationKind.of(messages: store.messages[conversation] ?? [],
-                                       previews: store.previews[conversation] ?? [],
-                                       work: store.work[conversation] ?? [],
-                                       symbol: symbol)
-        RowTile(tint: selected ? nil : kind.subject?.color) {
-            if case .made = kind, let picture {
-                picture
+        let picture = ConversationPicture.of(messages: store.messages[conversation] ?? [],
+                                             previews: store.previews[conversation] ?? [],
+                                             work: store.work[conversation] ?? [],
+                                             symbol: symbol)
+        RowTile(tint: picture.tint, selected: selected) {
+            if picture.preview != nil, let crop {
+                crop
                     .resizable()
                     .aspectRatio(contentMode: .fill)
             } else {
-                Image(systemName: kind.symbol)
+                Image(systemName: picture.symbol)
             }
         }
         .accessibilityHidden(true)
         // Tries again once the Mac is back, like the card in the conversation.
-        .task(id: "\(preview(of: kind)?.id ?? "")|\(store.isConnected)") {
-            guard let preview = preview(of: kind) else {
-                picture = nil
+        .task(id: "\(picture.preview?.id ?? "")|\(store.isConnected)") {
+            guard let preview = picture.preview, let data = await store.picture(for: preview) else {
+                crop = nil
                 return
             }
-            if let data = await store.picture(for: preview) {
-                picture = PreviewCard.image(data)
-            } else {
-                picture = nil
-            }
+            crop = await TileCrops.shared.picture(for: "\(conversation)|\(preview.id)", data: data,
+                                                  isPage: preview.kind != .image)
         }
-    }
-
-    private func preview(of kind: ConversationKind) -> AgentPreview? {
-        guard case .made(let preview) = kind else { return nil }
-        return preview
     }
 }
 
-private extension ConversationKind.Subject {
-    /// Soft in light and dark, and dark or light enough on its own tint to read at a glance.
+/// The crops made so far, so a row that scrolls back in has its picture at once.
+@MainActor
+private final class TileCrops {
+    static let shared = TileCrops()
+    private var made: [String: Data] = [:]
+
+    func picture(for key: String, data: Data, isPage: Bool) async -> Image? {
+        if let known = made[key] { return PreviewCard.image(known) }
+        let crop = await Task.detached(priority: .utility) { TileCrop.picture(from: data, isPage: isPage) }.value
+        guard let crop else { return PreviewCard.image(data) }
+        made[key] = crop
+        return PreviewCard.image(crop)
+    }
+}
+
+private extension ConversationPicture.Tint {
+    /// Dark or light enough on its own tint to read at a glance, in light and dark.
     var color: Color {
         switch self {
-        case .food: return Color("SubjectFood")
-        case .travel: return Color("SubjectTravel")
-        case .health: return Color("SubjectHealth")
-        case .work: return Color("SubjectWork")
-        case .home: return Color("SubjectHome")
+        case .orange: return Color("SubjectOrange")
+        case .green: return Color("SubjectGreen")
+        case .blue: return Color("SubjectBlue")
+        case .pink: return Color("SubjectPink")
+        case .teal: return Color("SubjectTeal")
+        case .purple: return Color("SubjectPurple")
         }
     }
 }
 
 /// The rounded square a row's picture or symbol sits in.
 private struct RowTile<Content: View>: View {
-    /// Gray without one.
-    var tint: Color?
+    let tint: ConversationPicture.Tint
+    var selected = false
     @ViewBuilder var content: Content
 
     var body: some View {
         content
             .font(.system(size: RowMetrics.symbol))
-            .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+            .foregroundStyle(plain ? AnyShapeStyle(.primary) : AnyShapeStyle(tint.color))
             .frame(width: RowMetrics.tile, height: RowMetrics.tile)
-            .background(tint?.opacity(0.14) ?? Color.primary.opacity(0.06))
+            .background(plain ? Color.primary.opacity(0.12) : tint.color.opacity(0.14))
             .clipShape(RoundedRectangle(cornerRadius: RowMetrics.tile * 0.25, style: .continuous))
             .accessibilityHidden(true)
     }
+
+    /// On the Mac the selection has a color of its own, which a colored symbol would clash with.
+    private var plain: Bool {
+        #if os(macOS)
+        selected
+        #else
+        false
+        #endif
+    }
 }
 
-/// Row sizes: compact for the pointer on the Mac, a full touch target on iPhone and iPad.
+/// Row sizes: compact for the pointer on the Mac; about 60 points a row on iPhone and iPad.
 private enum RowMetrics {
     #if os(macOS)
-    static let tile: CGFloat = 26
-    static let symbol: CGFloat = 12
-    static let inset: CGFloat = 4
-    static let spacing: CGFloat = 9
-    #else
-    static let tile: CGFloat = 34
+    static let tile: CGFloat = 32
     static let symbol: CGFloat = 15
     static let inset: CGFloat = 5
-    static let spacing: CGFloat = 11
+    static let spacing: CGFloat = 9
+    #else
+    static let tile: CGFloat = 42
+    static let symbol: CGFloat = 19
+    static let inset: CGFloat = 9
+    static let spacing: CGFloat = 12
     #endif
 }
 

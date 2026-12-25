@@ -6,50 +6,47 @@ import SwiftUI
 /// so it reads like Notes rather than a terminal.
 struct RichText: View {
     let blocks: [MarkdownBlock]
-    /// Only as wide as its words, with this much free space beside it that a table or code may
-    /// use. nil: the whole width.
-    var reach: CGFloat?
+    /// Only as wide as its words, as in a bubble. Otherwise the whole width.
+    var hugs = false
+    /// Laid out to read at length: larger headings, and more room between the lines.
+    var isDocument = false
 
-    init(text: String) { blocks = Markdown.blocks(text) }
-    init(blocks: [MarkdownBlock], reach: CGFloat? = nil) {
+    init(text: String, isDocument: Bool = false) {
+        blocks = Markdown.blocks(text)
+        self.isDocument = isDocument
+    }
+
+    init(blocks: [MarkdownBlock], hugs: Bool = false) {
         self.blocks = blocks
-        self.reach = reach
+        self.hugs = hugs
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: isDocument ? 14 : 10) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                BlockView(block: block, isFirst: index == 0)
-                    .padding(.trailing, block.isWide ? -(reach ?? 0) : 0)
+                BlockView(block: block, isFirst: index == 0, isDocument: isDocument)
             }
         }
-        .frame(maxWidth: reach == nil ? .infinity : nil, alignment: .leading)
+        .lineSpacing(isDocument ? 4 : 0)
+        .frame(maxWidth: hugs ? nil : .infinity, alignment: .leading)
     }
 
     /// Bold, italics, code and links; line breaks kept as written.
     static func inline(_ text: String) -> AttributedString { Markdown.inline(text) }
 }
 
-private extension MarkdownBlock {
-    /// Scrolls sideways when it doesn't fit, so it takes what room there is.
-    var isWide: Bool {
-        switch self {
-        case .table, .code: true
-        default: false
-        }
-    }
-}
-
 private struct BlockView: View {
     let block: MarkdownBlock
     let isFirst: Bool
+    let isDocument: Bool
+    @ScaledMetric(relativeTo: .title3) private var documentHeading: CGFloat = 20
 
     var body: some View {
         switch block {
         case .heading(let level, let text):
             Text(RichText.inline(text))
                 .font(font(for: level))
-                .padding(.top, isFirst ? 0 : 6)
+                .padding(.top, isFirst ? 0 : isDocument ? 12 : 6)
                 .accessibilityAddTraits(.isHeader)
         case .paragraph(let text):
             Text(RichText.inline(text))
@@ -66,9 +63,9 @@ private struct BlockView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         case .code(let language, let text):
-            CodeBlock(language: language, code: text)
+            CodeCard(language: language, code: text)
         case .table(let header, let rows, let alignments):
-            TableBlock(header: header, rows: rows, alignments: alignments)
+            TableCard(header: header, rows: rows, alignments: alignments)
         case .rule:
             Divider()
                 .padding(.vertical, 4)
@@ -76,6 +73,7 @@ private struct BlockView: View {
     }
 
     private func font(for level: Int) -> Font {
+        if isDocument, level < 3 { return .system(size: documentHeading, weight: .semibold) }
         switch level {
         case 1: return .title2.weight(.bold)
         case 2: return .title3.weight(.semibold)
@@ -124,7 +122,7 @@ private struct ListBlock: View {
 }
 
 /// The one place Kip shows a fixed-width font: code the agent wrote, with a Copy button.
-private struct CodeBlock: View {
+struct CodeCard: View {
     let language: String?
     let code: String
     @State private var copied = false
@@ -153,7 +151,7 @@ private struct CodeBlock: View {
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.top, 8)
             .padding(.bottom, 4)
 
@@ -161,61 +159,18 @@ private struct CodeBlock: View {
                 Text(code)
                     .font(.callout.monospaced())
                     .fixedSize(horizontal: true, vertical: true)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 14)
                     .padding(.bottom, 10)
                     #if os(macOS)
                     .textSelection(.enabled)
                     #endif
             }
         }
-        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(.separator, lineWidth: 0.5)
+        }
         .accessibilityElement(children: .contain)
-    }
-}
-
-/// A table as a grid that scrolls sideways when it's wider than the reply.
-private struct TableBlock: View {
-    let header: [String]
-    let rows: [[String]]
-    let alignments: [MarkdownAlignment]
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
-                GridRow {
-                    ForEach(header.indices, id: \.self) { column in
-                        cell(header[column], column: column)
-                            .font(.subheadline.weight(.semibold))
-                    }
-                }
-                Divider()
-                ForEach(rows.indices, id: \.self) { row in
-                    GridRow {
-                        ForEach(header.indices, id: \.self) { column in
-                            cell(column < rows[row].count ? rows[row][column] : "", column: column)
-                                .font(.subheadline)
-                        }
-                    }
-                    if row < rows.count - 1 {
-                        Divider().opacity(0.5)
-                    }
-                }
-            }
-            .padding(12)
-        }
-        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-
-    private func cell(_ text: String, column: Int) -> some View {
-        let alignment: HorizontalAlignment
-        switch column < alignments.count ? alignments[column] : .leading {
-        case .leading: alignment = .leading
-        case .center: alignment = .center
-        case .trailing: alignment = .trailing
-        }
-        return Text(RichText.inline(text))
-            .frame(maxWidth: 280, alignment: Alignment(horizontal: alignment, vertical: .center))
-            .fixedSize(horizontal: false, vertical: true)
-            .gridColumnAlignment(alignment)
     }
 }

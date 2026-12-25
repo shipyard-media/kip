@@ -10,6 +10,11 @@ struct SidebarView: View {
     @Environment(\.openSettings) private var openSettings
     #else
     @Environment(\.horizontalSizeClass) private var sizeClass
+    /// On from Edit List in a row's menu, with Done at the top.
+    @State private var editMode = EditMode.inactive
+    /// It's been reconnecting for a few seconds. Every opening does for a moment, which is
+    /// nothing to say.
+    @State private var stillReconnecting = false
     #endif
     @Environment(AwayWatch.self) private var watch
     @State private var tab = SidebarTab.chats
@@ -20,8 +25,8 @@ struct SidebarView: View {
     @State private var openStacks: Set<String> = []
 
     var body: some View {
-        // The list and the profile bar share the sidebar as two separate rows, so the list
-        // ends where the bar begins and conversations never scroll behind it.
+        // On the Mac the list and the profile bar share the sidebar as two separate rows, so the
+        // list ends where the bar begins and conversations never scroll behind it.
         VStack(spacing: 0) {
             if showsTabs {
                 Picker("Show", selection: $tab) {
@@ -33,7 +38,9 @@ struct SidebarView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
             }
-            #if os(macOS)
+            #if os(iOS)
+            if let trouble = connectionTrouble { NotConnectedLine(words: trouble) }
+            #else
             // On the Mac, New Message shows above the list, not as a section inserted into it:
             // inserting one moved every row below it, and a row that changed while it moved
             // (a reply arriving) could be left behind as a ghost (kip#170).
@@ -63,25 +70,39 @@ struct SidebarView: View {
             .navigationTitle("Kip")
             #endif
             .searchable(text: $search, prompt: "Search")
+            #if os(macOS)
             Divider()
             ProfileFooter()
+            #endif
         }
+        #if os(iOS)
+        .task(id: store.connection == .connecting) {
+            stillReconnecting = false
+            guard store.connection == .connecting else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            stillReconnecting = true
+        }
+        // Nothing left to edit in the other tab or once the list is empty.
+        .onChange(of: tab) { editMode = .inactive }
+        .onChange(of: store.conversations.isEmpty) { editMode = .inactive }
+        #endif
         .toolbar {
             #if os(iOS)
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Settings", systemImage: "gearshape") { navigator.showingSettings = true }
-            }
-            if !store.conversations.isEmpty, !showsTabs || tab == .chats {
-                // Edit shows the handles for putting pinned conversations in your own order.
-                ToolbarItem(placement: .topBarLeading) {
-                    EditButton()
+            ToolbarItem(placement: .topBarLeading) { ProfileButton() }
+            ToolbarItem(placement: .primaryAction) {
+                if editMode.isEditing {
+                    Button("Done") { withAnimation { editMode = .inactive } }
+                } else {
+                    Button("New Chat", systemImage: "square.and.pencil") { navigator.newMessage() }
+                        .disabled(!store.isSetUp)
                 }
             }
-            #endif
+            #else
             ToolbarItem(placement: .primaryAction) {
                 Button("New Message", systemImage: "square.and.pencil") { navigator.newMessage() }
                     .disabled(!store.isSetUp)
             }
+            #endif
         }
         .refreshable { await store.refresh() }
     }
@@ -116,6 +137,8 @@ struct SidebarView: View {
                         }
                         #if os(macOS)
                         .badge(store.pendingApprovals.count)
+                        #else
+                        .listRowSeparator(.hidden)
                         #endif
                     }
                 }
@@ -127,6 +150,7 @@ struct SidebarView: View {
                             Label("New Message", systemImage: "square.and.pencil")
                                 .padding(.vertical, 4)
                         }
+                        .listRowSeparator(.hidden)
                     }
                 }
                 #endif
@@ -158,7 +182,16 @@ struct SidebarView: View {
                             #endif
                         } header: {
                             Text(section.kind.title)
+                                #if os(iOS)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                // Close to the first row under it, and away from the one above.
+                                .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 0, trailing: 16))
+                                #endif
                         }
+                        #if os(iOS)
+                        .listSectionSeparator(.hidden)
+                        #endif
                     }
                 }
             }
@@ -177,6 +210,8 @@ struct SidebarView: View {
             .transaction(value: sections) { $0.animation = nil }
             #else
             .listStyle(.plain)
+            .environment(\.defaultMinListHeaderHeight, 0)
+            .environment(\.editMode, $editMode)
             #endif
             .overlay {
                 #if os(iOS)
@@ -215,11 +250,22 @@ struct SidebarView: View {
     }
 
     #if os(iOS)
+    /// What to say while the Mac isn't there. Nothing while it is, or before pairing, when the
+    /// list asks for that itself.
+    private var connectionTrouble: String? {
+        let status = ProfileStatus(connection: store.connection, isMac: false)
+        switch status {
+        case .offline: return ProfileSummary.statusWords(status)
+        case .connecting: return stillReconnecting ? ProfileSummary.statusWords(status) : nil
+        case .thisMac, .connected, .notSetUp: return nil
+        }
+    }
+
     private var listTitle: String {
         // agentName: wire to Named Agents (#29) when it lands; optional, nil-safe.
         switch HeaderTitle.list(isSetUp: store.isSetUp, agentName: nil) {
         case .none: ""
-        case .conversations: String(localized: "Conversations")
+        case .conversations: String(localized: "Chats")
         case .agent(let name): name
         }
     }
@@ -243,6 +289,10 @@ struct SidebarView: View {
             } label: {
                 StackRow(title: title, count: conversations.count)
             }
+            #if os(iOS)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
+            #endif
         }
     }
 
@@ -252,11 +302,22 @@ struct SidebarView: View {
                             selected: navigator.selection == .conversation(conversation.id),
                             demoHovered: conversation.id == demoHoveredID)
         }
+        #if os(iOS)
+        .navigationLinkIndicatorVisibility(.hidden)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
+        #endif
         .contextMenu {
             pinButton(conversation)
             Button("Rename…", systemImage: "pencil") {
                 navigator.rename(conversation.id, in: store)
             }
+            #if os(iOS)
+            // Handles for your pinned conversations' order, and a delete button on each row.
+            if !isSearching {
+                Button("Edit List", systemImage: "list.bullet") { withAnimation { editMode = .active } }
+            }
+            #endif
             Divider()
             Button("Delete…", systemImage: "trash", role: .destructive) {
                 navigator.delete(conversation.id, in: store)
@@ -356,6 +417,38 @@ struct SidebarView: View {
         })
     }
 }
+
+#if os(iOS)
+/// One line above the list while the Mac can't be reached. Tap it to try again.
+private struct NotConnectedLine: View {
+    @Environment(ChatStore.self) private var store
+    let words: String
+
+    var body: some View {
+        Button {
+            Task { await store.refresh() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.yellow)
+                    .accessibilityHidden(true)
+                Text(words)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                Text("Try Again")
+            }
+            .font(.footnote)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+}
+#endif
 
 private extension SidebarSection.Kind {
     var title: LocalizedStringKey {

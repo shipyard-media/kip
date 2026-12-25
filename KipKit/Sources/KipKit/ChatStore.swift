@@ -1744,6 +1744,11 @@ public final class ChatStore {
                 if m.disposition == .steered, m.steerState == nil {
                     m.steerState = .applied(at: nil)
                 }
+                if let active = history.activeRun, m.run == active, ReplyTurn.isWords(m), let said = m.date {
+                    m.stepsAfter = history.work.filter { step in
+                        step.run == active && step.role != .note && step.role != .thought && step.date.map { $0 >= said } == true
+                    }.count
+                }
                 return m
             }
             let savedUserRuns = Set(saved.filter { $0.role == .user && $0.disposition != .steered && $0.disposition != .stopped }.compactMap(\.run))
@@ -2749,6 +2754,7 @@ public final class ChatStore {
         let asks = approvals(in: conv)
         return LiveLine.reading(
             live: live,
+            said: isCancelling(in: conv) ? nil : run.flatMap { ReplyTurn.line(messages[conv] ?? [], live: $0) },
             plan: visiblePlan(in: conv),
             steps: run.map { work(in: conv, run: $0) } ?? [],
             asks: asks.isEmpty ? nil : asks.allSatisfy { $0.kind == .question } ? .question : .approval
@@ -3097,7 +3103,8 @@ public final class ChatStore {
 
     /// Cards whose run has no reply in the conversation (yet), so they still get a place.
     public func previewsWithoutReply(in conv: String) -> [AgentPreview] {
-        let runs = Set((messages[conv] ?? []).filter { $0.role == .assistant }.compactMap(\.run))
+        // What Kip said on the way isn't in the chat, so a card can't stand under it.
+        let runs = Set(ReplyTurn.shown(messages[conv] ?? [], live: activeRuns[conv]).filter { $0.role == .assistant }.compactMap(\.run))
         return (previews[conv] ?? []).filter { $0.run == nil || !runs.contains($0.run!) }
     }
 
@@ -4249,6 +4256,7 @@ public final class ChatStore {
                    Self.matchesNormalizedReply(list[half].text + list[i].text, content) {
                     toolClosedMessages.remove(list[half].id)
                     agentStreamedMessages.remove(list[half].id)
+                    list[i].stepsAfter += list[half].stepsAfter
                     list.remove(at: half)
                     i -= 1
                 }
@@ -4482,8 +4490,15 @@ public final class ChatStore {
             steps[i] = step
         } else {
             steps.append(step)
+            if !step.finished, step.role != .note, step.role != .thought { noteWork(in: conv, run: step.run) }
         }
         work[conv] = steps
+    }
+
+    /// Kip went on working after what it said last, so that wasn't its answer.
+    private func noteWork(in conv: String, run: String?) {
+        guard let run, let i = messages[conv]?.lastIndex(where: { $0.run == run && ReplyTurn.isWords($0) }) else { return }
+        messages[conv]?[i].stepsAfter += 1
     }
 
     /// Adds a step as it starts, and marks it done when it finishes.
@@ -4506,6 +4521,7 @@ public final class ChatStore {
         } else {
             steps.append(WorkStep(id: tc ?? "step-\(UUID().uuidString)", run: run, tool: tool, target: target,
                                   ok: finished ? ok : nil, finished: finished, agent: agent))
+            if !finished { noteWork(in: conv, run: run) }
         }
         work[conv] = steps
     }

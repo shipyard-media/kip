@@ -153,6 +153,19 @@ public struct BoatClock: Equatable, Sendable {
     /// When the boat is still again. nil while Kip works.
     public var restsAt: Date? { spell.restsAt }
 
+    /// Seconds the boat takes to give way to the reply's buttons.
+    public static let fade: TimeInterval = 0.2
+
+    /// When it starts to give way (kip#231): after its nod, or as soon as Kip is done when there's
+    /// none. nil while Kip works.
+    public var leavesAt: Date? { spell.nods ? spell.restsAt : spell.ended }
+
+    /// How much of the boat is left: 1 while Kip works, 0 once the buttons have its place.
+    public func presence(at now: Date) -> Double {
+        guard let leavesAt else { return 1 }
+        return 1 - Ease.inOut(0, Self.fade, now.timeIntervalSince(leavesAt))
+    }
+
     /// Kip works, or goes on after waiting for you.
     public mutating func work(at now: Date) {
         guard let ended = spell.ended else { return }
