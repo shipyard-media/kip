@@ -221,6 +221,9 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     /// Kip's line before long work, which only says what it's about to do (kip#215). It goes
     /// once the answer is there.
     public var isOpening = false
+    /// How many steps Kip started after it said this, while the request is still going. Live
+    /// only: a finished request tells its answer from the rest by what comes last.
+    public var stepsAfter = 0
 
     public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent,
                 attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil, scheduled: String? = nil,

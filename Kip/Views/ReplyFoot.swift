@@ -206,16 +206,16 @@ struct LiveFoot: View {
             HStack(spacing: 5) {
                 if line.state == .working {
                     // Still while nobody is looking, and with Reduce Motion.
-                    LiveWorkText(text: line.words, moves: !reduceMotion && scenePhase != .background)
+                    LiveWorkText(text: line.words, lines: line.isKipsWords ? 2 : 1, moves: !reduceMotion && scenePhase != .background)
                 } else {
                     Text(line.words)
-                        .font(.subheadline)
+                        .font(FootText.live)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 if let course = line.course {
                     Text("\(course.step) of \(course.count)")
-                        .font(.subheadline)
+                        .font(FootText.live)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                         .lineLimit(1)
@@ -237,6 +237,14 @@ private struct FootBoat: View {
     static let indent = size + gap
 
     var body: some View { KipMark(size: Self.size) }
+}
+
+private enum FootText {
+    #if os(macOS)
+    static let live = Font.callout
+    #else
+    static let live = Font.footnote
+    #endif
 }
 
 private struct FootChevron: View {
@@ -352,6 +360,8 @@ private struct PlanStepRow: View {
 /// It's still just Text, so VoiceOver reads it as it is.
 private struct LiveWorkText: View {
     let text: String
+    /// Kip's own words may need a second one.
+    var lines = 1
     let moves: Bool
 
     private static let shimmer = Shimmer()
@@ -372,8 +382,10 @@ private struct LiveWorkText: View {
 
     private var label: some View {
         Text(text)
-            .font(.subheadline.weight(.medium))
-            .lineLimit(1)
+            .font(FootText.live)
+            .lineLimit(lines)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
             .contentTransition(.opacity)
             .animation(.easeInOut(duration: 0.2), value: text)
     }

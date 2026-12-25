@@ -35,25 +35,30 @@ public struct LiveLine: Hashable, Sendable {
 
     public var state: State
     public var words: String
+    /// What Kip said, as opposed to the name of a step. It can be longer.
+    public var isKipsWords = false
     public var course: Course?
 
-    public init(state: State, words: String, course: Course? = nil) {
+    public init(state: State, words: String, isKipsWords: Bool = false, course: Course? = nil) {
         self.state = state
         self.words = words
+        self.isKipsWords = isKipsWords
         self.course = course
     }
 
     /// The line for a conversation, or nil while Kip rests.
     /// - Parameters:
     ///   - live: what Kip is doing, while it works.
+    ///   - said: the same in Kip's own words, when it just said what it's about to do.
     ///   - plan: its checklist, when there's one to show.
     ///   - steps: what it did so far for this request.
     ///   - asks: whether something waits for you, and whether that's a question.
-    public static func reading(live: String?, plan: AgentPlan?, steps: [WorkStep], asks: Ask?) -> LiveLine? {
+    public static func reading(live: String?, said: String? = nil, plan: AgentPlan?, steps: [WorkStep], asks: Ask?) -> LiveLine? {
         if let asks { return LiveLine(state: .needsYou, words: asks.words) }
-        guard let live else { return nil }
+        guard var live else { return nil }
+        if let said { live = said }
         let words = live.hasSuffix("\u{2026}") ? live : live + "\u{2026}"
-        return LiveLine(state: .working, words: words, course: plan.flatMap(course(of:)) ?? course(ofStagesIn: steps))
+        return LiveLine(state: .working, words: words, isKipsWords: said != nil, course: plan.flatMap(course(of:)) ?? course(ofStagesIn: steps))
     }
 
     static func course(of plan: AgentPlan) -> Course? {

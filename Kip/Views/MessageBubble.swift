@@ -7,8 +7,7 @@ import UIKit
 #endif
 
 /// One message. Yours sit on the right in a bubble in the accent color, as in Messages. Kip's
-/// short replies sit on the left in a gray one (kip#223). A long one reads as open text, laid
-/// out with its headings, lists and code, the way a note reads rather than a chat log.
+/// words sit on the left in gray ones, with its tables, code and cards between them (kip#227).
 struct MessageBubble: View {
     let message: ChatMessage
     /// The conversation it's in, for fetching its photos and files.
@@ -25,8 +24,6 @@ struct MessageBubble: View {
 
     @Environment(ChatStore.self) private var store
     @State private var unfolded = false
-    /// It got too long for its bubble while Kip was writing it: the gray went, and stays away.
-    @State private var outgrown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isMine: Bool { message.role == .user }
@@ -66,8 +63,8 @@ struct MessageBubble: View {
             }
             // Long replies wrap at a readable width on the Mac and iPad.
             .frame(maxWidth: isMine ? 560 : 680, alignment: isMine ? .trailing : .leading)
-            if !isMine { Spacer(minLength: 0) }
         }
+        .frame(maxWidth: .infinity, alignment: isMine ? .trailing : .leading)
     }
 
     @ViewBuilder
@@ -125,26 +122,24 @@ struct MessageBubble: View {
         }
     }
 
-    /// Kip's side: its words, in a bubble while they're short, and under them a list to tick, a
-    /// few picks or a story as a card of its own.
-    @ViewBuilder
+    /// Kip's side: its words in bubbles, and its tables, code, lists to tick, picks and stories
+    /// on cards of their own between them.
     private var reply: some View {
         let lead = lead
-        let pieces = parts(of: unfolded ? message.text : lead ?? message.text)
-        let isOpen = outgrown || !ReplyBubble.holds(pieces)
-        VStack(alignment: .leading, spacing: ReplyLook.cardGap) {
-            ForEach(Array(pieces.enumerated()), id: \.offset) { _, part in
-                switch part {
-                case .words(let blocks): words(blocks, isOpen: isOpen)
-                case .ticks(let list): tickCard(list)
-                case .picks(let list): PicksCard(list: list)
-                case .story(let story): StoryCard(story: story, isWriting: message.status == .streaming)
+        let bubbles = ReplyBubble.bubbles(of: parts(of: unfolded ? message.text : lead ?? message.text))
+        return VStack(alignment: .leading, spacing: ReplyLook.gap) {
+            ForEach(Array(bubbles.enumerated()), id: \.offset) { _, bubble in
+                switch bubble {
+                case .words(let blocks): words(blocks)
+                case .table(let header, let rows, let alignments): TableCard(header: header, rows: rows, alignments: alignments)
+                case .code(let language, let text): CodeCard(language: language, code: text)
+                case .card(.ticks(let list)): tickCard(list)
+                case .card(.picks(let list)): PicksCard(list: list)
+                case .card(.story(let story)): StoryCard(story: story, isWriting: message.status == .streaming)
+                case .card(.words): EmptyView()
                 }
             }
             if lead != nil { moreButton }
-        }
-        .onChange(of: isOpen, initial: true) {
-            if isOpen, message.status == .streaming { outgrown = true }
         }
     }
 
@@ -188,24 +183,14 @@ struct MessageBubble: View {
         .accessibilityHint(unfolded ? Text("Shows the first lines") : Text("Shows the whole reply"))
     }
 
-    /// The same place, size and width with the gray and without it, so no word moves when a reply
-    /// outgrows its bubble.
-    private func words(_ blocks: [MarkdownBlock], isOpen: Bool) -> some View {
-        RichText(blocks: blocks, reach: ReplyLook.margin)
+    private func words(_ blocks: [MarkdownBlock]) -> some View {
+        RichText(blocks: blocks, hugs: true)
             .font(.body)
             .tint(Color.accentColor)
             #if os(macOS)
             .textSelection(.enabled)
             #endif
-            .opacity(message.status == .streaming ? 0.96 : 1)
-            .padding(.horizontal, ReplyLook.inset)
-            .padding(.vertical, 8)
-            .background {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color("IncomingBubble"))
-                    .opacity(isOpen ? 0 : 1)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: isOpen)
-            }
+            .modifier(BubbleShape(color: Color("IncomingBubble")))
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") {
                     Clipboard.copy(message.text)
@@ -213,7 +198,7 @@ struct MessageBubble: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Text("Kip"))
-            .padding(.trailing, ReplyLook.margin)
+            .modifier(BubbleWidth())
     }
 
     private var bubble: some View {
@@ -224,10 +209,7 @@ struct MessageBubble: View {
             #if os(macOS)
             .textSelection(.enabled)
             #endif
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(isMine ? Color.accentColor : Color("IncomingBubble"),
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .modifier(BubbleShape(color: isMine ? Color.accentColor : Color("IncomingBubble")))
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") {
                     Clipboard.copy(message.text)
@@ -249,14 +231,44 @@ struct MessageBubble: View {
     static func markdown(_ text: String) -> AttributedString { Markdown.inline(text) }
 }
 
-/// Where Kip's side of a conversation lines up. The numbers are those of your own bubble.
+/// Where Kip's side of a conversation lines up.
 enum ReplyLook {
-    /// From the left edge to the words, in a bubble or not, and to the line under a reply.
-    static let inset: CGFloat = 12
-    /// What stays free on the other side of the words.
-    static let margin: CGFloat = 56
-    /// Between the words and a card.
-    static let cardGap: CGFloat = 8
+    /// From the left edge to the words in a bubble, and to the line under a reply.
+    static let inset: CGFloat = 14
+    /// Between a bubble and what's under it.
+    static let gap: CGFloat = 8
+    /// How much of the chat's width a bubble takes at most.
+    static let share: CGFloat = 0.88
+}
+
+/// A message's bubble, yours or Kip's: no border, no shadow and no tail.
+private struct BubbleShape: ViewModifier {
+    let color: Color
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, ReplyLook.inset)
+            .padding(.vertical, 9)
+            .background(color, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+/// As wide as its words, up to most of the chat's width.
+private struct BubbleWidth: ViewModifier {
+    func body(content: Content) -> some View {
+        Fit { content }
+    }
+
+    private struct Fit: Layout {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            guard let bubble = subviews.first else { return .zero }
+            return bubble.sizeThatFits(ProposedViewSize(width: proposal.width.map { $0 * ReplyLook.share }, height: proposal.height))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        }
+    }
 }
 
 enum Clipboard {

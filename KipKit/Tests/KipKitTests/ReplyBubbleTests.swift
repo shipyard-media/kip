@@ -1,43 +1,33 @@
 import XCTest
 @testable import KipKit
 
-/// Short replies in a bubble (kip#223), and what a tilde does in one (kip#225).
+/// Kip's words in bubbles (kip#227), and what a tilde does in one (kip#225).
 final class ReplyBubbleTests: XCTestCase {
-    private func holds(_ text: String) -> Bool { ReplyBubble.holds(ReplyPart.parts(of: text)) }
-
-    func testAShortReplyHasABubble() {
-        XCTAssertTrue(holds("Paris."))
-        XCTAssertTrue(holds("It's at 7.\n\nLeave by **6:30**, since the bridge is closed."))
-        XCTAssertTrue(holds("They wrote:\n\n> See you at 3"))
-    }
-
-    func testALongReplyOrOneWithPartsHasNone() {
-        XCTAssertTrue(holds(String(repeating: "word ", count: 55)))
-        XCTAssertFalse(holds(String(repeating: "word ", count: 65)))
-        XCTAssertFalse(holds((1...9).map { "Line \($0)" }.joined(separator: "\n")))
-        for text in ["## Plan\n\nGo.", "- one", "1. one", "| a | b |\n|---|---|\n| 1 | 2 |", "```\nx\n```", "One\n\n---\n\nTwo"] {
-            XCTAssertFalse(holds(text), text)
+    /// Each bubble's blocks as a count, and what stands between them by name.
+    private func bubbles(_ text: String) -> [String] {
+        ReplyBubble.bubbles(of: ReplyPart.parts(of: text)).map { bubble in
+            switch bubble {
+            case .words(let blocks): "words \(blocks.count)"
+            case .table: "table"
+            case .code: "code"
+            case .card: "card"
+            }
         }
     }
 
-    func testALinksAddressDoesNotCount() {
-        XCTAssertTrue(holds("[The menu](https://example.com/\(String(repeating: "a", count: 600)))"))
+    func testParagraphsAndListsShareABubble() {
+        XCTAssertEqual(bubbles("Paris."), ["words 1"])
+        XCTAssertEqual(bubbles("I updated the photo.\n\nBring:\n\n- one\n- two\n\n1. Go\n\n> See you at 3"), ["words 5"])
+        XCTAssertEqual(bubbles("## Plan\n\nGo.\n\n---\n\nRest."), ["words 3"], "a line between two parts is only space")
+        XCTAssertEqual(bubbles(""), [])
     }
 
-    func testOnlyTheWordsCount() {
-        XCTAssertTrue(holds("Here's your list:\n\n" + (0..<20).map { "- [ ] thing \($0)" }.joined(separator: "\n")))
-    }
-
-    /// Once the gray is gone while a reply grows, more words never bring it back.
-    func testAReplyThatOutgrewItsBubbleStaysOutgrown() {
-        let text = "First a few words about it.\n\n- one\n- two\n\nAnd a last line."
-        var wentOpen = false
-        for count in 0...text.count {
-            let holds = ReplyBubble.holds(ReplyPart.parts(of: String(text.prefix(count)), isStreaming: true))
-            XCTAssertFalse(wentOpen && holds, String(text.prefix(count)))
-            wentOpen = wentOpen || !holds
-        }
-        XCTAssertTrue(wentOpen)
+    func testANewBubbleStartsOnlyAfterACard() {
+        let table = "| Cookie | Total |\n|---|---|\n| Sugar | 79 |"
+        XCTAssertEqual(bubbles("One.\n\nTwo:\n\n\(table)\n\nThree."), ["words 2", "table", "words 1"])
+        XCTAssertEqual(bubbles("Run this:\n\n```\nls\n```\n\nThen:\n\n```\npwd\n```"), ["words 1", "code", "words 1", "code"])
+        XCTAssertEqual(bubbles("Pack:\n\n- [ ] Tent\n- [ ] Lamp\n\nHave fun."), ["words 1", "card", "words 1"])
+        XCTAssertEqual(bubbles(table), ["table"])
     }
 
     // MARK: Tildes
