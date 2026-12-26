@@ -5,6 +5,10 @@ import Foundation
 public struct SidebarSection: Identifiable, Equatable, Sendable {
     public enum Kind: String, CaseIterable, Sendable {
         case needsYou, working, pinned, today, yesterday, previousWeek, earlier
+
+        /// Whether the heading alone says when its conversations were last used, so rows under it
+        /// needn't repeat it. Under Today, rows still show the time.
+        public var saysTheDay: Bool { self == .yesterday }
     }
 
     public var kind: Kind
