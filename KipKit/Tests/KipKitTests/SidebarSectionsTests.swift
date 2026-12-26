@@ -37,6 +37,10 @@ final class SidebarSectionsTests: XCTestCase {
         XCTAssertEqual(result.map(ids), [["one", "noon"], ["yesterday"], ["sunday", "week"], ["old"]])
     }
 
+    func testOnlyYesterdaysHeadingReplacesTheDateOnItsRows() {
+        XCTAssertEqual(SidebarSection.Kind.allCases.filter(\.saysTheDay), [.yesterday])
+    }
+
     func testDaysFollowTheCalendarNotTwentyFourHours() {
         // 11 PM yesterday is under 17 hours ago, and still yesterday.
         XCTAssertEqual(sections([chat("late", day: 21, hour: 23)]).map(\.kind), [.yesterday])

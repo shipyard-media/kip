@@ -21,7 +21,7 @@ struct RootView: View {
         @Bindable var navigator = navigator
         NavigationSplitView(columnVisibility: $navigator.columnVisibility, preferredCompactColumn: $navigator.compactColumn) {
             SidebarView()
-                .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 400)
+                .navigationSplitViewColumnWidth(min: 260, ideal: Self.sidebarWidth.ideal, max: Self.sidebarWidth.max)
         } detail: {
             detail
         }
@@ -143,6 +143,16 @@ struct RootView: View {
                 navigator.selection = .conversation(realID)
             }
         }
+    }
+
+    /// How wide the list is beside a conversation. An iPhone with room for both (iPhone Duo) gets
+    /// a wider one: at 300 points, names were cut short. Where only one column shows, the list
+    /// fills the screen and this changes nothing.
+    private static var sidebarWidth: (ideal: CGFloat, max: CGFloat) {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone { return (380, 440) }
+        #endif
+        return (300, 400)
     }
 
     private var renameShown: Binding<Bool> {

@@ -167,7 +167,7 @@ struct SidebarView: View {
                             // A row belongs to its section: a conversation that moves to another
                             // section is taken out and put in, never slid across (kip#170).
                             ForEach(section.entries.map { (key: "\(section.id)/\($0.id)", entry: $0) }, id: \.key) { item in
-                                entryView(item.entry)
+                                entryView(item.entry, showsDate: !section.kind.saysTheDay)
                             }
                             // Your own order for what you pinned: drag one to move it. The other
                             // sections sort themselves.
@@ -277,14 +277,14 @@ struct SidebarView: View {
     // MARK: Rows
 
     @ViewBuilder
-    private func entryView(_ entry: SidebarEntry) -> some View {
+    private func entryView(_ entry: SidebarEntry, showsDate: Bool) -> some View {
         switch entry {
         case .conversation(let conversation):
-            row(conversation)
+            row(conversation, showsDate: showsDate)
         case .stack(let id, let title, let conversations):
             DisclosureGroup(isExpanded: stackOpen(id, conversations)) {
                 ForEach(conversations) { conversation in
-                    row(conversation)
+                    row(conversation, showsDate: showsDate)
                 }
             } label: {
                 StackRow(title: title, count: conversations.count)
@@ -296,10 +296,11 @@ struct SidebarView: View {
         }
     }
 
-    private func row(_ conversation: ConversationSummary) -> some View {
+    private func row(_ conversation: ConversationSummary, showsDate: Bool = true) -> some View {
         NavigationLink(value: SidebarItem.conversation(conversation.id)) {
             ConversationRow(conversation: conversation,
                             selected: navigator.selection == .conversation(conversation.id),
+                            showsDate: showsDate,
                             demoHovered: conversation.id == demoHoveredID)
         }
         #if os(iOS)
