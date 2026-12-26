@@ -200,10 +200,14 @@ public enum WorkStage: String, Hashable, Sendable, CaseIterable {
 /// history and the `run.time` event.
 public struct RunTime: Hashable, Sendable, Decodable {
     public var run: String
+    /// Who answered in place of the conversation's model ("Claude Code"), when somebody did.
+    public var by: String?
     /// success, error, cancelled…
     public var state: String
     /// Working time in seconds, without the time it waited for your answer.
     public var seconds: Double?
+    /// Why it ended without an answer, when it failed (kip#218).
+    public var error: String?
     /// It ended before its work was done, and why.
     public var earlyStop: EarlyStop?
     /// Today's usage limit, when that's why.
@@ -211,26 +215,31 @@ public struct RunTime: Hashable, Sendable, Decodable {
 
     public var wasStopped: Bool { state == "cancelled" }
 
-    public init(run: String, state: String, seconds: Double? = nil, earlyStop: EarlyStop? = nil, limit: UsageLimitHit? = nil) {
+    public init(run: String, state: String, seconds: Double? = nil, error: String? = nil,
+                earlyStop: EarlyStop? = nil, limit: UsageLimitHit? = nil) {
         self.run = run
         self.state = state
         self.seconds = seconds
+        self.error = error
         self.earlyStop = earlyStop
         self.limit = limit
     }
 
     enum CodingKeys: String, CodingKey {
-        case run, state, ms, limit
+        case run, state, ms, error, limit
         case waited = "waited_ms"
         case earlyStop = "early_stop"
+        case by
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         run = try c.decode(String.self, forKey: .run)
+        by = (try? c.decodeIfPresent(String.self, forKey: .by)).flatMap { $0.isEmpty ? nil : $0 }
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
         let waited = try c.decodeIfPresent(Double.self, forKey: .waited) ?? 0
         seconds = try c.decodeIfPresent(Double.self, forKey: .ms).map { max(0, $0 - waited) / 1000 }
+        error = (try? c.decodeIfPresent(String.self, forKey: .error))?.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         earlyStop = try? c.decodeIfPresent(EarlyStop.self, forKey: .earlyStop)
         limit = try? c.decodeIfPresent(UsageLimitHit.self, forKey: .limit)
     }
@@ -243,7 +252,7 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
     public init(tool: String) {
         let name = tool.lowercased()
         let verb = name.components(separatedBy: ".").last?.components(separatedBy: "__").last ?? name
-        // Contacts, Notes and Reminders aren't files: they read as what they do (ToolLabel).
+        // Contacts, Notes, Reminders and texts aren't files: they read as what they do (ToolLabel).
         // Neither is anything in an online service.
         if AppleConnectionAsk.isAppleTool(name) || Connector.service(ofTool: name) != nil {
             self = .other
@@ -265,7 +274,16 @@ public enum WorkKind: Hashable, Sendable, CaseIterable {
             return
         }
         if ToolLabel.isPhoto(name) { self = .photo; return }
-        if name == "user.show" || name == "user.send_file" || name == "preview.check" { self = .show; return }
+        if name == "user.show" || name == "user.send_file" || name == "preview.check"
+            || name == "user.show_cart" || name == "user__show_cart" { self = .show; return }
+        // Kip's own browser: a page it opens or reads, or a site it uses.
+        if verb.hasPrefix("browser_") || name.hasPrefix("browser__") {
+            let action = verb.hasPrefix("browser_") ? String(verb.dropFirst("browser_".count)) : verb
+            self = ["click", "type", "select"].contains(action) ? .website : .webPage
+            return
+        }
+        // A store's own catalog and cart.
+        if verb.hasPrefix("shop_") || name.hasPrefix("shop__") { self = .website; return }
         if name.hasPrefix("user.") { self = .ask; return }
         if verb.contains("fetch") || verb.contains("browse") || name == "web.get" { self = .webPage; return }
         if name == "web.search" { self = .webSearch; return }

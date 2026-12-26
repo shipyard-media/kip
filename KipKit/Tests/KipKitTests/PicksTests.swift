@@ -57,7 +57,7 @@ final class PicksTests: XCTestCase {
         XCTAssertEqual(parts.count, 2)
         XCTAssertEqual(picks(text)?.groups.map(\.title), ["Together", "One each"])
         XCTAssertEqual(picks(text)?.groups.map(\.picks.count), [1, 2])
-        XCTAssertTrue(ReplyBubble.holds(parts), "the headings are the card's")
+        XCTAssertTrue(noListAsText(parts), "the headings are the card's")
     }
 
     func testAnyOtherListStaysAList() {
@@ -82,7 +82,7 @@ final class PicksTests: XCTestCase {
             let parts = ReplyPart.parts(of: String(text[..<end]), isStreaming: true)
             XCTAssertEqual(parts.first, .words([.paragraph(intro)]), String(text[..<end]))
             XCTAssertTrue(parts.dropFirst().allSatisfy { if case .picks = $0 { return true } else { return false } }, String(text[..<end]))
-            XCTAssertTrue(ReplyBubble.holds(parts))
+            XCTAssertTrue(noListAsText(parts))
         }
         XCTAssertEqual(picks(text)?.picks.count, 3)
         // The next one's bullet isn't part of the one above it.
@@ -93,10 +93,10 @@ final class PicksTests: XCTestCase {
         let text = "Pack this.\n\n- [ ] Tent"
         for count in 0...text.count {
             let parts = ReplyPart.parts(of: String(text.prefix(count)), isStreaming: true)
-            XCTAssertTrue(ReplyBubble.holds(parts), String(text.prefix(count)))
+            XCTAssertTrue(noListAsText(parts), String(text.prefix(count)))
         }
         // An ordinary one shows as soon as it's one.
-        XCTAssertFalse(ReplyBubble.holds(ReplyPart.parts(of: "Pack this.\n\n- T", isStreaming: true)))
+        XCTAssertFalse(noListAsText(ReplyPart.parts(of: "Pack this.\n\n- T", isStreaming: true)))
     }
 
     func testCopyIsAPlainList() {
@@ -111,4 +111,19 @@ final class PicksTests: XCTestCase {
         }
     }
     #endif
+
+    /// What `ReplyBubble.holds` checked before every answer went into bubbles (kip#227): no list or
+    /// heading of the reply shows as plain words; a card has them.
+    private func noListAsText(_ parts: [ReplyPart]) -> Bool {
+        parts.allSatisfy { part in
+            guard case .words(let blocks) = part else { return true }
+            return !blocks.contains { block in
+                switch block {
+                case .heading, .list: return true
+                default: return false
+                }
+            }
+        }
+    }
+
 }

@@ -50,6 +50,9 @@ public final class ChatStore {
     public private(set) var work: [String: [WorkStep]] = [:]
     /// How long each finished reply took, by run.
     public private(set) var runTimes: [String: RunTime] = [:]
+    /// Suggested models put away here, so a history read before your Mac heard of it doesn't
+    /// bring the card back.
+    private var putAwayOffers: Set<String> = []
     /// How often a conversation's saved messages have come in: when it opens, and again each time
     /// your Mac is back. The conversation finds its place anew then.
     public private(set) var historyLoads: [String: Int] = [:]
@@ -113,6 +116,8 @@ public final class ChatStore {
     private var pendingInterruptRuns: Set<String> = []
     /// What the agent showed you in each conversation, oldest first.
     public private(set) var previews: [String: [AgentPreview]] = [:]
+    /// Carts the agent filled for you, per conversation.
+    public private(set) var carts: [String: [AgentCart]] = [:]
     /// Media, files and links in each conversation, for the inspector: what your Mac listed,
     /// with what `assets.updated` added since. The inspector reads `assets(in:)`.
     public private(set) var assets: [String: ConversationAssets] = [:]
@@ -415,6 +420,7 @@ public final class ChatStore {
         conversations = []
         messages = [:]
         previews = [:]
+        carts = [:]
         clearAssets()
         pictures = [:]
         htmlTitles = [:]
@@ -939,6 +945,7 @@ public final class ChatStore {
         conversations = []
         messages = [:]
         previews = [:]
+        carts = [:]
         clearAssets()
         pictures = [:]
         htmlTitles = [:]
@@ -1010,6 +1017,7 @@ public final class ChatStore {
                 if a.run == nil { a.run = known[a.id]?.run }
                 return a
             }.sorted { ($0.created ?? .distantPast) < ($1.created ?? .distantPast) }
+            onRefreshed?()
             for conv in convs {
                 if let run = conv.activeRun { activeRuns[conv.id] = run } else { activeRuns[conv.id] = nil }
             }
@@ -1137,6 +1145,19 @@ public final class ChatStore {
     public func look() async {
         guard let service, keepsLooks else { return }
         try? await service.look()
+    }
+
+    // MARK: Notices for closed devices (kip#134)
+
+    /// Hears each event once the store has taken it in, window open or not.
+    @ObservationIgnored public var onEvent: (@MainActor (AgentEvent) -> Void)?
+    /// The list, and what waits for you, were read again.
+    @ObservationIgnored public var onRefreshed: (@MainActor () -> Void)?
+
+    /// Tells your other devices that this one has the conversation on screen.
+    public func seen(_ conv: String) async {
+        guard let service, agent?.capabilities.contains("seen") == true, !isLocalConversation(conv) else { return }
+        try? await service.seen(conv)
     }
 
     // MARK: Models
@@ -1413,9 +1434,13 @@ public final class ChatStore {
         await setModel(offer.alias, for: offer.conv)
     }
 
-    /// Not Now on the agent's card.
+    /// Not Now on the agent's card. One Kip suggested goes away on every device, and stays away.
     public func dismiss(_ offer: ModelOffer) {
         modelOffers[offer.conv]?.removeAll { $0.id == offer.id }
+        guard offer.suggestion != nil else { return }
+        putAwayOffers.insert(offer.id)
+        guard let service else { return }
+        Task { try? await service.dismissModelOffer(offer.id, in: offer.conv) }
     }
 
     /// The coding tool offer was answered: it goes from every conversation.
@@ -1823,12 +1848,24 @@ public final class ChatStore {
             if let plan = history.plan { plans[conv] = plan }
             let shown = history.previews
             previews[conv] = shown + (previews[conv] ?? []).filter { p in !shown.contains { $0.id == p.id } }
+            let filled = history.carts
+            carts[conv] = filled + (carts[conv] ?? []).filter { c in !filled.contains { $0.id == c.id } }
             let done = history.work.filter { !Self.isQuiet($0.tool) }
             if !done.isEmpty || work[conv] == nil {
                 // Keep steps of a run that's still going which the history doesn't have yet.
                 work[conv] = done + (work[conv] ?? []).filter { step in !done.contains { $0.id == step.id } }
             }
             for time in history.runTimes { runTimes[time.run] = time }
+            // The latest request failed while this device wasn't watching: say so, the way the
+            // live event would have, rather than show nothing under it (kip#218).
+            if history.activeRun == nil, runErrors[conv] == nil, let last = history.runTimes.last,
+               last.state == "error", let error = last.error, last.earlyStop == nil, last.limit == nil,
+               !history.messages.contains(where: { $0.role == .assistant && $0.run == last.run }) {
+                runErrors[conv] = AgentWords.error(error)
+            }
+            // A suggestion belongs to the last answer: gone once it's put away anywhere.
+            modelOffers[conv]?.removeAll { $0.suggestion != nil && $0.id != history.modelOffer?.id }
+            if let offer = history.modelOffer { apply(.modelOffer(offer)) }
             for limit in history.planLimits { planLimits[limit.run] = limit }
             show(history.ticks, in: conv)
             historyLoads[conv, default: 0] += 1
@@ -2044,6 +2081,10 @@ public final class ChatStore {
         }
         if let localPlan = plans.removeValue(forKey: localID), plans[realID] == nil {
             plans[realID] = localPlan
+        }
+        if let localCarts = carts.removeValue(forKey: localID) {
+            let existingIDs = Set((carts[realID] ?? []).map(\.id))
+            carts[realID] = localCarts + (carts[realID] ?? []).filter { !existingIDs.contains($0.id) }
         }
         if let localPreviews = previews.removeValue(forKey: localID) {
             let existingIDs = Set((previews[realID] ?? []).map(\.id))
@@ -2881,6 +2922,7 @@ public final class ChatStore {
         timedOut.removeAll { $0.conv == conv }
         plans[conv] = nil
         previews[conv] = nil
+        carts[conv] = nil
         ticked[conv] = nil
         unsentTicks.forget(conv)
         made.removeAll { $0.conv == conv }
@@ -3064,6 +3106,23 @@ public final class ChatStore {
         // What Kip said on the way isn't in the chat, so a card can't stand under it.
         let runs = Set(ReplyTurn.shown(messages[conv] ?? [], live: activeRuns[conv]).filter { $0.role == .assistant }.compactMap(\.run))
         return (previews[conv] ?? []).filter { $0.run == nil || !runs.contains($0.run!) }
+    }
+
+    /// The carts for one run, in the order the agent showed them.
+    public func carts(in conv: String, run: String?) -> [AgentCart] {
+        (carts[conv] ?? []).filter { $0.run == run }
+    }
+
+    /// Carts whose run has no reply in the conversation (yet), so they still get a place.
+    public func cartsWithoutReply(in conv: String) -> [AgentCart] {
+        let runs = Set((messages[conv] ?? []).filter { $0.role == .assistant }.compactMap(\.run))
+        return (carts[conv] ?? []).filter { $0.run == nil || !runs.contains($0.run!) }
+    }
+
+    /// What Kip needs to open a cart for you: its page and the store's cookies, from your Mac.
+    public func cartHandoff(for cart: AgentCart, in conv: String) async throws -> CartHandoff {
+        guard let service else { throw AgentError.notConnected }
+        return try await service.cartHandoff(cart.id, in: conv)
     }
 
     /// A file from a conversation's folder, or from the shared one when `conv` is nil.
@@ -3424,6 +3483,7 @@ public final class ChatStore {
             connection = .offline(why)
         case .event(let event):
             apply(event)
+            onEvent?(event)
         }
     }
 
@@ -3472,6 +3532,8 @@ public final class ChatStore {
                 startedRuns.insert(run.id)
                 activeRuns[run.conv] = run.id
                 optimisticWorkingConversations.remove(run.conv)
+                // You wrote on without switching: the suggestion was about the answer before.
+                modelOffers[run.conv]?.removeAll { $0.suggestion != nil && $0.run != run.id }
                 // A queued follow-up that your Mac starts right after the previous run ended
                 // shouldn't hide that run's error or usage-limit card. A new send clears them itself.
                 let promoted = queuedRuns.contains(run.id)
@@ -3641,7 +3703,9 @@ public final class ChatStore {
                 approvals.append(approval)
             } else {
                 // A held request nobody answered has its own card, under its answer.
-                if approval.isExpired, var ended = known, ended.spend == nil,
+                // One that went away with its step was never yours to answer, so it just goes
+                // (kip#233).
+                if approval.isExpired, !approval.ended, var ended = known, ended.spend == nil,
                    !timedOut.contains(where: { $0.id == approval.id }) {
                     // The end event may carry only the id and state; keep what the card said.
                     ended.state = approval.state
@@ -3673,6 +3737,14 @@ public final class ChatStore {
             }
             previews[conv] = list
             Task { await refreshMade() }
+        case .cart(let conv, let cart):
+            var list = carts[conv] ?? []
+            if let i = list.firstIndex(where: { $0.id == cart.id }) {
+                list[i] = cart
+            } else {
+                list.append(cart)
+            }
+            carts[conv] = list
         case .lagged:
             Task { await refresh() }
         case .plan(let conv, _, let plan):
@@ -3690,8 +3762,12 @@ public final class ChatStore {
             forget(conv)
         case .conversationsReordered(let order):
             arrange(order)
+        case .modelDismissed(let conv, let id):
+            putAwayOffers.insert(id)
+            modelOffers[conv]?.removeAll { $0.id == id }
         case .modelOffer(let offer):
-            guard modelList.model(offer.alias) != nil || modelList.models.isEmpty else { return }
+            guard modelList.model(offer.alias) != nil || modelList.models.isEmpty,
+                  !putAwayOffers.contains(offer.id) else { return }
             var list = modelOffers[offer.conv] ?? []
             list.removeAll { $0.id == offer.id || $0.alias == offer.alias }
             list.append(offer)
@@ -3757,6 +3833,9 @@ public final class ChatStore {
             doctorReport = report
         case .doctorFix(let id, let fix):
             onDoctorFixRequested?(id, fix)
+        case .seen:
+            // For the notices that go to closed devices (`onEvent`).
+            break
         case .reminder(let conv, let run, let id, let text, let late):
             guard opened.contains(conv) else { return }
             messages[conv, default: []].append(
@@ -4374,8 +4453,9 @@ public final class ChatStore {
             case .site:
                 // The card's own question ("Allow Kip to open …?") reads oddly after the fact;
                 // keep it the way the agent's history words it.
-                record = Record(outcome: outcome, title: String(localized: "Opening a website"),
-                                target: approval.site)
+                record = Record(outcome: outcome, title: approval.pageSites.isEmpty
+                                    ? String(localized: "Opening a website") : ToolLabel.pageFiles,
+                                target: approval.site ?? approval.target)
             case .install:
                 // Worded the way the agent's history words it: "Installing Node packages".
                 let plain = ToolLabel.installing(approval.install)

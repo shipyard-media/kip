@@ -181,6 +181,45 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertNotEqual(msgs[0].id, msgs[1].id)
     }
 
+    func testARequestThatFailedWhileAwayShowsWhyWhenTheChatOpens() async {
+        let agent = FakeAgent()
+        var failed = ConversationHistory(id: "a", messages: [
+            ChatMessage(id: "a#1", role: .user, text: "Look around", run: "r1", status: .sent, segment: nil),
+        ])
+        failed.runTimes = [RunTime(run: "r1", state: "error", seconds: 120, error: "model unreachable")]
+        agent.stubbedHistory["a"] = failed
+        var answered = ConversationHistory(id: "b", messages: [
+            ChatMessage(id: "b#1", role: .user, text: "Hi", run: "r2", status: .sent, segment: nil),
+            ChatMessage(id: "b#2", role: .assistant, text: "Hello", run: "r2", status: .sent, segment: nil),
+        ])
+        answered.runTimes = [RunTime(run: "r2", state: "error", seconds: 3, error: "model unreachable")]
+        agent.stubbedHistory["b"] = answered
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        XCTAssertEqual(store.runErrors["a"], "model unreachable", "no answer: the error card says why")
+        await store.open("b")
+        XCTAssertNil(store.runErrors["b"], "it answered: nothing to say")
+    }
+
+    func testAnEarlyStopFromHistoryNeverShowsCouldntFinish() async {
+        let agent = FakeAgent()
+        var stopped = ConversationHistory(id: "a", messages: [
+            ChatMessage(id: "a#1", role: .user, text: "Read it all", run: "r1", status: .sent, segment: nil),
+        ])
+        stopped.runTimes = [RunTime(run: "r1", state: "error", seconds: 300, error: "stopped early",
+                                    earlyStop: EarlyStop(why: .other))]
+        agent.stubbedHistory["a"] = stopped
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        XCTAssertNil(store.runErrors["a"], "the early-stop card says it; no second card")
+    }
+
+    func testARunsErrorFromHistoryIsReadAndAnEmptyOneIsNone() throws {
+        let rows = try JSONDecoder().decode([RunTime].self, from: Data(#"[{"run":"r","state":"error","ms":5000,"waited_ms":0,"error":"stopped"},{"run":"s","state":"error","error":"  "}]"#.utf8))
+        XCTAssertEqual(rows[0].error, "stopped")
+        XCTAssertNil(rows[1].error)
+    }
+
     func testContentWithSegmentHistoryAndIdempotencyBranches() async {
         let agent = FakeAgent()
         agent.stubbedHistory["a"] = ConversationHistory(id: "a", messages: [
@@ -475,6 +514,15 @@ final class ChatStoreTests: XCTestCase {
         store.apply(.approval(Approval(id: "tc_3", kind: .tool, title: "Run", conv: "c")))
         store.apply(.approval(Approval(id: "tc_3", kind: .tool, title: "Run", conv: "c", state: "denied")))
         XCTAssertEqual(store.timedOut(in: "c").count, 1)
+    }
+
+    func testACardThatGoesWithItsStepIsNotTimedOut() throws {
+        let store = ChatStore()
+        store.apply(.approval(Approval(id: "ap_1", kind: .site, title: "Allow Kip to open example.com?", conv: "c", run: "r")))
+        let gone = #"{"type":"approval","conv":"c","run":"r","approval":{"id":"ap_1","state":"expired","ended":true}}"#
+        store.apply(try XCTUnwrap(AgentEvent.decode(gone)))
+        XCTAssertTrue(store.pendingApprovals.isEmpty)
+        XCTAssertTrue(store.timedOut(in: "c").isEmpty)
     }
 
     func testTryAgainAsksTheAgentAgainAndClearsTheCard() async {

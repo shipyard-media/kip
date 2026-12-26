@@ -52,10 +52,19 @@ targets:
       - target: KipConnections
         platformFilters: [macOS]
         embed: false
+      # Kip Messages.app, which reads the Messages history (KipKit/Sources/KipMessages). Copied
+      # in by the same script, for the same reason.
+      - target: KipMessages
+        platformFilters: [macOS]
+        embed: false
     settings:
       base:
         PRODUCT_NAME: Kip
+        # The Mac app's ID is what its settings, sign-in and macOS permissions hang on, so it
+        # stays. iPhone and iPad have the ID Kip goes to TestFlight and the App Store with, which
+        # Apple never lets change after the first upload.
         PRODUCT_BUNDLE_IDENTIFIER: com.toddw.Kip
+        "PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*]": media.shipyard.kip
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
@@ -75,7 +84,7 @@ targets:
         "INFOPLIST_KEY_NSContactsUsageDescription[sdk=macosx*]": "Kip looks up names, email addresses and phone numbers in your contacts when you ask, and asks you before it adds one."
         "INFOPLIST_KEY_NSRemindersFullAccessUsageDescription[sdk=macosx*]": "Kip reads your Reminders lists when you ask, and asks you each time before it adds, changes or deletes a reminder."
         "INFOPLIST_KEY_NSRemindersUsageDescription[sdk=macosx*]": "Kip reads your Reminders lists when you ask, and asks you each time before it adds, changes or deletes a reminder."
-        "INFOPLIST_KEY_NSAppleEventsUsageDescription[sdk=macosx*]": "Kip uses Notes to search and read your notes when you ask, and asks you each time before it makes or changes one."
+        "INFOPLIST_KEY_NSAppleEventsUsageDescription[sdk=macosx*]": "Kip uses Notes to search and read your notes when you ask, and Messages to send texts. It asks you each time before it makes or changes a note or sends a text."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
@@ -89,7 +98,9 @@ targets:
         OTHER_LDFLAGS: ["$(inherited)", "-lresolv", "-framework", "Security", "-framework", "CoreFoundation", "-framework", "SystemConfiguration"]
         # macOS entitlements: App Sandbox is disabled so Kip can start and supervise local
         # helper daemons (exeat, musterbook, planloopd) at their standalone user paths.
-        CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: Kip/Resources/Kip.entitlements
+        CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: $(KIP_MAC_ENTITLEMENTS)
+        # iPhone and iPad: nothing, unless Config/Notices.xcconfig is included.
+        CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]: $(KIP_PHONE_ENTITLEMENTS)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         SWIFT_EMIT_LOC_STRINGS: YES
@@ -115,7 +126,7 @@ targets:
     scheme:
       testTargets: [KipUITests]
   KipConnections:
-    # kip-connections: Apple Contacts, Notes and Reminders for the agent on this Mac, as an MCP
+    # kip-connections: Apple Contacts, Notes, Reminders and Messages for the agent on this Mac, as an MCP
     # server over stdio. Built from the KipKit package's executable target's folder.
     type: tool
     platform: macOS
@@ -138,7 +149,36 @@ targets:
         INFOPLIST_KEY_NSContactsUsageDescription: "Kip looks up names, email addresses and phone numbers in your contacts when you ask, and asks you before it adds one."
         INFOPLIST_KEY_NSRemindersFullAccessUsageDescription: "Kip reads your Reminders lists when you ask, and asks you each time before it adds, changes or deletes a reminder."
         INFOPLIST_KEY_NSRemindersUsageDescription: "Kip reads your Reminders lists when you ask, and asks you each time before it adds, changes or deletes a reminder."
-        INFOPLIST_KEY_NSAppleEventsUsageDescription: "Kip uses Notes to search and read your notes when you ask, and asks you each time before it makes or changes one."
+        INFOPLIST_KEY_NSAppleEventsUsageDescription: "Kip uses Notes to search and read your notes when you ask, and Messages to send texts. It asks you each time before it makes or changes a note or sends a text."
+  KipMessages:
+    # Kip Messages.app: reads this Mac login's Messages history for kip-connections, and is the
+    # only part of Kip a person gives that access to. An app, because macOS lists apps under Full
+    # Disk Access and not always plain programs. It links only MessagesReading.
+    type: application
+    platform: macOS
+    sources:
+      - path: KipKit/Sources/KipMessages
+      # For the icon, which people look for in System Settings.
+      - path: Kip/Resources/Assets.xcassets
+    dependencies:
+      - package: KipKit
+        product: MessagesReading
+    settings:
+      base:
+        PRODUCT_NAME: Kip Messages
+        PRODUCT_BUNDLE_IDENTIFIER: com.toddw.Kip.Messages
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SKIP_INSTALL: YES
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Kip Messages
+        INFOPLIST_KEY_LSUIElement: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Always hardened, whatever Kip itself is: nothing may be loaded into the one program
+        # with this access. So no entitlements, and not the debugger's either.
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: Kip/Resources/KipMessages.entitlements
+        CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
   KipUITests:
     type: bundle.ui-testing
     platform: iOS

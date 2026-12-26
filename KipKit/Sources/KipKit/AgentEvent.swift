@@ -69,17 +69,21 @@ public enum AgentEvent: Sendable, Equatable {
     case plan(conv: String, run: String?, plan: AgentPlan)
     /// The agent put something it made in front of you: a page, a picture, a document.
     case preview(conv: String, AgentPreview)
+    /// Kip filled a cart on a store's site for you to check out.
+    case cart(conv: String, AgentCart)
     /// The stream dropped events; reload what is on screen.
     case lagged(Int)
     /// A conversation got a new name (yours, or the agent's suggestion), on this device or
     /// another one. `title` nil goes back to the first message.
     case conversationRenamed(conv: String, title: String?, renamed: Bool)
-    /// The Mac picked a symbol for what the conversation is about.
-    case conversationSymbol(conv: String, symbol: String)
+    /// The Mac picked a symbol for what the conversation is about. nil: nothing fits.
+    case conversationSymbol(conv: String, symbol: String?)
     /// A conversation was deleted, here or on another device.
     case conversationDeleted(String)
     /// The list's order changed, top first.
     case conversationsReordered([String])
+    /// Someone chose Not Now on a model Kip suggested, on any device.
+    case modelDismissed(conv: String, id: String)
     /// The agent offers to move a conversation to another model; Kip shows Switch.
     case modelOffer(ModelOffer)
     /// Coding work started in a conversation and the Mac has no coding tool; Kip may offer one.
@@ -118,6 +122,8 @@ public enum AgentEvent: Sendable, Equatable {
     case doctor(DoctorReport)
     /// Another device asked Kip on the Mac to run a fix from its Doctor (`doctor.fix`).
     case doctorFix(id: String, fix: String)
+    /// Someone has the conversation on screen, on any device (`seen`).
+    case seen(conv: String)
 
     struct Raw: Decodable {
         var type: String
@@ -148,6 +154,7 @@ public enum AgentEvent: Sendable, Equatable {
         var order: [String]?
         var alias: String?
         var name: String?
+        var suggested: Lenient<Bool>?
         var `default`: String?
         var profile: Lenient<UserProfile>?
         var usage: Lenient<UsageSummary>?
@@ -316,6 +323,9 @@ public enum AgentEvent: Sendable, Equatable {
             guard let conv = raw.conv, var p = raw.preview?.value else { return nil }
             if p.run == nil { p.run = raw.run?.id }
             return .preview(conv: conv, p)
+        case "cart":
+            guard let found = AgentCart.event(data) else { return nil }
+            return .cart(conv: found.conv, found.cart)
         case "lagged":
             return .lagged(raw.missed ?? 0)
         case "plan":
@@ -327,8 +337,7 @@ public enum AgentEvent: Sendable, Equatable {
             case "renamed", "titled":
                 return .conversationRenamed(conv: conv, title: raw.title, renamed: raw.renamed ?? false)
             case "symbol":
-                guard let symbol = raw.symbol else { return nil }
-                return .conversationSymbol(conv: conv, symbol: symbol)
+                return .conversationSymbol(conv: conv, symbol: raw.symbol)
             case "deleted":
                 return .conversationDeleted(conv)
             default:
@@ -337,6 +346,13 @@ public enum AgentEvent: Sendable, Equatable {
         case "conversations":
             guard raw.change == "reordered", let order = raw.order else { return nil }
             return .conversationsReordered(order)
+        case "model.dismissed":
+            guard let conv = raw.conv, let tc = raw.tc else { return nil }
+            return .modelDismissed(conv: conv, id: tc)
+        case "model.offer" where raw.suggested?.value == true:
+            // One nobody asked for also says why.
+            guard let offer = try? JSONDecoder().decode(ModelOffer.self, from: Data(data.utf8)) else { return nil }
+            return .modelOffer(offer)
         case "model.offer":
             guard let conv = raw.conv, let alias = raw.alias else { return nil }
             return .modelOffer(ModelOffer(conv: conv, run: raw.run?.id, id: raw.tc ?? "\(conv)-\(alias)",
@@ -400,6 +416,9 @@ public enum AgentEvent: Sendable, Equatable {
         case "doctor.fix":
             guard let id = raw.id?.value, let fix = raw.fix?.value, !id.isEmpty, !fix.isEmpty else { return nil }
             return .doctorFix(id: id, fix: fix)
+        case "seen":
+            guard let conv = raw.conv, !conv.isEmpty else { return nil }
+            return .seen(conv: conv)
         default:
             return nil
         }

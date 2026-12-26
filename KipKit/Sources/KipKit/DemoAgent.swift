@@ -65,6 +65,8 @@ public struct DemoAgent: AgentService {
 
     public func dismissSettingsOffer(_ id: String, in conv: String) async throws {}
 
+    public func dismissModelOffer(_ id: String, in conv: String) async throws {}
+
     /// KIP_DEMO_SCREEN=subscriptionSignIn: Settings › Coding Agents with SignInSheet open in needs_code state.
     static var showsSubscriptionSignIn: Bool {
         let environment = ProcessInfo.processInfo.environment
@@ -229,7 +231,7 @@ public struct DemoAgent: AgentService {
             ConversationSummary(id: Self.page, title: "Green title for my page", runs: 4, updated: Self.ago(17)),
             ConversationSummary(id: Self.dentist, title: "Find a time for the dentist next week", runs: 1, updated: Self.ago(60 * 5), symbol: "stethoscope"),
             ConversationSummary(id: Self.story, title: "A bedtime story about a lighthouse", runs: 1, updated: Self.ago(60 * 22)),
-            ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26), symbol: "mountain.2"),
+            ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26), symbol: "tent"),
         ]
         if let requests = Self.longChatRequests {
             list.append(ConversationSummary(id: Self.long, title: "Sort out the kitchen", runs: requests, updated: Self.ago(2)))
@@ -300,6 +302,8 @@ public struct DemoAgent: AgentService {
             ]
         case Self.story:
             lines = [
+                (.user, "run_demo_song", "What's a good song to wake up to?", 60 * 22 + 3),
+                (.assistant, "run_demo_song", "**Here Comes the Sun** by the Beatles. It's on [Spotify](https://open.spotify.com/track/6dGnYIeXmHdcikdzNNDMm2) and [Apple Music](https://music.apple.com/us/song/here-comes-the-sun-2019-mix/1474815898).", 60 * 22 + 2),
                 (.user, "run_demo_story", "A bedtime story about a lighthouse", 60 * 22 + 1),
                 (.assistant, "run_demo_story", """
                 # \u{1F4D6} The lighthouse that was afraid of the dark
@@ -321,6 +325,8 @@ public struct DemoAgent: AgentService {
             ]
         default:
             lines = [
+                (.user, "run_demo_stars", "Where can we learn the stars before we go?", 60 * 26 + 12),
+                (.assistant, "run_demo_stars", "The planetarium at the **California Academy of Sciences**, 55 Music Concourse Drive, San Francisco, CA 94118.", 60 * 26 + 11),
                 (.user, "run_demo_gift", "A present for Mom and Dad, around $150?", 60 * 27),
                 (.assistant, "run_demo_gift", """
                 I'd take the pottery class: it's something to do together, and it's within ~$150.
@@ -589,7 +595,9 @@ public struct DemoAgent: AgentService {
     }
 
     public func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile {
-        let text = path == "forecast/weekend-forecast.html" ? Self.demoPage : Self.demoProjectFiles[path]
+        let text = path == "forecast/weekend-forecast.html" ? Self.demoPage
+            : path == "prices/index.html" ? DemoPageEnd.chosen?.html ?? Self.demoProjectFiles[path]
+            : Self.demoProjectFiles[path]
         guard let text else {
             return ProjectFile(data: Data(#"{"code":"not_found"}"#.utf8), status: 404, headers: [:])
         }

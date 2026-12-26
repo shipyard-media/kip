@@ -256,6 +256,8 @@ public protocol AgentService: Sendable {
     func lastLooked() async throws -> Date?
     /// You looked just now.
     func look() async throws
+    /// This device has the conversation on screen, so your others needn't notify you about it.
+    func seen(_ conv: String) async throws
 
     // What the agent made (see `AgentPreview`).
 
@@ -266,6 +268,8 @@ public protocol AgentService: Sendable {
     func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile
     /// The picture your Mac took of a page it checked.
     func previewPicture(_ id: String) async throws -> Data
+    /// A cart Kip filled: its page and the store's cookies, so you can open the same cart.
+    func cartHandoff(_ id: String, in conv: String) async throws -> CartHandoff
     /// A 24-hour link to a page's folder that a browser on your other devices can open. Only
     /// the Mac itself may ask. `conv` as in `projectFile`.
     func share(_ path: String, in conv: String?) async throws -> SharedLink
@@ -325,6 +329,8 @@ public protocol AgentService: Sendable {
     func setDefaultAgent(_ id: String?) async throws
     /// Change on Kip's settings card in `conv`: your Mac applies the changes it offered there.
     func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult
+    /// Not Now on a model Kip suggested in `conv`.
+    func dismissModelOffer(_ id: String, in conv: String) async throws
     /// Not Now on Kip's settings card in `conv`.
     func dismissSettingsOffer(_ id: String, in conv: String) async throws
     /// How an agent is signed in, and the ways it can be. Kip on the Mac only.
@@ -482,6 +488,7 @@ public extension AgentService {
     func made(before: String?) async throws -> MadePage { throw AgentError.needsUpdate }
     func lastLooked() async throws -> Date? { throw AgentError.needsUpdate }
     func look() async throws { throw AgentError.needsUpdate }
+    func seen(_ conv: String) async throws { throw AgentError.needsUpdate }
     func models() async throws -> ModelList { ModelList(models: [], defaultAlias: nil) }
     func setDefaultModel(_ alias: String?) async throws { throw AgentError.notAllowed }
     func setModel(_ alias: String?, for conv: String) async throws { throw AgentError.notAllowed }
@@ -498,6 +505,7 @@ public extension AgentService {
     func newOwnLoginCode() async throws -> PairingOffer { throw AgentError.needsUpdate }
     func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
     func previewPicture(_ id: String) async throws -> Data { throw AgentError.needsUpdate }
+    func cartHandoff(_ id: String, in conv: String) async throws -> CartHandoff { throw AgentError.needsUpdate }
     func share(_ path: String, in conv: String?) async throws -> SharedLink { throw AgentError.notAllowed }
     func stopSharing(_ id: String) async throws { throw AgentError.notAllowed }
     func nextPageCheck() async throws -> PageCheckRequest? { throw AgentError.notAllowed }
@@ -526,6 +534,7 @@ public extension AgentService {
     func setDefaultAgent(_ id: String?) async throws { throw AgentError.needsUpdate }
     func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult { throw AgentError.needsUpdate }
     func dismissSettingsOffer(_ id: String, in conv: String) async throws { throw AgentError.needsUpdate }
+    func dismissModelOffer(_ id: String, in conv: String) async throws { throw AgentError.needsUpdate }
     func signInStatus(_ id: String) async throws -> SignInStatus { throw AgentError.notAllowed }
     // A test double or a Mac from before everyone had plans of their own.
     func ownPlans() async throws -> [OwnPlan] { throw AgentError.needsUpdate }
@@ -997,6 +1006,10 @@ public struct AgentClient: AgentService {
         try await sendWithoutBody("PUT", "v1/looked")
     }
 
+    public func seen(_ conv: String) async throws {
+        try await sendWithoutBody("PUT", "v1/conversations/\(Self.segment(conv))/seen")
+    }
+
     public func cancelScheduled(_ id: String) async throws {
         let safe = try Self.segment(id)
         do {
@@ -1122,6 +1135,11 @@ public struct AgentClient: AgentService {
     public func dismissSettingsOffer(_ id: String, in conv: String) async throws {
         let (c, tc) = (try Self.segment(conv), try Self.segment(id))
         let _: Ignored = try await send("POST", "v1/conversations/\(c)/settings-offers/\(tc)/dismiss", body: [String: String]())
+    }
+
+    public func dismissModelOffer(_ id: String, in conv: String) async throws {
+        let (c, tc) = (try Self.segment(conv), try Self.segment(id))
+        let _: Ignored = try await send("POST", "v1/conversations/\(c)/model-offers/\(tc)/dismiss", body: [String: String]())
     }
 
     /// `{"alias": "…"}`, or `{"alias": null}` to follow the default again.
@@ -1650,6 +1668,12 @@ public struct AgentClient: AgentService {
         }
         try Self.check(response, body: data)
         return data
+    }
+
+    public func cartHandoff(_ id: String, in conv: String) async throws -> CartHandoff {
+        let cart = try Self.segment(id)
+        let safeConv = try Self.segment(conv)
+        return try await get("v1/conversations/\(safeConv)/carts/\(cart)/handoff")
     }
 
     public func share(_ path: String, in conv: String?) async throws -> SharedLink {

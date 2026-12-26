@@ -243,7 +243,8 @@ struct ConversationTitle: View {
     }
 }
 
-/// The agent's offer to move this conversation to another model, after you asked for one.
+/// The agent's offer to move this conversation to another model, after you asked for one or
+/// when one you have suits it better.
 /// Nothing changes until you tap Switch.
 struct ModelOfferCard: View {
     @Environment(ChatStore.self) private var store
@@ -253,7 +254,7 @@ struct ModelOfferCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Switch models", systemImage: "cpu")
+            Label(offer.suggestion == nil ? LocalizedStringKey("Switch models") : LocalizedStringKey("A better fit"), systemImage: "cpu")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
 
@@ -298,6 +299,7 @@ struct ModelOfferCard: View {
     }
 
     private var subtitle: String {
+        if let suggestion = offer.suggestion { return suggestion.words }
         if let current = store.model(for: offer.conv), current.alias != offer.alias {
             return String(localized: "It answers from your next message. This conversation uses \(current.displayName) now.")
         }
@@ -317,22 +319,24 @@ struct DefaultModelSection: View {
     @State private var signingIn: SignInTarget?
     #endif
 
+    private var defaultModelButton: some View {
+        ModelPickerButton(models: store.modelList.models, selectedAlias: store.defaultModel?.alias) { alias in
+            if let alias { Task { await store.setDefaultModel(alias) } }
+        } label: {
+            HStack(spacing: 4) {
+                Text(store.defaultModel?.displayName ?? String(localized: "Choose a Model"))
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+        }
+        .accessibilityLabel("Default Model")
+        .accessibilityValue(store.defaultModel?.displayName ?? "")
+    }
+
     var body: some View {
         if store.canChooseModels {
             Section {
-                LabeledContent("Default Model") {
-                    ModelPickerButton(models: store.modelList.models, selectedAlias: store.defaultModel?.alias) { alias in
-                        if let alias { Task { await store.setDefaultModel(alias) } }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(store.defaultModel?.displayName ?? String(localized: "Choose a Model"))
-                            Image(systemName: "chevron.down").font(.caption2)
-                        }
-                    }
-                    .accessibilityLabel("Default Model")
-                    .accessibilityValue(store.defaultModel?.displayName ?? "")
-                }
                 #if os(macOS)
+                LabeledContent("Default Model") { defaultModelButton }
                 // Here, not on the warning: the warning goes away once the sign-in is done.
                 .sheet(item: $signingIn) { target in
                     SignInSheet(
@@ -341,6 +345,13 @@ struct DefaultModelSection: View {
                         onSignedIn: { Task { await store.refreshModels() } }
                     )
                     .environment(store)
+                }
+                #else
+                // Not LabeledContent: on iPhone and iPad a picker opened from inside it never shows.
+                HStack {
+                    Text("Default Model")
+                    Spacer()
+                    defaultModelButton.foregroundStyle(.secondary)
                 }
                 #endif
                 if let reason = store.defaultModel?.unavailableReason {

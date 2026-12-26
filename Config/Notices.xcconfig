@@ -1,0 +1,9 @@
+// Turns on notifications for a closed iPhone or iPad (Kip/App/CloudNotices.swift). Include it at
+// the end of Signing.local.xcconfig, or run KIP_NOTIFICATIONS=1 scripts/run-latest.sh once.
+//
+// The container belongs to the developer account that signs Kip, so with another account put
+// your own here. Its name must start with "iCloud.", it has to exist in that account and be
+// ticked for both of Kip's app IDs (the Mac's and the iPhone's), and it can never be deleted.
+KIP_ICLOUD_CONTAINER = iCloud.media.shipyard.kip
+KIP_MAC_ENTITLEMENTS = Kip/Resources/KipNotices.entitlements
+KIP_PHONE_ENTITLEMENTS = Kip/Resources/KipPhone.entitlements

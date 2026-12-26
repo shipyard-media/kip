@@ -307,6 +307,8 @@ struct ConversationView: View {
         case message(ChatMessage, bottomPadding: CGFloat, folds: Bool, newerDocument: String?)
         /// Something the agent made, just after what it said about it.
         case preview(PageCards.Card)
+        /// A cart Kip filled for you to check out, just after what it said about it.
+        case cart(AgentCart)
         /// The end of what Kip did for a request: the buttons for its last words, if it had any,
         /// with how long it worked, its steps and what you allowed along the way behind them.
         case foot(run: String, message: ChatMessage?, bottomPadding: CGFloat)
@@ -316,6 +318,7 @@ struct ConversationView: View {
             case .time(let date): return "time-\(date.timeIntervalSince1970)"
             case .message(let m, _, _, _): return m.id
             case .preview(let card): return "preview-\(card.preview.id)"
+            case .cart(let c): return "cart-\(c.id)"
             case .foot(let run, _, _): return "foot-\(run)"
             }
         }
@@ -331,6 +334,7 @@ struct ConversationView: View {
             case .time: return nil
             case .message(let message, _, _, _): return message.role == .assistant ? message.run : nil
             case .preview(let card): return card.preview.run
+            case .cart(let cart): return cart.run
             case .foot(let run, _, _): return run
             }
         }
@@ -404,11 +408,18 @@ struct ConversationView: View {
                 rows.append(.message(message, bottomPadding: !made.isEmpty ? ReplyLook.gap : foot != nil || endsLive ? 0 : bottomPadding, folds: folds, newerDocument: newerDocuments[message.id]))
                 rows.append(contentsOf: made.map(Row.preview))
             }
+            // A cart Kip filled comes after its last reply too, before the line at the end.
+            if let run = previewAnchors[i] {
+                rows.append(contentsOf: store.carts(in: conv, run: run).map(Row.cart))
+            }
             if let foot { rows.append(foot) }
         }
         // Shown while the agent is still working, before it says anything about it.
         for preview in store.previewsWithoutReply(in: conv) {
             rows.append(.preview(PageCards.Card(preview: preview)))
+        }
+        for cart in store.cartsWithoutReply(in: conv) {
+            rows.append(.cart(cart))
         }
         return rows
     }
@@ -521,6 +532,10 @@ struct ConversationView: View {
                     )
                 }
                 .padding(.bottom, bottomPadding)
+                if showsMap(under: message) {
+                    // An address behind More gets no map.
+                    AddressMap(text: folds ? ReplyFold.shown(of: message.text) ?? message.text : message.text)
+                }
                 if message.role == .assistant, message.status == .sent {
                     ForEach(Array(PullRequestRef.find(in: message.text).prefix(3))) { ref in
                         PullRequestCard(ref: ref)
@@ -539,6 +554,9 @@ struct ConversationView: View {
                             FallbackHTMLCard(path: path, conv: conv, run: message.run)
                         }
                     }
+                    if ReplySegments.isReplyText(message) {
+                        MusicCards(message: message, text: folds ? ReplyFold.shown(of: message.text) ?? message.text : message.text, conv: conv)
+                    }
                 }
             }
         case .preview(let card):
@@ -555,7 +573,19 @@ struct ConversationView: View {
                     // The newest one ends where the line with the boat did.
                     .padding(.bottom, isNewest ? 4 : bottomPadding)
             }
+        case .cart(let cart):
+            if let conv {
+                CartCard(conv: conv, cart: cart)
+                    .padding(.bottom, 8)
+            }
         }
+    }
+
+    /// Under Kip's own words, once the whole reply is written, so nothing jumps while you read.
+    private func showsMap(under message: ChatMessage) -> Bool {
+        guard ReplySegments.isReplyText(message), message.status == .sent else { return false }
+        guard let conv, let run = message.run, store.isWorking(in: conv) else { return true }
+        return store.activeRuns[conv] != run
     }
 
     @ViewBuilder
@@ -673,6 +703,7 @@ struct ConversationView: View {
             messages.last(where: { $0.status == .streaming })?.text.count ?? messages.last?.text.count ?? 0,
             messages.filter { $0.status == .queued }.count,
             store.previews[conv]?.count ?? 0,
+            store.carts[conv]?.count ?? 0,
             store.isThinking(in: conv) ? 1 : 0,
             store.activeRuns[conv] == nil ? 0 : 1,
             store.optimisticWorkingConversations.contains(conv) ? 1 : 0,

@@ -55,6 +55,26 @@ public enum ToolLabel {
         if isPhoto(name) {
             return String(localized: "Looking at a photo again")
         }
+        if name == "user.show_cart" || name == "user__show_cart" {
+            return String(localized: "Showing you the cart")
+        }
+        // Kip's own browser: `exeat.browser_open`, or `browser__open` as the model calls it.
+        if verb.hasPrefix("browser_") || name.hasPrefix("browser__") {
+            let action = verb.hasPrefix("browser_") ? String(verb.dropFirst("browser_".count)) : verb
+            switch action {
+            case "open": return String(localized: "Opening a web page")
+            case "click", "type", "select": return String(localized: "Using a website")
+            case "screenshot": return String(localized: "Taking a picture of a page")
+            default: return String(localized: "Looking at a web page")
+            }
+        }
+        // A store's own catalog and cart: `exeat.shop_search`, or `shop__search` as the model calls it.
+        if verb.hasPrefix("shop_") || name.hasPrefix("shop__") {
+            let action = verb.hasPrefix("shop_") ? String(verb.dropFirst("shop_".count)) : verb
+            return action == "cart"
+                ? String(localized: "Filling the cart")
+                : String(localized: "Searching a store")
+        }
         if name.hasPrefix("user.") {
             return verb == "notify"
                 ? String(localized: "Letting you know")
@@ -135,6 +155,9 @@ public enum ToolLabel {
         return .lookUp
     }
 
+    /// A page that needs files from other websites (kip#233).
+    static var pageFiles: String { String(localized: "Loading files from other websites") }
+
     /// What an approval card says, in plain words: a phrase for what the agent wants to do and,
     /// when there is one, what it's about. The agent labels its asks `tool: target`
     /// ("exeat.read: README.md"), which becomes "Reading a file" and "README.md". The sandbox's
@@ -172,6 +195,11 @@ public enum ToolLabel {
         if lower.hasPrefix("connect ") {
             let host = String(label.dropFirst("connect ".count)).trimmingCharacters(in: .whitespaces)
             return (String(localized: "Connecting to a website"), host.isEmpty ? nil : host)
+        }
+        // "load files from fonts.net, shopcdn.com for shop.com" (kip#233).
+        if lower.hasPrefix("load files from ") {
+            let names = label.dropFirst("load files from ".count).components(separatedBy: " for ")[0]
+            return (pageFiles, names)
         }
         if lower.hasPrefix("open "), let site = ExeatApproval.plainSite(String(label.dropFirst("open ".count))) {
             // A website the rules don't list: "open linkedin.com".

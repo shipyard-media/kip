@@ -255,7 +255,7 @@ public struct DaemonBinaryLocator: Sendable {
         return nil
     }
 
-    /// Kip's own helper for Apple Contacts, Notes and Reminders, in this app only
+    /// Kip's own helper for Apple Contacts, Notes, Reminders and Messages, in this app only
     /// (`Contents/Helpers/kip-connections`). The agent starts it, so Kip tells it where.
     public func connectionsHelper(fileManager: FileManager = .default) -> URL? {
         guard let bundleURL else { return nil }

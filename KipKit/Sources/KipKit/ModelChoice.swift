@@ -234,9 +234,15 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
     public var group: String?
     public var agentDefault: Bool
     public var baseURL: String?
+    /// Whether a newer model took this one's place, when the Mac says so either way. A Mac on
+    /// an earlier version says it only of some, and then the name decides.
+    public var isOlder: Bool?
+    /// Found by searching only: the Mac's services offer hundreds, and the list stays short.
+    public var searchOnly = false
 
     enum CodingKeys: String, CodingKey {
         case agentDefault = "agent_default"
+        case isOlder = "legacy"
         case alias, available, why, needs, kind, source, via, agent, auth, group
         case modelID = "model"
         case name
@@ -261,9 +267,13 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
         auth: String? = nil,
         baseURL: String? = nil,
         group: String? = nil,
-        agentDefault: Bool = false
+        agentDefault: Bool = false,
+        isOlder: Bool? = nil,
+        searchOnly: Bool = false
     ) {
         self.alias = alias
+        self.isOlder = isOlder
+        self.searchOnly = searchOnly
         self.modelID = modelID
         self.name = name
         self.provider = provider
@@ -305,6 +315,7 @@ public struct AgentModel: Decodable, Identifiable, Hashable, Sendable {
         group = try c.decodeIfPresent(String.self, forKey: .group)
         agentDefault = try c.decodeIfPresent(Bool.self, forKey: .agentDefault) ?? false
         baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL)
+        isOlder = try? c.decodeIfPresent(Bool.self, forKey: .isOlder)
 
         if let rawSource = try c.decodeIfPresent(String.self, forKey: .source) {
             source = ModelSource(rawValue: rawSource)
@@ -452,6 +463,7 @@ public struct ModelList: Decodable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case models = "aliases"
+        case more
         case defaultAlias = "default"
         case configDefaultAlias = "config_default"
         case egress
@@ -480,7 +492,17 @@ public struct ModelList: Decodable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        models = try c.decodeIfPresent([AgentModel].self, forKey: .models) ?? []
+        let listed = try c.decodeIfPresent([AgentModel].self, forKey: .models) ?? []
+        // The rest of what the Mac's services offer, for the picker's search. A row that can't
+        // be read is one model fewer, not an empty list.
+        let known = Set(listed.map(\.alias))
+        let more = ((try? c.decodeIfPresent([LenientElement<AgentModel>].self, forKey: .more)) ?? nil)?
+            .compactMap(\.value).filter { !known.contains($0.alias) } ?? []
+        models = listed + more.map {
+            var model = $0
+            model.searchOnly = true
+            return model
+        }
         // An older agent marks the default on its row instead of naming it.
         let flags = try c.decodeIfPresent([Flag].self, forKey: .models) ?? []
         defaultAlias = try c.decodeIfPresent(String.self, forKey: .defaultAlias)
@@ -558,22 +580,94 @@ public struct ModelList: Decodable, Hashable, Sendable {
     }
 }
 
-/// The agent offering to move a conversation to another model, when you ask it to
-/// (model.offer). Kip shows it as a card with Switch; nothing changes until you tap it.
+/// The agent offering to move a conversation to another model, when you ask it to or when
+/// Kip knows one that suits the request better (model.offer). Kip shows it as a card with
+/// Switch; nothing changes until you tap it.
 public struct ModelOffer: Identifiable, Hashable, Sendable {
+    /// Why Kip suggests a model you didn't ask for, and what to know before switching.
+    public struct Suggestion: Hashable, Sendable {
+        public enum Need: String, Hashable, Sendable { case code, hard, pictures }
+        /// Nil for a reason this Kip doesn't know.
+        public var need: Need?
+        /// It answers on a plan you already have.
+        public var isOnPlan: Bool
+        public var costsMore: Bool
+        /// The conversation's model runs on your Mac, and this one doesn't.
+        public var goesOnline: Bool
+
+        public init(need: Need?, isOnPlan: Bool = false, costsMore: Bool = false, goesOnline: Bool = false) {
+            self.need = need
+            self.isOnPlan = isOnPlan
+            self.costsMore = costsMore
+            self.goesOnline = goesOnline
+        }
+
+        /// "It's better at hard questions like this one, and it's on your plan. …"
+        public var words: String {
+            var parts = [reason]
+            if goesOnline { parts.append(String(localized: "It doesn\u{2019}t run on your Mac, so this conversation would go online.")) }
+            parts.append(String(localized: "It would answer from your next message."))
+            return parts.joined(separator: " ")
+        }
+
+        private var reason: String {
+            switch (need, isOnPlan, costsMore) {
+            case (.code?, true, _): return String(localized: "It\u{2019}s better at code, and it\u{2019}s on your plan.")
+            case (.code?, _, true): return String(localized: "It\u{2019}s better at code. It costs more per message.")
+            case (.code?, _, _): return String(localized: "It\u{2019}s better at code.")
+            case (.pictures?, true, _): return String(localized: "It can see photos, which this conversation\u{2019}s model can\u{2019}t, and it\u{2019}s on your plan.")
+            case (.pictures?, _, true): return String(localized: "It can see photos, which this conversation\u{2019}s model can\u{2019}t. It costs more per message.")
+            case (.pictures?, _, _): return String(localized: "It can see photos, which this conversation\u{2019}s model can\u{2019}t.")
+            case (.hard?, true, _): return String(localized: "It\u{2019}s better at hard questions like this one, and it\u{2019}s on your plan.")
+            case (.hard?, _, true): return String(localized: "It\u{2019}s better at hard questions like this one. It costs more per message.")
+            case (.hard?, _, _): return String(localized: "It\u{2019}s better at hard questions like this one.")
+            case (nil, true, _): return String(localized: "It suits this better, and it\u{2019}s on your plan.")
+            case (nil, _, true): return String(localized: "It suits this better. It costs more per message.")
+            case (nil, _, _): return String(localized: "It suits this better.")
+            }
+        }
+    }
+
     public var conv: String
     public var run: String?
     /// The tool call it came from, so the same offer isn't shown twice.
     public var id: String
     public var alias: String
     public var name: String
+    /// Nil when you asked for the model yourself.
+    public var suggestion: Suggestion?
 
-    public init(conv: String, run: String?, id: String, alias: String, name: String) {
+    public init(conv: String, run: String?, id: String, alias: String, name: String, suggestion: Suggestion? = nil) {
         self.conv = conv
         self.run = run
         self.id = id
         self.alias = alias
         self.name = name
+        self.suggestion = suggestion
+    }
+}
+
+extension ModelOffer: Decodable {
+    enum CodingKeys: String, CodingKey {
+        case conv, run, alias, name, suggested, why
+        case id = "tc"
+        case isOnPlan = "on_plan"
+        case costsMore = "costs_more"
+        case goesOnline = "goes_online"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        conv = try c.decode(String.self, forKey: .conv)
+        alias = try c.decode(String.self, forKey: .alias)
+        run = try? c.decodeIfPresent(String.self, forKey: .run)
+        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "\(conv)-\(alias)"
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? alias
+        func flag(_ key: CodingKeys) -> Bool { (try? c.decodeIfPresent(Bool.self, forKey: key)) == true }
+        guard flag(.suggested) else { return }
+        let why = try? c.decodeIfPresent(String.self, forKey: .why)
+        suggestion = Suggestion(need: why.flatMap(Suggestion.Need.init(rawValue:)), isOnPlan: flag(.isOnPlan),
+                                costsMore: flag(.costsMore), goesOnline: flag(.goesOnline))
     }
 }
 
@@ -588,7 +682,8 @@ public struct ModelPickerSection: Identifiable, Sendable {
 public struct ModelPickerCatalog: Sendable {
     public let primarySections: [ModelPickerSection]
     public let olderSections: [ModelPickerSection]
-    private let sections: [ModelPickerSection]
+    /// Everything a search looks through, also what isn't listed without one.
+    private let all: [ModelPickerSection]
 
     public init(models: [AgentModel], selectedAlias: String? = nil) {
         let chat = models.filter { model in
@@ -600,19 +695,20 @@ public struct ModelPickerCatalog: Sendable {
         let direct = chat.filter { $0.kind == .api && $0.groupLabel != "OpenRouter" && $0.effectiveAvailable }
         let directNames = Set(direct.map { Self.normalize($0.name) }).subtracting([""])
         let directIDs = Set(direct.compactMap { $0.modelID.map(Self.normalize) }).subtracting([""])
-        let visible = chat.filter { model in
+        let findable = chat.filter { model in
             guard model.kind == .api, model.groupLabel == "OpenRouter", model.alias != selectedAlias else { return true }
             return !directNames.contains(Self.normalize(model.name)) &&
                 !directIDs.contains(Self.normalize(model.modelID ?? ""))
         }
-        sections = Self.group(visible)
+        all = Self.group(findable)
+        let visible = findable.filter { !$0.searchOnly || $0.alias == selectedAlias }
         let older = Set(visible.filter(Self.isOlder).map(\.alias))
         // Decide "all older" from the models people can actually pick, so a newer but
         // unavailable row doesn't push every usable model under "Older models".
         let usable = visible.filter(\.effectiveAvailable)
         let considered = usable.isEmpty ? visible : usable
         if considered.allSatisfy({ older.contains($0.alias) }) {
-            primarySections = sections
+            primarySections = Self.group(visible)
             olderSections = []
         } else {
             primarySections = Self.group(visible.filter { !older.contains($0.alias) || $0.alias == selectedAlias })
@@ -623,7 +719,7 @@ public struct ModelPickerCatalog: Sendable {
     public func matching(_ query: String) -> [ModelPickerSection] {
         let tokens = query.lowercased().split(whereSeparator: \.isWhitespace)
         guard !tokens.isEmpty else { return primarySections }
-        return sections.compactMap { section in
+        return all.compactMap { section in
             let matches = section.models.filter { model in
                 let fields = [model.name, model.alias, model.modelID, model.groupLabel, model.provider, model.providerSlug]
                     .compactMap { $0?.lowercased() }
@@ -637,12 +733,14 @@ public struct ModelPickerCatalog: Sendable {
         (value.split(separator: "/").last ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
-    // Version boundaries keep e.g. 4.50 from matching 4.5. A four-digit snapshot must look like MMDD.
+    // Only for a Mac that doesn't say which models are older. Version boundaries keep e.g. 4.50
+    // from matching 4.5. A four-digit snapshot must look like MMDD.
     private static let olderVersion = #/(?:^|[^0-9])(?:4[.-][5-8]|3[.-][57]|2[.-][05])(?![0-9])/#
     private static let snapshot = #/[-\s](?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}|(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01]))\b/#
 
     private static func isOlder(_ model: AgentModel) -> Bool {
-        [model.modelID, model.alias, model.name].compactMap { $0 }.contains {
+        if let isOlder = model.isOlder { return isOlder }
+        return [model.modelID, model.alias, model.name].compactMap { $0 }.contains {
             $0.contains(olderVersion) || $0.contains(snapshot)
         }
     }

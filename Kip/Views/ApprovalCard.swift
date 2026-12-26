@@ -6,6 +6,9 @@ import SwiftUI
 struct ApprovalCard: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
+    #if os(iOS)
+    @Environment(Notifications.self) private var notifications
+    #endif
     let approval: Approval
     /// In the Approvals list, a link back to the conversation it came from.
     var showsConversation = false
@@ -59,13 +62,20 @@ struct ApprovalCard: View {
                         Text(verbatim: target)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                            // A yes opens every website named here, so all of them show.
+                            .lineLimit(approval.pageSites.isEmpty ? 2 : nil)
                             .truncationMode(.middle)
+                            .fixedSize(horizontal: false, vertical: !approval.pageSites.isEmpty)
                     }
                 }
                 .accessibilityElement(children: .combine)
             }
-            if approval.kind == .site {
+            if !approval.pageSites.isEmpty {
+                Text("The page doesn\u{2019}t work without them. They can be pictures, styles or scripts.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if approval.kind == .site {
                 Text("Some sites only show their pages to people who are signed in, so Kip may still see little there.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -81,7 +91,7 @@ struct ApprovalCard: View {
             } else if let pull = approval.pullRequest {
                 PullRequestPreview(proposal: pull)
             } else if AppleConnectionAsk.isAppleTool(approval.tool), let detail = approval.detail, !detail.isEmpty {
-                // A change to Contacts, Notes or Reminders: exactly what it will do, shown in
+                // A change to Contacts, Notes or Reminders, or a text: exactly what it will do, shown in
                 // full, since that's what you're saying yes to.
                 Text(verbatim: detail)
                     .font(.subheadline)
@@ -168,6 +178,13 @@ struct ApprovalCard: View {
                 .buttonStyle(.borderless)
                 .font(.callout)
             }
+            #if os(iOS)
+            // The first time Kip needs you is when a notification makes sense (kip#134).
+            if CloudNotices.isOn, let offer = notifications.cardOffer {
+                Divider()
+                NotificationOffer(offer: offer, forRequests: true)
+            }
+            #endif
         }
         .padding(14)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -267,6 +284,7 @@ struct ApprovalCard: View {
         case .tool: return "Kip would like your OK"
         case .question: return "Kip has a question"
         case .sandbox: return "Kip would like access"
+        case .site where !approval.pageSites.isEmpty: return "Kip needs more to show a page"
         case .site: return "Kip would like to open a website"
         case .install: return "Kip would like to install software"
         }

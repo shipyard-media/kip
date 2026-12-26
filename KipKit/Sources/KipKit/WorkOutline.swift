@@ -153,9 +153,10 @@ public enum WorkOutline {
 
 /// What a finished reply says about its work: "Worked for 40 seconds · 4 steps".
 public enum FinishedWork {
-    /// Nil when there's nothing to say: a quick answer gets no line.
+    /// Nil when there's nothing to say: a quick answer gets no line, unless a coding agent gave
+    /// it instead of the conversation's model.
     public static func text(rows: [WorkOutline.Row], steps: [WorkStep], time: RunTime?) -> String? {
-        guard !rows.isEmpty else { return nil }
+        guard !rows.isEmpty || time?.by != nil else { return nil }
         let count = rows.filter(\.counts).count
         let onlyThought = count == 0 && rows.allSatisfy { $0.step?.role == .thought }
         guard let time, let seconds = time.seconds else {
@@ -168,6 +169,8 @@ public enum FinishedWork {
         var parts: [String]
         if time.wasStopped {
             parts = [String(localized: "Stopped after \(long)")]
+        } else if let by = time.by {
+            parts = [String(localized: "\(by) worked for \(long)")]
         } else if onlyThought {
             parts = [String(localized: "Thought for \(long)")]
         } else {
@@ -184,7 +187,8 @@ public enum FinishedWork {
     /// known about it.
     public static func menuTitle(rows: [WorkOutline.Row], steps: [WorkStep], time: RunTime?, plan: AgentPlan? = nil) -> String? {
         var parts: [String] = []
-        if !rows.isEmpty {
+        // A coding agent that did the work is named, also with no steps of its own (kip#220).
+        if !rows.isEmpty || time?.by != nil {
             parts = text(rows: rows, steps: steps, time: time)?.components(separatedBy: " \u{00B7} ") ?? [String(localized: "Thought it over")]
         } else if let time, let seconds = time.seconds {
             let long = duration(seconds)

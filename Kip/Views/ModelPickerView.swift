@@ -4,13 +4,13 @@ import SwiftUI
 /// Shows the model picker over a view: a popover on the Mac, a sheet on iPhone and iPad. A
 /// button and a menu item both open it this way.
 struct ModelPickerPresenter: ViewModifier {
+    @Environment(ChatStore.self) private var store
     #if os(macOS)
     private struct SignInTarget: Identifiable {
         let agent: String
         var id: String { agent }
     }
 
-    @Environment(ChatStore.self) private var store
     @State private var signingInTarget: SignInTarget?
     #endif
 
@@ -29,6 +29,9 @@ struct ModelPickerPresenter: ViewModifier {
         .onChange(of: isPresented) { _, shown in
             // Each time it opens, it starts with every model again.
             if !shown { searchText = "" }
+            // And with what your Mac's services offer today, which may be more than when Kip
+            // connected.
+            if shown { Task { await store.refreshModels() } }
         }
         #if os(macOS)
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
