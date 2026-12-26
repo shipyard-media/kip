@@ -78,6 +78,9 @@ struct AllowOnThatMac: View {
 /// iPads may allow them, and what ran.
 struct MacCommandsSection: View {
     @Environment(MacCommands.self) private var commands
+    @Environment(ChatStore.self) private var store
+    @State private var asksAgain = false
+    @State private var problem: String?
     @State private var linking: CommandLink?
     @State private var showingRecord = false
     private var keys: CommandKeys { .shared }
@@ -103,17 +106,39 @@ struct MacCommandsSection: View {
                     }
                 }
             }
+            // Always Allow is only offered in the login the agent runs in.
+            if commands.isOn, commands.sharesLoginWithAgent {
+                Button(asksAgain ? "Kip Will Ask Again" : "Ask for Every Command Again", action: askAgain)
+                    .disabled(asksAgain)
+                if let problem {
+                    Text(verbatim: problem).foregroundStyle(.red)
+                }
+            }
             Button("Show What Ran") { showingRecord = true }
         } header: {
             Text("Commands on This Mac")
         } footer: {
-            Text("When you ask for something on this Mac itself, Kip shows you the exact command first and runs it only after you allow it, each time.")
+            Text("When you ask for something on this Mac itself, Kip shows you the exact command first and runs it only after you allow it. Always Allow covers one conversation, until Kip restarts or reads something from outside.")
         }
         .sheet(item: $linking) { link in
             CommandCodeSheet(link: link) { linking = nil }
         }
         .sheet(isPresented: $showingRecord) {
             RanCommandsSheet { showingRecord = false }
+        }
+    }
+
+    private func askAgain() {
+        problem = nil
+        Task {
+            do {
+                try await store.askForEveryCommand()
+                asksAgain = true
+                try? await Task.sleep(for: .seconds(3))
+                asksAgain = false
+            } catch {
+                problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
         }
     }
 }

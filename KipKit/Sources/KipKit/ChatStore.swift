@@ -2987,23 +2987,31 @@ public final class ChatStore {
         commandsAllowedHere.removeValue(forKey: id)
     }
 
-    /// Allow, on a command for a Mac. `way` is how this device can (`CommandAsk.way`).
-    public func allow(_ ask: CommandAsk, of approval: Approval, way: CommandAsk.Way) async {
+    /// Allow, on a command for a Mac. `way` is how this device can (`CommandAsk.way`). `always`
+    /// also covers the conversation's next commands there, when the agent offered that.
+    public func allow(_ ask: CommandAsk, of approval: Approval, way: CommandAsk.Way, always: Bool = false) async {
+        let always = always && ask.canAlways
         switch way {
         case .here:
             // First, because the agent hands the command over as soon as it hears.
             commandsAllowedHere[ask.id] = ask
-            await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
+            await decide(approval, keeping: .allowed) { try await $0.approve(approval.id, always: always) }
             // It didn't go through, and the card is back.
             if approvals.contains(where: { $0.id == approval.id }) { commandsAllowedHere[ask.id] = nil }
         case .agent:
-            await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
+            await decide(approval, keeping: .allowed) { try await $0.approve(approval.id, always: always) }
         case .linked(let key):
             guard let proof = ask.proof(key: key) else { return }
             await decide(approval, keeping: .allowed) { try await $0.approve(approval.id, proof: proof) }
         case .notFromHere:
             break
         }
+    }
+
+    /// Ends Always Allow for commands, in every conversation.
+    public func askForEveryCommand() async throws {
+        guard let service else { throw AgentError.notConnected }
+        try await service.askForEveryCommand()
     }
 
     /// For Kip on the Mac: the next thing asked of it, and what came of one.

@@ -572,6 +572,22 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(calls, ["approve ap_1 always", "approve ap_2", "remove linkedin.com"])
     }
 
+    func testAlwaysAllowOnACommandGoesOnlyWhereItWasOffered() async {
+        let agent = RecordingAgent()
+        let store = ChatStore(service: agent)
+        let mac = CommandAsk.Mac(id: "MAC-1", name: "Studio", login: "sam", sameLogin: true)
+        for (id, offered) in [("tc_1", true), ("tc_2", false)] {
+            let ask = CommandAsk(id: id, command: "ls", why: "", expires: 5, mac: mac, canAlways: offered)
+            let approval = Approval(id: id, kind: .tool, title: "Running a command on your Mac", tool: "mac.run", conv: "c")
+            store.apply(.approval(approval))
+            await store.allow(ask, of: approval, way: .here, always: true)
+            // The Mac still checks what was shown on its own screen.
+            XCTAssertEqual(store.takeCommandAllowedHere(id), ask)
+        }
+        let calls = await agent.calls
+        XCTAssertEqual(calls, ["approve tc_1 always", "approve tc_2"])
+    }
+
     func testThePairingDemoStartsUnpaired() {
         let store = ChatStore.live(environment: ["KIP_DEMO": "1", "KIP_DEMO_SCREEN": "pairing"])
         XCTAssertFalse(store.isSetUp)

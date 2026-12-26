@@ -44,8 +44,10 @@ public struct CommandAsk: Hashable, Sendable {
     public var expires: Int64
     public var mac: Mac
     public var read: [Read]
+    /// The agent can keep Always Allow for this Mac, in this conversation.
+    public var canAlways: Bool
 
-    public init(id: String, command: String, folder: String = "~", why: String, expires: Int64, mac: Mac, read: [Read] = []) {
+    public init(id: String, command: String, folder: String = "~", why: String, expires: Int64, mac: Mac, read: [Read] = [], canAlways: Bool = false) {
         self.id = id
         self.command = command
         self.folder = folder
@@ -53,6 +55,7 @@ public struct CommandAsk: Hashable, Sendable {
         self.expires = expires
         self.mac = mac
         self.read = read
+        self.canAlways = canAlways
     }
 
     public static let tool = "mac.run"
@@ -73,6 +76,8 @@ public struct CommandAsk: Hashable, Sendable {
         else { return nil }
         var same = false
         if case .bool(let value)? = m["same_login"] { same = value }
+        var canAlways = false
+        if case .bool(let value)? = a["can_always"] { canAlways = value }
         var read: [Read] = []
         if case .array(let items)? = a["read"] {
             read = items.compactMap { item in
@@ -83,7 +88,7 @@ public struct CommandAsk: Hashable, Sendable {
         self.init(id: id, command: command, folder: folder, why: a["why"]?.stringValue ?? "",
                   expires: Int64(expires),
                   mac: Mac(id: macID, name: name, login: m["login"]?.stringValue ?? "", sameLogin: same),
-                  read: read)
+                  read: read, canAlways: canAlways)
     }
 
     // MARK: Words
@@ -122,6 +127,11 @@ public struct CommandAsk: Hashable, Sendable {
         guard !things.isEmpty else { return nil }
         let list = ListFormatter.localizedString(byJoining: things)
         return String(localized: "Kip read \(list) before it asked. Allow this only if it\u{2019}s what you wanted.")
+    }
+
+    /// What Always Allow covers.
+    public var alwaysNote: String {
+        String(localized: "Always Allow covers every command in this conversation on \(mac.name). Kip asks again after it reads something from outside, like a web page or an email.")
     }
 
     // MARK: The proof

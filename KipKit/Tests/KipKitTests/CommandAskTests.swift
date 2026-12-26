@@ -72,6 +72,13 @@ final class CommandAskTests: XCTestCase {
         XCTAssertEqual(same.way(thisDevice: "PHONE", links: []), .agent)
     }
 
+    func testAlwaysAllowOnlyWhenTheAgentOffersIt() throws {
+        XCTAssertFalse(try XCTUnwrap(CommandAsk(tool: "mac.run", args: args())).canAlways)
+        let offered = try XCTUnwrap(CommandAsk(tool: "mac.run", args: args { $0["can_always"] = .bool(true) }))
+        XCTAssertTrue(offered.canAlways)
+        XCTAssertTrue(offered.alwaysNote.contains("Studio"))
+    }
+
     func testTheCodeOnTheMacsScreen() {
         let link = CommandLink(mac: "0B1E2D3C-AAAA", name: "Sam\u{2019}s Mac & more", key: CommandProof.newKey())
         XCTAssertEqual(CommandLink(link: link.link), link)

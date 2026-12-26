@@ -196,7 +196,8 @@ struct ApprovalCard: View {
     }
 
     /// A command on your Mac: Allow only where your OK can reach that Mac, and only for a request
-    /// Kip could read in full. There is no Always Allow.
+    /// Kip could read in full. Always Allow only when the agent offers it: on its own Mac, for
+    /// this conversation.
     @ViewBuilder private var commandButtons: some View {
         if let ask = approval.command {
             let way = ask.way(thisDevice: AgentClient.installID(), links: CommandKeys.shared.macs)
@@ -207,14 +208,14 @@ struct ApprovalCard: View {
                 dontAllowButton
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) {
-                        dontAllowButton
-                        allowCommandButton(ask, way)
-                    }
-                    VStack(spacing: 8) {
-                        dontAllowButton
-                        allowCommandButton(ask, way)
-                    }
+                    HStack(spacing: 10) { commandAnswers(ask, way) }
+                    VStack(spacing: 8) { commandAnswers(ask, way) }
+                }
+                if ask.canAlways {
+                    Text(verbatim: ask.alwaysNote)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         } else {
@@ -232,18 +233,28 @@ struct ApprovalCard: View {
         .buttonStyle(.bordered)
     }
 
-    private func allowCommandButton(_ ask: CommandAsk, _ way: CommandAsk.Way) -> some View {
-        Button {
-            working = true
-            Task {
-                await store.allow(ask, of: approval, way: way)
-                working = false
+    @ViewBuilder private func commandAnswers(_ ask: CommandAsk, _ way: CommandAsk.Way) -> some View {
+        dontAllowButton
+        if ask.canAlways {
+            Button { allow(ask, way, always: true) } label: {
+                Text("Always Allow").frame(maxWidth: .infinity)
             }
-        } label: {
-            Text("Allow").frame(maxWidth: .infinity)
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("alwaysAllowCommand")
+        }
+        Button { allow(ask, way) } label: {
+            Text(ask.canAlways ? "Allow Once" : "Allow").frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
         .accessibilityIdentifier("allowCommand")
+    }
+
+    private func allow(_ ask: CommandAsk, _ way: CommandAsk.Way, always: Bool = false) {
+        working = true
+        Task {
+            await store.allow(ask, of: approval, way: way, always: always)
+            working = false
+        }
     }
 
     /// Allow Once, Always Allow and Don't Allow, side by side when they fit and stacked when

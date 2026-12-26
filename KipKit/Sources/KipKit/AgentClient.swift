@@ -199,8 +199,8 @@ public protocol AgentService: Sendable {
     /// A code for Kip in your own Mac login, when Kip runs in a Mac login of its own: that Kip
     /// joins as you and can change everything this Mac's Kip can. Only the Mac itself may ask.
     func newOwnLoginCode() async throws -> PairingOffer
-    /// Allow a website for good ("Always Allow"), not only for this run. Only a `.site` ask
-    /// takes `always`; for anything else it is the same as `approve(_:)`.
+    /// "Always Allow": a website or a kind of software for good, or a command's conversation on
+    /// that Mac. For anything else it is the same as `approve(_:)`.
     func approve(_ id: String, always: Bool) async throws
     /// Allow a command on a Mac this iPhone was linked to, with the proof that Mac checks.
     func approve(_ id: String, proof: String) async throws
@@ -275,6 +275,8 @@ public protocol AgentService: Sendable {
     func nextPageCheck() async throws -> PageCheckRequest?
     /// The next thing the agent asks of Kip on this Mac, or nil when nothing came in a while.
     func nextMacJob(_ hello: MacHello) async throws -> MacJob?
+    /// Ends Always Allow for commands on the Mac, in every conversation.
+    func askForEveryCommand() async throws
     /// What came of one: a JSON object.
     func reportMacJob(_ id: String, result: Data) async throws
     /// What Kip on the Mac saw, with the picture it took.
@@ -502,6 +504,7 @@ public extension AgentService {
     func stopSharing(_ id: String) async throws { throw AgentError.notAllowed }
     func nextPageCheck() async throws -> PageCheckRequest? { throw AgentError.notAllowed }
     func nextMacJob(_ hello: MacHello) async throws -> MacJob? { throw AgentError.needsUpdate }
+    func askForEveryCommand() async throws { throw AgentError.needsUpdate }
     func reportMacJob(_ id: String, result: Data) async throws { throw AgentError.needsUpdate }
     func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws { throw AgentError.notAllowed }
     func gitHub() async throws -> GitHubConnection { throw AgentError.notAllowed }
@@ -1692,6 +1695,10 @@ public struct AgentClient: AgentService {
         } catch {
             throw AgentError.badResponse
         }
+    }
+
+    public func askForEveryCommand() async throws {
+        try await sendIgnoringReply("DELETE", "v1/macs/always")
     }
 
     public func nextMacJob(_ hello: MacHello) async throws -> MacJob? {
