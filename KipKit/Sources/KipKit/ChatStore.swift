@@ -22,8 +22,19 @@ public final class ChatStore {
     public private(set) var messages: [String: [ChatMessage]] = [:]
     /// The run each conversation is waiting on.
     public private(set) var activeRuns: [String: String] = [:] {
-        didSet { keepBoats(Set(oldValue.keys).symmetricDifference(activeRuns.keys)) }
+        didSet {
+            keepBoats(Set(oldValue.keys).symmetricDifference(activeRuns.keys))
+            for conv in stopsWanted where activeRuns[conv] != nil {
+                stopsWanted.remove(conv)
+                Task { await stopRun(in: conv) }
+            }
+        }
     }
+    /// Conversations where you tapped Stop before the request had started: it stops as soon as it
+    /// has (kip#239).
+    private var stopsWanted: Set<String> = []
+    /// Conversations where Kip runs ordinary commands on your Mac without asking (kip#238).
+    public private(set) var commandsAllowed: Set<String> = []
     /// When each conversation's boat rocks, and when it last stopped (kip#212). Here rather than in
     /// a view, so the boat never starts over when one line takes another's place.
     public private(set) var boats: [String: BoatClock] = [:]
@@ -447,6 +458,8 @@ public final class ChatStore {
         endedRuns = []
         refusedRuns = []
         queuedRuns = []
+        stopsWanted = []
+        commandsAllowed = []
         activeRuns = [:]
         activity = [:]
         activityAgent = [:]
@@ -961,6 +974,8 @@ public final class ChatStore {
         take(search: nil)
         siteAccess = nil
         modelList = ModelList(models: [], defaultAlias: nil)
+        stopsWanted = []
+        commandsAllowed = []
         activeRuns = [:]
         activity = [:]
         opened = []
@@ -1009,17 +1024,13 @@ public final class ChatStore {
             // while creation is in flight (or failed awaiting Retry) doesn't kick you out.
             let localConvs = conversations.filter { isLocalConversation($0.id) && promotedConversations[$0.id] == nil }
             conversations = localConvs + convs
-            // exeat's records don't say which conversation is waiting; keep what the event said.
-            let known = Dictionary(approvals.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            approvals = pending.filter(\.isPending).map { a in
-                var a = a
-                if a.conv == nil { a.conv = known[a.id]?.conv }
-                if a.run == nil { a.run = known[a.id]?.run }
-                return a
-            }.sorted { ($0.created ?? .distantPast) < ($1.created ?? .distantPast) }
+            take(pending: pending)
             onRefreshed?()
             for conv in convs {
-                if let run = conv.activeRun { activeRuns[conv.id] = run } else { activeRuns[conv.id] = nil }
+                if let run = conv.activeRun { activeRuns[conv.id] = run } else {
+                    activeRuns[conv.id] = nil
+                    clearOptimisticWorkingIfIdle(in: conv.id)
+                }
             }
             for conv in opened { await load(conv) }
             // Events may have been missed while offline or lagging: read again what the
@@ -1367,7 +1378,10 @@ public final class ChatStore {
         let busy = activeRuns[conv] != nil || (messages[conv] ?? []).contains { $0.status == .queued }
         again.sentWhileBusy = busy
         messages[conv, default: []].append(again)
-        if !busy { optimisticWorkingConversations.insert(conv) }
+        if !busy {
+            stopsWanted.remove(conv)
+            optimisticWorkingConversations.insert(conv)
+        }
         scheduleSlowSending(for: again.id, in: conv)
         runErrors[conv] = nil
         reauthNeeded[conv] = nil
@@ -1392,7 +1406,7 @@ public final class ChatStore {
             guard let run = req.run else { return nil }
             return list.first {
                 $0.run == run && $0.role == .user && $0.kind == .message
-                    && $0.disposition != .steered && $0.disposition != .stopped
+                    && $0.disposition?.startsNothing != true
             }
         }
         let before = messages[conv] ?? []
@@ -1751,7 +1765,7 @@ public final class ChatStore {
                 }
                 return m
             }
-            let savedUserRuns = Set(saved.filter { $0.role == .user && $0.disposition != .steered && $0.disposition != .stopped }.compactMap(\.run))
+            let savedUserRuns = Set(saved.filter { $0.role == .user && $0.disposition?.startsNothing != true }.compactMap(\.run))
             let queuedFromHistory = history.queued.filter { q in
                 guard let run = q.run else { return true }
                 return !savedUserRuns.contains(run)
@@ -1780,8 +1794,8 @@ public final class ChatStore {
                     }
                     if let mRun = m.run, let sRun = s.run, mRun == sRun {
                         if m.role == .user && m.kind == .message && s.kind == .message {
-                            let mSteerOrStop = m.disposition == .steered || m.disposition == .stopped
-                            let sSteerOrStop = s.disposition == .steered || s.disposition == .stopped
+                            let mSteerOrStop = m.disposition?.startsNothing == true
+                            let sSteerOrStop = s.disposition?.startsNothing == true
                             if mSteerOrStop != sSteerOrStop {
                                 return false
                             }
@@ -1846,6 +1860,7 @@ public final class ChatStore {
                 clearOptimisticWorkingIfIdle(in: conv)
             }
             if let plan = history.plan { plans[conv] = plan }
+            if history.commandsAllowed { commandsAllowed.insert(conv) } else { commandsAllowed.remove(conv) }
             let shown = history.previews
             previews[conv] = shown + (previews[conv] ?? []).filter { p in !shown.contains { $0.id == p.id } }
             let filled = history.carts
@@ -1909,6 +1924,7 @@ public final class ChatStore {
         local.sentWhileBusy = busy
         messages[conv, default: []].append(local)
         if !busy {
+            stopsWanted.remove(conv)
             optimisticWorkingConversations.insert(conv)
         }
         scheduleSlowSending(for: local.id, in: conv)
@@ -2067,6 +2083,7 @@ public final class ChatStore {
         if opened.remove(localID) != nil { opened.insert(realID) }
         if let boat = boats.removeValue(forKey: localID) { boats[realID] = boat }
         defer { keepBoats([realID]) }
+        if stopsWanted.remove(localID) != nil { stopsWanted.insert(realID) }
         if let run = activeRuns.removeValue(forKey: localID), activeRuns[realID] == nil {
             activeRuns[realID] = run
         }
@@ -2320,7 +2337,7 @@ public final class ChatStore {
             case .interrupted:
                 $0.run = receipt.run
                 $0.status = .sent
-            case .stopped:
+            case .stopped, .allowed:
                 $0.run = receipt.run
                 $0.status = .sent
                 shouldReposition = true
@@ -2376,7 +2393,7 @@ public final class ChatStore {
             if activeRuns[conv] == nil, !endedRuns.contains(receipt.run) {
                 activeRuns[conv] = receipt.run
             }
-        case .steered, .queued, .unknown:
+        case .steered, .queued, .allowed, .unknown:
             break
         }
         if shouldReposition {
@@ -2399,7 +2416,7 @@ public final class ChatStore {
     public func lastRequestRun(in conv: String) -> String? {
         guard let message = messages[conv]?.last(where: {
             $0.role == .user && $0.kind == .message && $0.run != nil && $0.status != .queued
-                && $0.disposition != .steered && $0.disposition != .stopped
+                && $0.disposition?.startsNothing != true
         }),
               let run = message.run, request(for: run, in: conv) != nil else { return nil }
         return run
@@ -2414,7 +2431,7 @@ public final class ChatStore {
 
     /// The message of yours that started a run, if it had words.
     public func request(for run: String, in conv: String) -> ChatMessage? {
-        messages[conv]?.first { $0.run == run && $0.role == .user && $0.kind == .message && $0.disposition != .steered && $0.disposition != .stopped && !$0.text.isEmpty }
+        messages[conv]?.first { $0.run == run && $0.role == .user && $0.kind == .message && $0.disposition?.startsNothing != true && !$0.text.isEmpty }
     }
 
     /// The conversation's newest request, when it ended before its work was done. Nothing once
@@ -2453,7 +2470,10 @@ public final class ChatStore {
         let busy = activeRuns[conv] != nil || (messages[conv] ?? []).contains { $0.status == .queued || $0.status == .sending }
         again.sentWhileBusy = busy
         messages[conv, default: []].append(again)
-        if !busy { optimisticWorkingConversations.insert(conv) }
+        if !busy {
+            stopsWanted.remove(conv)
+            optimisticWorkingConversations.insert(conv)
+        }
         scheduleSlowSending(for: again.id, in: conv)
         runErrors[conv] = nil
         limitHits[conv] = nil
@@ -2543,7 +2563,22 @@ public final class ChatStore {
     /// Asks the agent to stop the run in this conversation.
     public func stopRun(in conv: String) async {
         let conv = resolvedConversationID(conv)
-        guard let service, let run = activeRuns[conv] else { return }
+        guard let service else { return }
+        guard let run = activeRuns[conv] else {
+            // Still on its way to your Mac: it stops once it starts.
+            if (messages[conv] ?? []).contains(where: { $0.role == .user && $0.status == .sending }) {
+                stopsWanted.insert(conv)
+                return
+            }
+            // This device missed how it began or ended. What your Mac says now takes the old
+            // status away, or names what to stop.
+            await load(conv)
+            guard activeRuns[conv] != nil else {
+                optimisticWorkingConversations.remove(conv)
+                return
+            }
+            return await stopRun(in: conv)
+        }
         let alreadyCancelling = cancellingRuns.contains(run)
         cancellingRuns.insert(run)
         do {
@@ -2552,8 +2587,50 @@ public final class ChatStore {
             if !alreadyCancelling && !serverCancellingRuns.contains(run) && !endedRuns.contains(run) {
                 cancellingRuns.remove(run)
             }
+            if case AgentError.server(let code, _) = error, code == 404 || code == 409 {
+                // It had ended already, and this device hadn't heard.
+                await load(conv)
+                if activeRuns[conv] != run { return }
+            }
             alert = message(for: error)
+            return
         }
+        // Your Mac says when it has stopped. If that got lost on the way, it's asked.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, self.activeRuns[conv] == run else { return }
+            await self.load(conv)
+        }
+    }
+
+    /// Kip came back to the front, where the line to your Mac may have been cut without a word:
+    /// asks what is running and what waits for you, and puts an old status right (kip#239).
+    public func catchUp() async {
+        guard let service, isConnected else { return }
+        let before = activeRuns
+        async let list = service.conversations()
+        async let waiting = service.approvals()
+        guard let (convs, pending) = try? await (list, waiting) else { return }
+        take(pending: pending)
+        for conv in convs where conv.activeRun != before[conv.id] && activeRuns[conv.id] == before[conv.id] {
+            if opened.contains(conv.id) {
+                await load(conv.id)
+            } else if conv.activeRun.map({ !endedRuns.contains($0) }) ?? true {
+                activeRuns[conv.id] = conv.activeRun
+            }
+        }
+    }
+
+    /// The cards that are up, as your Mac lists them.
+    private func take(pending: [Approval]) {
+        // An older agent doesn't say which conversation some are for; keep what the event said.
+        let known = Dictionary(approvals.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        approvals = pending.filter(\.isPending).map { a in
+            var a = a
+            if a.conv == nil { a.conv = known[a.id]?.conv }
+            if a.run == nil { a.run = known[a.id]?.run }
+            return a
+        }.sorted { ($0.created ?? .distantPast) < ($1.created ?? .distantPast) }
     }
 
     /// Cancels a queued message before it starts running, without disturbing the active run.
@@ -2700,7 +2777,7 @@ public final class ChatStore {
     }
 
     public func isCancelling(in conv: String) -> Bool {
-        activeRuns[conv].map { cancellingRuns.contains($0) } ?? false
+        activeRuns[conv].map { cancellingRuns.contains($0) } ?? stopsWanted.contains(conv)
     }
 
     public func isInterruptInProgress(for message: ChatMessage, in conv: String) -> Bool {
@@ -3023,23 +3100,65 @@ public final class ChatStore {
         commandsAllowedHere.removeValue(forKey: id)
     }
 
+    /// Set by Kip on the Mac: keeps an Allow All in This Chat that was pressed on this Mac's own
+    /// screen, where the program that runs commands looks for it (`MacAnswers`).
+    @ObservationIgnored public var keepsChatOk: (@MainActor (ChatOk) throws -> Void)?
+
     /// Allow, on a command for a Mac. `way` is how this device can (`CommandAsk.way`).
-    public func allow(_ ask: CommandAsk, of approval: Approval, way: CommandAsk.Way) async {
+    /// `wholeChat`: also every ordinary command in this conversation from now on (kip#238).
+    public func allow(_ ask: CommandAsk, of approval: Approval, way: CommandAsk.Way, wholeChat: Bool = false) async {
+        let chat = wholeChat && ask.wholeChat ? approval.conv.map { ChatOk(chat: $0, mac: ask.mac.id) } : nil
         switch way {
         case .here:
             // First, because the agent hands the command over as soon as it hears.
             commandsAllowedHere[ask.id] = ask
-            await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
+            if let chat {
+                do { try keepsChatOk?(chat) } catch {
+                    alert = message(for: error)
+                    commandsAllowedHere[ask.id] = nil
+                    return
+                }
+            }
+            await approve(approval, proof: nil, chat: chat.map { ChatGrant($0) })
             // It didn't go through, and the card is back.
             if approvals.contains(where: { $0.id == approval.id }) { commandsAllowedHere[ask.id] = nil }
         case .agent:
-            await decide(approval, keeping: .allowed) { try await $0.approve(approval.id) }
+            await approve(approval, proof: nil, chat: chat.map { ChatGrant($0) })
         case .linked(let key):
             guard let proof = ask.proof(key: key) else { return }
-            await decide(approval, keeping: .allowed) { try await $0.approve(approval.id, proof: proof) }
+            await approve(approval, proof: proof, chat: chat.map { ChatGrant($0, proof: $0.proof(key: key)) })
         case .notFromHere:
             break
         }
+    }
+
+    private func approve(_ approval: Approval, proof: String?, chat: ChatGrant?) async {
+        await decide(approval, keeping: .allowed) { service in
+            if let chat {
+                try await service.approve(approval.id, proof: proof, chat: chat)
+            } else if let proof {
+                try await service.approve(approval.id, proof: proof)
+            } else {
+                try await service.approve(approval.id)
+            }
+        }
+    }
+
+    /// Kip asks before each command in this conversation again.
+    public func askAboutCommands(in conv: String) async {
+        let conv = resolvedConversationID(conv)
+        guard let service else { return }
+        do {
+            try await service.askAboutCommands(in: conv)
+            commandsAllowed.remove(conv)
+        } catch {
+            alert = message(for: error)
+        }
+    }
+
+    /// Install for Every Chat: this one now, and in every chat's workspace from now on (exeat#85).
+    public func installForEveryChat(_ approval: Approval) async {
+        await decide(approval, keeping: .allowed) { try await $0.approveForEveryChat(approval.id) }
     }
 
     /// For Kip on the Mac: the next thing asked of it, and what came of one.
@@ -3503,6 +3622,7 @@ public final class ChatStore {
                         if list[i].disposition == .interrupted
                             || list[i].disposition == .steered
                             || list[i].disposition == .stopped
+                            || list[i].disposition == .allowed
                             || list[i].disposition == .started {
                             hasNonQueuedDisposition = true
                             continue
@@ -3797,6 +3917,8 @@ public final class ChatStore {
         case .conversationModel(let conv, let alias):
             if let i = conversations.firstIndex(where: { $0.id == conv }) { conversations[i].alias = alias }
             modelOffers[conv]?.removeAll { $0.alias == alias }
+        case .conversationCommands(let conv, let allowed):
+            if allowed { commandsAllowed.insert(conv) } else { commandsAllowed.remove(conv) }
         case .defaultModel(let alias):
             modelList.defaultAlias = alias
         case .profile(var updated):
@@ -3871,7 +3993,7 @@ public final class ChatStore {
     /// and that reply belongs below your message, not above it.
     public func isWaitingFollowUp(_ m: ChatMessage, behind run: String, in list: [ChatMessage]) -> Bool {
         guard m.role == .user, m.kind == .message, m.run != run else { return false }
-        if m.disposition == .steered || m.disposition == .stopped { return false }
+        if m.disposition?.startsNothing == true { return false }
         if m.status == .queued { return true }
         guard m.status == .sending, m.run == nil, m.sentWhileBusy else { return false }
         // If this follow-up's own run already started, its message of yours carries that run
@@ -3894,7 +4016,7 @@ public final class ChatStore {
     ) {
         var list = messages[conv] ?? []
         let resolvedDisposition = disposition ?? (steered ? .steered : nil)
-        let isSteerOrStop = steered || resolvedDisposition == .steered || resolvedDisposition == .stopped
+        let isSteerOrStop = steered || resolvedDisposition?.startsNothing == true
 
         let matchedIndex: Int? = {
             if let cid = clientMessageID,
@@ -3908,7 +4030,7 @@ public final class ChatStore {
             if !isSteerOrStop,
                let i = list.firstIndex(where: {
                    $0.run == run && $0.role == .user && $0.kind == .message
-                       && $0.disposition != .steered && $0.disposition != .stopped
+                       && $0.disposition?.startsNothing != true
                }) {
                 return i
             }
@@ -3978,7 +4100,7 @@ public final class ChatStore {
                 }
             }
             let messageID = list[i].id
-            let shouldReposition = isSteerOrStop || list[i].disposition == .steered || list[i].disposition == .stopped
+            let shouldReposition = isSteerOrStop || list[i].disposition?.startsNothing == true
             if list[i].disposition == .interrupted && !endedRuns.contains(run) {
                 pendingInterruptRuns.insert(run)
             }
@@ -4005,7 +4127,7 @@ public final class ChatStore {
 
         let newID = steerID.map { "user-steer-\($0)" }
             ?? clientMessageID.map { "user-\($0)" }
-            ?? (resolvedDisposition == .stopped ? "user-stop-\(run)-\(UUID().uuidString)" : "user-\(run)")
+            ?? (resolvedDisposition?.startsNothing == true ? "user-stop-\(run)-\(UUID().uuidString)" : "user-\(run)")
         guard !list.contains(where: { $0.id == newID }) else { return }
         let initialStatus: ChatMessage.Status = (resolvedDisposition == .queued
             && !startedRuns.contains(run) && !endedRuns.contains(run) && activeRuns[conv] != run) ? .queued : .sent

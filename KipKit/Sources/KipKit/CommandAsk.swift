@@ -44,8 +44,15 @@ public struct CommandAsk: Hashable, Sendable {
     public var expires: Int64
     public var mac: Mac
     public var read: [Read]
+    /// What makes this one risky, as the agent read it: `deletes`, `publishes`, `installs`,
+    /// `keys`, `settings`, `outside`, `internet` or `unclear`. Nil for an ordinary one. Only for
+    /// the card's words: the Mac reads the command again itself before it runs one unasked.
+    public var risk: String?
+    /// The card can offer Allow All in This Chat (kip#238).
+    public var wholeChat: Bool
 
-    public init(id: String, command: String, folder: String = "~", why: String, expires: Int64, mac: Mac, read: [Read] = []) {
+    public init(id: String, command: String, folder: String = "~", why: String, expires: Int64, mac: Mac, read: [Read] = [],
+                risk: String? = nil, wholeChat: Bool = false) {
         self.id = id
         self.command = command
         self.folder = folder
@@ -53,6 +60,8 @@ public struct CommandAsk: Hashable, Sendable {
         self.expires = expires
         self.mac = mac
         self.read = read
+        self.risk = risk
+        self.wholeChat = wholeChat
     }
 
     public static let tool = "mac.run"
@@ -73,6 +82,9 @@ public struct CommandAsk: Hashable, Sendable {
         else { return nil }
         var same = false
         if case .bool(let value)? = m["same_login"] { same = value }
+        let risk = a["risk"]?.stringValue
+        var wholeChat = false
+        if risk == nil, case .bool(let value)? = a["whole_chat"] { wholeChat = value }
         var read: [Read] = []
         if case .array(let items)? = a["read"] {
             read = items.compactMap { item in
@@ -83,7 +95,7 @@ public struct CommandAsk: Hashable, Sendable {
         self.init(id: id, command: command, folder: folder, why: a["why"]?.stringValue ?? "",
                   expires: Int64(expires),
                   mac: Mac(id: macID, name: name, login: m["login"]?.stringValue ?? "", sameLogin: same),
-                  read: read)
+                  read: read, risk: risk, wholeChat: wholeChat)
     }
 
     // MARK: Words
@@ -122,6 +134,22 @@ public struct CommandAsk: Hashable, Sendable {
         guard !things.isEmpty else { return nil }
         let list = ListFormatter.localizedString(byJoining: things)
         return String(localized: "Kip read \(list) before it asked. Allow this only if it\u{2019}s what you wanted.")
+    }
+
+    /// Why Kip asks about this one also when the chat's commands are allowed. Nil when it's an
+    /// ordinary one.
+    public var riskNote: String? {
+        switch risk {
+        case nil: return nil
+        case "deletes": return String(localized: "This deletes something.")
+        case "publishes": return String(localized: "This sends or publishes something.")
+        case "installs": return String(localized: "This installs software on your Mac.")
+        case "keys": return String(localized: "This uses a key, a password or a sign-in.")
+        case "settings": return String(localized: "This changes how your Mac is set up.")
+        case "outside": return String(localized: "This reaches outside the project\u{2019}s folder.")
+        case "internet": return String(localized: "This gets something from the internet.")
+        default: return String(localized: "Kip can\u{2019}t tell everything this would do.")
+        }
     }
 
     // MARK: The proof
@@ -169,6 +197,108 @@ public struct CommandAsk: Hashable, Sendable {
 
     var allowance: Allowance {
         Allowance(id: id, mac: mac.id, command: command, folder: folder, expires: expires)
+    }
+}
+
+/// Allow All in This Chat (kip#238): the ordinary commands of one conversation, on one Mac, until
+/// then. A risky one still asks.
+public struct ChatOk: Codable, Hashable, Sendable {
+    public var chat: String
+    public var mac: String
+    /// Unix seconds.
+    public var at: Int64
+    public var until: Int64
+
+    static let days: Int64 = 30
+
+    public init(chat: String, mac: String, now: Date = Date()) {
+        self.init(chat: chat, mac: mac, at: Int64(now.timeIntervalSince1970))
+    }
+
+    init(chat: String, mac: String, at: Int64) {
+        self.chat = chat
+        self.mac = mac
+        self.at = at
+        until = at + Self.days * 24 * 60 * 60
+    }
+
+    /// The same bytes as planloop's `mac_command.rs`, `ChatOk::message`; the tests share a case.
+    var proofMessage: Data { Data("kip-mac-chat/1\n\(mac)\n\(at)\n\(until)\n\(chat)".utf8) }
+
+    public func proof(key: String) -> String? { CommandProof.tag(key: key, message: proofMessage) }
+}
+
+/// What goes to the agent with Allow when it's for the whole chat.
+public struct ChatGrant: Encodable, Hashable, Sendable {
+    public var at: Int64
+    public var until: Int64
+    /// From an iPhone linked to that Mac.
+    public var proof: String?
+
+    public init(_ ok: ChatOk, proof: String? = nil) {
+        at = ok.at
+        until = ok.until
+        self.proof = proof
+    }
+}
+
+/// The answers a Mac keeps for itself, beside its record of what ran: which chats' commands are
+/// allowed, and whether Kip asks before each command or only before risky ones. The program that
+/// runs a command goes by these files, and by nothing the agent says.
+public struct MacAnswers: Sendable {
+    public var folder: URL
+
+    public init(folder: URL) { self.folder = folder }
+
+    /// When Kip asks. Every command, until you change it.
+    public enum Ask: String, Codable, CaseIterable, Sendable {
+        case every, risky
+    }
+
+    private struct Setting: Codable { var ask: Ask }
+
+    public var ask: Ask {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("asks.json", isDirectory: false)),
+              let setting = try? JSONDecoder().decode(Setting.self, from: data) else { return .every }
+        return setting.ask
+    }
+
+    public func setAsk(_ ask: Ask) throws {
+        try write(Setting(ask: ask), to: folder.appendingPathComponent("asks.json", isDirectory: false))
+    }
+
+    /// You pressed Allow All in This Chat on this Mac's own screen.
+    public func keep(_ ok: ChatOk) throws {
+        struct Kept: Encodable {
+            var mac: String
+            var at: Int64
+            var until: Int64
+            var by = "this Mac"
+        }
+        guard let file = file(for: ok.chat) else { throw AgentError.badResponse }
+        try write(Kept(mac: ok.mac, at: ok.at, until: ok.until), to: file)
+    }
+
+    /// Kip asks again in that chat, and no answer given before `at` counts any more.
+    public func forget(_ chat: String, at: Int64 = Int64(Date().timeIntervalSince1970)) throws {
+        struct Off: Encodable { var off: Int64 }
+        guard let file = file(for: chat) else { throw AgentError.badResponse }
+        try write(Off(off: at), to: file)
+    }
+
+    /// Nil for a name that isn't a conversation's: it becomes a file's name.
+    private func file(for chat: String) -> URL? {
+        let plain = !chat.isEmpty && chat.count <= 64 && chat.unicodeScalars.allSatisfy {
+            ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "_" || $0 == "-"
+        }
+        guard plain else { return nil }
+        return folder.appendingPathComponent("chats", isDirectory: true).appendingPathComponent("\(chat).json", isDirectory: false)
+    }
+
+    private func write(_ value: some Encodable, to file: URL) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(value).write(to: file, options: .atomic)
     }
 }
 
@@ -265,22 +395,32 @@ public struct MacHello: Encodable, Hashable, Sendable {
     public var login: String
     public var commands: Bool
     public var login_proof: String?
+    /// When this Mac asks: `every` or `risky`. An older Kip says nothing and asks every time.
+    public var asks: String?
 
-    public init(runner: String, name: String, login: String, commands: Bool, loginProof: String? = nil) {
+    public init(runner: String, name: String, login: String, commands: Bool, loginProof: String? = nil,
+                asks: MacAnswers.Ask? = nil) {
         self.runner = runner
         self.name = name
         self.login = login
         self.commands = commands
         self.login_proof = loginProof
+        self.asks = asks?.rawValue
     }
 }
 
-/// Work for this Mac: `check` (say you're there), `run` or `stop`.
+/// Work for this Mac: `check` (say you're there), `run`, `stop`, or `forget` (ask again in a chat).
 public struct MacJob: Decodable, Hashable, Sendable {
     public var type: String
     public var id: String
     var ask: CommandAsk.Allowance?
     var proofs: Proofs?
+    /// The conversation it's for, and your Allow All in This Chat with proofs of its own.
+    public var chat: String?
+    var chat_ok: ChatOk?
+    var chat_proofs: Proofs?
+    /// On `forget`: when you took it back.
+    public var at: Int64?
 
     struct Proofs: Codable, Hashable, Sendable {
         var device: String?
@@ -304,6 +444,9 @@ public struct MacOrder: Encodable, Sendable {
     var log: String
     var protect: [String]
     var ports: [UInt16]
+    var chat: String?
+    var chat_ok: ChatOk?
+    var chat_proofs: MacJob.Proofs?
 
     struct Linked: Encodable, Sendable {
         var name: String
@@ -324,6 +467,9 @@ public struct MacOrder: Encodable, Sendable {
         self.log = log.path
         self.protect = protect.map(\.path)
         self.ports = ports
+        self.chat = job.chat
+        self.chat_ok = job.chat_ok
+        self.chat_proofs = job.chat_proofs
     }
 
     /// One line of JSON, with its newline.
@@ -340,11 +486,21 @@ public struct RanCommand: Identifiable, Hashable, Sendable {
     public var command: String
     public var folder: String
     public var at: Date?
-    /// Where it was allowed: "this Mac", or the iPhone's name.
+    /// Where it was allowed: "this Mac", or the iPhone's name. "this chat" or "your setting" when
+    /// it ran without a card.
     public var allowedOn: String
     /// `done`, `stopped`, `timed_out` or `refused`; nil while it runs, or when Kip closed first.
     public var state: String?
     public var exit: Int?
+
+    /// Why it ran without a card, when it did: "Allowed for the chat".
+    public var unasked: String? {
+        switch allowedOn {
+        case "this chat": return String(localized: "Allowed for the chat")
+        case "your setting": return String(localized: "Ran without asking")
+        default: return nil
+        }
+    }
 
     /// Reads the record: a line when a command starts and one when it ends.
     public static func list(_ record: String) -> [RanCommand] {

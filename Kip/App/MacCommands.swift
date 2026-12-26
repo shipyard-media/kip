@@ -26,6 +26,22 @@ final class MacCommands {
         }
     }
 
+    /// Whether Kip asks before every command, or only before risky ones (kip#238). Kept beside the
+    /// record on this Mac: only the program that checks a command goes by it.
+    private(set) var ask: MacAnswers.Ask
+
+    func setAsk(_ new: MacAnswers.Ask) {
+        guard new != ask else { return }
+        do {
+            try Self.answers.setAsk(new)
+            ask = new
+            // The agent hears of it with the next question; asked again right away.
+            restart()
+        } catch {
+            Self.log.error("Couldn't keep when to ask about commands")
+        }
+    }
+
     /// The agent runs in this very login, so Allow on any of the owner's devices counts and no
     /// iPhone has to be linked.
     private(set) var sharesLoginWithAgent = false
@@ -40,6 +56,7 @@ final class MacCommands {
 
     init() {
         isOn = !UserDefaults.standard.bool(forKey: Self.offKey)
+        ask = Self.answers.ask
         sharesLoginWithAgent = Self.key(at: Self.loginKey(configuration)) != nil
     }
 
@@ -51,9 +68,12 @@ final class MacCommands {
             .appendingPathComponent("Library/Application Support/Kip/Commands/ran.jsonl", isDirectory: false)
     }
 
+    static var answers: MacAnswers { MacAnswers(folder: record.deletingLastPathComponent()) }
+
     /// Starts listening. Safe to call again.
     func start(with store: ChatStore) {
         self.store = store
+        store.keepsChatOk = { try Self.answers.keep($0) }
         guard loop == nil, ProcessInfo.processInfo.environment["KIP_DEMO"] != "1" else { return }
         restart()
     }
@@ -102,7 +122,7 @@ final class MacCommands {
         if sharesLoginWithAgent != (key != nil) { sharesLoginWithAgent = key != nil }
         return MacHello(runner: runner, name: Self.macName, login: NSUserName(),
                         commands: isOn && Self.helper() != nil,
-                        loginProof: key.flatMap { CommandProof.login(key: $0, mac: runner) })
+                        loginProof: key.flatMap { CommandProof.login(key: $0, mac: runner) }, asks: ask)
     }
 
     // MARK: One job
@@ -115,6 +135,13 @@ final class MacCommands {
             stop(job.id)
         case "run":
             Task { await run(job) }
+        case "forget":
+            guard let chat = job.chat else { return }
+            // Never earlier than now by much: an old answer must not come back.
+            let now = Int64(Date().timeIntervalSince1970)
+            do { try Self.answers.forget(chat, at: job.at.map { max(now - 60, min($0, now)) } ?? now) } catch {
+                Self.log.error("Couldn't forget that a chat's commands were allowed")
+            }
         default:
             break
         }

@@ -204,6 +204,13 @@ public protocol AgentService: Sendable {
     func approve(_ id: String, always: Bool) async throws
     /// Allow a command on a Mac this iPhone was linked to, with the proof that Mac checks.
     func approve(_ id: String, proof: String) async throws
+    /// The same for every ordinary command in this chat. `proof` as above, or nil on the Mac itself
+    /// and where Kip's agent can vouch.
+    func approve(_ id: String, proof: String?, chat: ChatGrant) async throws
+    /// Allow an install and have that software in every chat from now on.
+    func approveForEveryChat(_ id: String) async throws
+    /// Kip asks before each command in this chat again.
+    func askAboutCommands(in conv: String) async throws
     /// The websites you always allow, like "linkedin.com", sorted.
     func allowedSites() async throws -> [String]
     /// Today's model use and the daily limit.
@@ -452,6 +459,9 @@ public extension AgentService {
     func reorderConversations(_ ids: [String]) async throws -> [ConversationSummary] { throw AgentError.needsUpdate }
     func approve(_ id: String, always: Bool) async throws { try await approve(id) }
     func approve(_ id: String, proof: String) async throws { try await approve(id) }
+    func approve(_ id: String, proof: String?, chat: ChatGrant) async throws { try await approve(id) }
+    func approveForEveryChat(_ id: String) async throws { try await approve(id) }
+    func askAboutCommands(in conv: String) async throws { throw AgentError.needsUpdate }
     func allowedSites() async throws -> [String] { [] }
     // A test double or a Mac too old to keep a limit Kip can change.
     func profile() async throws -> UserProfile? { nil }
@@ -925,6 +935,26 @@ public struct AgentClient: AgentService {
         let _: Anything = try await send("POST", "v1/approvals/\(safe)/approve", body: ["proof": proof])
     }
 
+    public func approve(_ id: String, proof: String?, chat: ChatGrant) async throws {
+        let safe = try Self.segment(id)
+        struct Body: Encodable {
+            var proof: String?
+            var chat: ChatGrant
+        }
+        struct Anything: Decodable {}
+        let _: Anything = try await send("POST", "v1/approvals/\(safe)/approve", body: Body(proof: proof, chat: chat))
+    }
+
+    public func approveForEveryChat(_ id: String) async throws {
+        let safe = try Self.segment(id)
+        struct Anything: Decodable {}
+        let _: Anything = try await send("POST", "v1/approvals/\(safe)/approve", body: ["every": true])
+    }
+
+    public func askAboutCommands(in conv: String) async throws {
+        try await sendWithoutBody("DELETE", "v1/conversations/\(Self.segment(conv))/commands")
+    }
+
     public func deny(_ id: String) async throws {
         let safe = try Self.segment(id)
         try await sendIgnoringReply("POST", "v1/approvals/\(safe)/deny")
@@ -1022,8 +1052,17 @@ public struct AgentClient: AgentService {
     // MARK: Allowed software
 
     public func allowedSoftware() async throws -> [AllowedSoftware] {
-        struct List: Decodable { var allowed: [AllowedSoftware] }
-        return try await (get("v1/installs") as List).allowed
+        struct Kept: Decodable {
+            var id: String
+            var name: String
+            var state: String?
+        }
+        struct List: Decodable {
+            var allowed: [AllowedSoftware]
+            var kept: [Kept]?
+        }
+        let list: List = try await get("v1/installs")
+        return (list.kept ?? []).map { AllowedSoftware(kind: $0.id, what: $0.name, state: $0.state ?? "ready") } + list.allowed
     }
 
     public func removeAllowedSoftware(_ kind: String) async throws {

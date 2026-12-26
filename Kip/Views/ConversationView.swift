@@ -67,8 +67,8 @@ struct ConversationView: View {
                                 ForEach(rows.dropFirst(older)) { placedRow($0, newestFoot: newestFoot, isLive: live != nil) }
                                 if let conv {
                                     footer(for: conv)
-                                    // While Kip waits for you, the card that asks says it.
-                                    if let live, live.state == .working {
+                                    // Under the card that asks, it says that Kip waits for you.
+                                    if let live {
                                         LiveFoot(line: live, conv: conv)
                                             .padding(.vertical, 4)
                                     }

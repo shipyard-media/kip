@@ -140,6 +140,11 @@ struct ConversationMenu: View {
                 }
                 if let conv {
                     Divider()
+                    if store.commandsAllowed.contains(conv) {
+                        Button("Ask About Commands Again", systemImage: "hand.raised") {
+                            Task { await store.askAboutCommands(in: conv) }
+                        }
+                    }
                     Button("Rename…", systemImage: "pencil") {
                         navigator.rename(conv, in: store)
                     }
@@ -196,6 +201,11 @@ struct ConversationTitle: View {
                         Button("Model…", systemImage: "cpu") { pickingModel = true }
                     }
                     if let conv {
+                        if store.commandsAllowed.contains(conv) {
+                            Button("Ask About Commands Again", systemImage: "hand.raised") {
+                                Task { await store.askAboutCommands(in: conv) }
+                            }
+                        }
                         Button("Rename…", systemImage: "pencil") {
                             navigator.rename(conv, in: store)
                         }

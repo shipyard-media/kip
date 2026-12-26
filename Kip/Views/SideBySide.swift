@@ -187,7 +187,7 @@ struct PageComposer: View {
 
     private var line: Line? {
         if let ask = store.approvals(in: conv).first {
-            return Line(text: String(localized: "Kip needs you: \(ask.title)"), leadsToChat: true)
+            return Line(text: String(localized: "Waiting for you: \(ask.title)"), leadsToChat: true)
         }
         if store.isWorking(in: conv) {
             let step = store.currentStep(in: conv).map { "\($0.live)\u{2026}" }

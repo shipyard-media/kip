@@ -1485,6 +1485,99 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(rejected?.steerState?.caption, "Not added \u{2014} stopped before it reached Kip")
     }
 
+    // MARK: An old status (kip#239)
+
+    func testStopWithNoKnownRunAsksTheMac() async {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        XCTAssertNil(store.activeRuns["a"])
+        // It runs on the Mac, and this device never heard.
+        agent.stubbedHistory["a"] = {
+            var h = ConversationHistory(id: "a", messages: [])
+            h.activeRun = "run_9"
+            return h
+        }()
+        await store.stopRun(in: "a")
+        XCTAssertEqual(agent.calls, ["cancel run_9"])
+    }
+
+    func testStoppingWhatHadEndedClearsTheStatus() async {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        agent.missing = true
+        await store.stopRun(in: "a")
+        XCTAssertFalse(store.isWorking(in: "a"))
+        XCTAssertNil(store.alert)
+    }
+
+    func testStopBeforeItStartedStopsItOnceItHas() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [SendReceipt(run: "run_1", queued: false, disposition: .started)]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        agent.holdSends = true
+        let sending = Task { await store.send("Go", in: "a") }
+        for _ in 0..<200 where agent.heldCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+        await store.stopRun(in: "a")
+        XCTAssertTrue(store.isCancelling(in: "a"))
+        XCTAssertEqual(agent.calls, [])
+        agent.releaseSends()
+        await sending.value
+        for _ in 0..<200 where agent.calls.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(agent.calls, ["cancel run_1"])
+    }
+
+    func testComingBackToTheFrontPutsTheStatusRight() async {
+        let agent = FakeAgent()
+        let store = await storeWithThree(agent)
+        store.handle(.connected)
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        store.apply(.run(RunInfo(id: "run_2", conv: "b", state: "running")))
+        agent.setActiveRun("run_2", in: "b")
+        agent.stubbedApprovals = [Approval(id: "ap_1", kind: .site, title: "Allow Kip to open x.com?", conv: "b")]
+        await store.catchUp()
+        XCTAssertFalse(store.isWorking(in: "a"), "it ended while nobody was listening")
+        XCTAssertTrue(store.isWorking(in: "b"))
+        XCTAssertEqual(store.liveLine(in: "b")?.words, "Waiting for you")
+        XCTAssertEqual(store.liveLine(in: "b")?.state, .needsYou)
+    }
+
+    func testASandboxCardKnowsItsConversation() throws {
+        let json = #"{"id":"ap_1","label":"x","state":"pending","site":"x.com:443","conv":"c_1","run":"r_1"}"#
+        let approval = try JSONDecoder().decode(ExeatApproval.self, from: Data(json.utf8)).approval
+        XCTAssertEqual(approval.conv, "c_1")
+        XCTAssertEqual(approval.run, "r_1")
+    }
+
+    func testAnInstallThatKeepsComingBackIsSuggestedForEveryChat() throws {
+        func ask(_ rest: String) throws -> InstallAsk {
+            try JSONDecoder().decode(InstallAsk.self, from: Data(#"{"kind":"rust","what":"Rust","packages":[]\#(rest)}"#.utf8))
+        }
+        XCTAssertNil(try ask("").suggestion)
+        XCTAssertNil(try ask(#","every":true,"times":2"#).suggestion)
+        XCTAssertNil(try ask(#","times":5"#).suggestion, "a project's own list can't be kept")
+        XCTAssertEqual(try ask(#","every":true,"times":3"#).suggestion, "This has happened 3 times. Include it from now on?")
+    }
+
+    func testTypedAlwaysAllowStartsNoRequest() async {
+        let agent = FakeAgent()
+        agent.sendReceipts = [
+            SendReceipt(run: "run_1", queued: false, disposition: .started),
+            SendReceipt(run: "run_1", queued: false, disposition: .allowed, targetRun: "run_1"),
+        ]
+        let store = await storeWithThree(agent)
+        await store.open("a")
+        await store.send("Build it", in: "a")
+        store.apply(.run(RunInfo(id: "run_1", conv: "a", state: "running")))
+        await store.send("always allow", in: "a")
+        XCTAssertEqual(store.messages["a"]?.last?.disposition, .allowed)
+        XCTAssertEqual(store.messages["a"]?.last?.status, .sent)
+        XCTAssertEqual(store.request(for: "run_1", in: "a")?.text, "Build it")
+    }
+
     func testOptimisticStopCancellingStateAndErrorRevert() async {
         let agent = FakeAgent()
         agent.sendReceipts = [SendReceipt(run: "run_1", queued: false, disposition: .started)]
@@ -2424,7 +2517,11 @@ final class FakeAgent: AgentService, @unchecked Sendable {
     func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary {
         UsageSummary(used: 0, limit: tokens, dailyLimit: tokens)
     }
-    func approvals() async throws -> [Approval] { [] }
+    var stubbedApprovals: [Approval] = []
+    func approvals() async throws -> [Approval] { stubbedApprovals }
+    func setActiveRun(_ run: String?, in conv: String) {
+        for i in rows.indices where rows[i].id == conv { rows[i].activeRun = run }
+    }
     func approve(_ id: String) async throws {}
     func deny(_ id: String) async throws {}
     func answer(_ id: String, with text: String) async throws {}

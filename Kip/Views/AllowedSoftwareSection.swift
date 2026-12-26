@@ -1,8 +1,8 @@
 import KipKit
 import SwiftUI
 
-/// The kinds of software you chose Always Allow for, like Node packages. Removing one means
-/// Kip asks again the next time it wants to install that kind.
+/// The software every chat has, and the kinds you chose Always Allow for, like Node packages.
+/// Removing one means Kip asks again the next time.
 struct AllowedSoftwareSection: View {
     @Environment(ChatStore.self) private var store
 
@@ -21,7 +21,19 @@ struct AllowedSoftwareSection: View {
                 }
                 ForEach(software) { kind in
                     HStack {
-                        Label(kind.what, systemImage: "shippingbox")
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: kind.what)
+                                if kind.isInEveryChat {
+                                    Text(verbatim: kind.note ?? String(localized: "In every chat"))
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        } icon: {
+                            Image(systemName: "shippingbox")
+                        }
+                        .accessibilityElement(children: .combine)
                         Spacer()
                         Button("Remove", role: .destructive) { remove(kind) }
                             .buttonStyle(.borderless)
@@ -35,7 +47,7 @@ struct AllowedSoftwareSection: View {
                 if let problem {
                     Text(problem).foregroundStyle(.red)
                 } else {
-                    Text("Kip installs software in its own workspace, not on your Mac. When you tap Always Allow, that kind of software is listed here. Kip asks again before installing a kind you remove.")
+                    Text("Kip installs software in its own workspace, not on your Mac. Software you install for every chat is listed here, and so are the kinds you always allow. Kip asks again about what you remove.")
                 }
             }
         }

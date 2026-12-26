@@ -49,6 +49,8 @@ public enum SendDisposition: Hashable, Sendable, Decodable {
     case interrupted
     case stopped
     case queued
+    /// "Always allow", typed while a card was up: it counted as the answer, and started nothing.
+    case allowed
     case unknown(String)
 
     public init(rawValue: String) {
@@ -58,9 +60,13 @@ public enum SendDisposition: Hashable, Sendable, Decodable {
         case "interrupted": self = .interrupted
         case "stopped": self = .stopped
         case "queued": self = .queued
+        case "allowed": self = .allowed
         default: self = .unknown(rawValue)
         }
     }
+
+    /// The message went to a request that was running already, so no request is its own.
+    var startsNothing: Bool { self == .steered || self == .stopped || self == .allowed }
 
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -321,6 +327,8 @@ public struct ConversationHistory: Decodable, Sendable {
     public var modelOffer: ModelOffer?
     /// Replies in which a plan reached its own limit.
     public var planLimits: [PlanLimit] = []
+    /// You chose Allow All in This Chat for commands on your Mac.
+    public var commandsAllowed = false
 
     /// A row of the history. Notes the agent sent mid-run, questions you answered and
     /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
@@ -457,11 +465,13 @@ public struct ConversationHistory: Decodable, Sendable {
         case planLimits = "plan_limits"
         case plan
         case modelOffer = "model_offer"
+        case commandsAllowed = "commands_allowed"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
+        commandsAllowed = (try? c.decodeIfPresent(Bool.self, forKey: .commandsAllowed)) ?? false
         let conv = id
         messages = try c.decode([Line].self, forKey: .messages).compactMap { $0.message(in: conv) }
         let queuedLines = (try? c.decodeIfPresent([Lenient<QueuedLine>].self, forKey: .queued))?.compactMap(\.value) ?? []
@@ -797,8 +807,15 @@ public struct InstallAsk: Decodable, Hashable, Sendable {
     public var project: String?
     /// Why, in the agent's words.
     public var why: String?
+    /// It can be kept for every chat (exeat#85).
+    public var every: Bool
+    /// How many projects have needed the same thing so far, this one included.
+    public var times: Int
 
-    public init(kind: String, what: String, packages: [String] = [], project: String? = nil, why: String? = nil) {
+    public init(kind: String, what: String, packages: [String] = [], project: String? = nil, why: String? = nil,
+                every: Bool = false, times: Int = 0) {
+        self.every = every
+        self.times = times
         self.kind = kind
         self.what = what
         self.packages = packages
@@ -806,7 +823,7 @@ public struct InstallAsk: Decodable, Hashable, Sendable {
         self.why = why
     }
 
-    enum CodingKeys: String, CodingKey { case kind, what, packages, project, why }
+    enum CodingKeys: String, CodingKey { case kind, what, packages, project, why, every, times }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -815,6 +832,14 @@ public struct InstallAsk: Decodable, Hashable, Sendable {
         packages = (try? c.decodeIfPresent([String].self, forKey: .packages)) ?? []
         project = try? c.decodeIfPresent(String.self, forKey: .project)
         why = try? c.decodeIfPresent(String.self, forKey: .why)
+        every = (try? c.decodeIfPresent(Bool.self, forKey: .every)) ?? false
+        times = (try? c.decodeIfPresent(Int.self, forKey: .times)) ?? 0
+    }
+
+    /// From the third time on: "This has happened 3 times. Include it from now on?"
+    public var suggestion: String? {
+        guard every, times >= 3 else { return nil }
+        return String(localized: "This has happened \(times) times. Include it from now on?")
     }
 
     /// A toolchain (Rust, Go) rather than packages.
@@ -860,15 +885,39 @@ public struct InstallAsk: Decodable, Hashable, Sendable {
     }
 }
 
-/// A kind of software you always allow Kip to install: `{kind: "npm", what: "Node packages"}`.
+/// A kind of software you always allow Kip to install: `{kind: "npm", what: "Node packages"}`. Or
+/// one thing every chat has (exeat#85): `{id: "keep-…", name: "Rust", state: "ready"}`.
 public struct AllowedSoftware: Decodable, Hashable, Sendable, Identifiable {
     public var kind: String
     public var what: String
     public var id: String { kind }
+    /// For software in every chat: `ready`, `installing`, `failed` or `waiting`.
+    public var state: String?
 
-    public init(kind: String, what: String) {
+    /// It's in every chat's workspace, rather than a kind that's always allowed.
+    public var isInEveryChat: Bool { state != nil }
+
+    /// "Installing…", under its name. Nil once it's there.
+    public var note: String? {
+        switch state {
+        case "installing": return String(localized: "Installing\u{2026}")
+        case "waiting": return String(localized: "Comes with the next chat that needs software")
+        case "failed": return String(localized: "Couldn\u{2019}t be installed. Kip tries again with the next chat.")
+        default: return nil
+        }
+    }
+
+    public init(kind: String, what: String, state: String? = nil) {
         self.kind = kind
         self.what = what
+        self.state = state
+    }
+
+    enum CodingKeys: String, CodingKey { case kind, what }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(kind: try c.decode(String.self, forKey: .kind), what: try c.decode(String.self, forKey: .what))
     }
 
     /// A kind name fit to put in a path: lower-case letters, digits and `-`.
@@ -947,8 +996,19 @@ struct ExeatApproval: Decodable {
     var page: String? = nil
     var pull_request: PullRequestProposal?
     var install: InstallAsk?
+    /// The conversation and request it's for, from an agent that knows (kip#239). Without them a
+    /// card that was up before this device connected has no chat to stand in.
+    var conv: String? = nil
+    var run: String? = nil
 
     var approval: Approval {
+        var approval = card
+        approval.conv = conv
+        approval.run = run
+        return approval
+    }
+
+    private var card: Approval {
         let created = Timestamp.date(created)
         var timeout: Int?
         if let created, let end = Timestamp.date(expires) {

@@ -114,6 +114,10 @@ struct MessageBubble: View {
             Label("Stopped", systemImage: "stop.circle")
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
+        } else if isMine, message.status == .sent, message.disposition == .allowed {
+            Label("Allowed", systemImage: "checkmark.circle")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
         }
     }
 

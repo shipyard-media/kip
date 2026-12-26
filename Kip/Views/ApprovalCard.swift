@@ -40,7 +40,7 @@ struct ApprovalCard: View {
                     .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if let expires = approval.expires, expires > .now {
+                if let expires = approval.expires, TimeLeft.isShort(until: expires) {
                     TimeLeft(until: expires)
                 } else if let created = approval.created {
                     Text(created, format: .relative(presentation: .named))
@@ -81,6 +81,11 @@ struct ApprovalCard: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else if approval.kind == .install, let install = approval.install {
+                if let suggestion = install.suggestion, store.isMacOwner {
+                    Text(verbatim: suggestion)
+                        .font(.subheadline.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text("It goes in Kip\u{2019}s own workspace, not on your Mac. \(install.alwaysNote)")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -152,6 +157,10 @@ struct ApprovalCard: View {
                 commandButtons
                     .controlSize(.large)
                     .disabled(working)
+            } else if approval.kind == .install, approval.install?.every == true, store.isMacOwner {
+                VStack(spacing: 8) { everyChatButtons }
+                    .controlSize(.large)
+                    .disabled(working)
             } else if approval.kind == .site || approval.kind == .install {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) { siteButtons }
@@ -206,7 +215,8 @@ struct ApprovalCard: View {
     }
 
     /// A command on your Mac: Allow only where your OK can reach that Mac, and only for a request
-    /// Kip could read in full. There is no Always Allow.
+    /// Kip could read in full. An ordinary command also offers all of this chat's ordinary ones;
+    /// a risky one is allowed by itself, every time (kip#238).
     @ViewBuilder private var commandButtons: some View {
         if let ask = approval.command {
             let way = ask.way(thisDevice: AgentClient.installID(), links: CommandKeys.shared.macs)
@@ -215,6 +225,17 @@ struct ApprovalCard: View {
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 dontAllowButton
+            } else if ask.wholeChat {
+                VStack(spacing: 8) {
+                    allowCommandButton(ask, way)
+                    Button { allow(ask, way, wholeChat: true) } label: {
+                        Text("Allow All in This Chat").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityHint("Risky commands still ask.")
+                    .accessibilityIdentifier("allowCommandsInChat")
+                    dontAllowButton
+                }
             } else {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
@@ -243,17 +264,56 @@ struct ApprovalCard: View {
     }
 
     private func allowCommandButton(_ ask: CommandAsk, _ way: CommandAsk.Way) -> some View {
-        Button {
-            working = true
-            Task {
-                await store.allow(ask, of: approval, way: way)
-                working = false
-            }
-        } label: {
+        Button { allow(ask, way, wholeChat: false) } label: {
             Text("Allow").frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
         .accessibilityIdentifier("allowCommand")
+    }
+
+    private func allow(_ ask: CommandAsk, _ way: CommandAsk.Way, wholeChat: Bool) {
+        working = true
+        Task {
+            await store.allow(ask, of: approval, way: way, wholeChat: wholeChat)
+            working = false
+        }
+    }
+
+    /// Software that can be kept for every chat (exeat#85). Once the same thing has come up a few
+    /// times, that answer is the one to go on with.
+    @ViewBuilder private var everyChatButtons: some View {
+        let suggested = approval.install?.suggestion != nil
+        if suggested {
+            installEveryChatButton.buttonStyle(.borderedProminent)
+            allowOnceButton.buttonStyle(.bordered)
+        } else {
+            allowOnceButton.buttonStyle(.borderedProminent)
+            installEveryChatButton.buttonStyle(.bordered)
+        }
+        Button { decide(approve: true, always: true) } label: {
+            Text("Always Allow").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        dontAllowButton
+    }
+
+    private var allowOnceButton: some View {
+        Button { decide(approve: true) } label: {
+            Text("Allow Once").frame(maxWidth: .infinity)
+        }
+    }
+
+    private var installEveryChatButton: some View {
+        Button {
+            working = true
+            Task {
+                await store.installForEveryChat(approval)
+                working = false
+            }
+        } label: {
+            Text("Install for Every Chat").frame(maxWidth: .infinity)
+        }
+        .accessibilityIdentifier("installForEveryChat")
     }
 
     /// Allow Once, Always Allow and Don't Allow, side by side when they fit and stacked when
@@ -397,6 +457,13 @@ private struct AskedThingView: View {
 /// nothing it asked about happens in the meantime.
 struct TimeLeft: View {
     let until: Date
+
+    /// Most cards wait for hours, and a clock on those would only hurry you. It shows for one that
+    /// runs out soon.
+    static func isShort(until: Date) -> Bool {
+        let left = until.timeIntervalSinceNow
+        return left > 0 && left <= 30 * 60
+    }
 
     var body: some View {
         Text("\(Text(timerInterval: Date.now...max(until, .now), countsDown: true)) left")

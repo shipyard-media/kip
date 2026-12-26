@@ -40,7 +40,7 @@ final class LiveLineTests: XCTestCase {
 
     func testWhatWaitsForYouComesFirst() {
         let line = LiveLine.reading(live: "Making the change", plan: plan([.done, .active]), steps: [], asks: .approval)
-        XCTAssertEqual(line, LiveLine(state: .needsYou, words: "Waiting for your OK"))
+        XCTAssertEqual(line, LiveLine(state: .needsYou, words: "Waiting for you"))
         XCTAssertEqual(LiveLine.reading(live: nil, plan: nil, steps: [], asks: .question)?.words, "Waiting for your answer")
     }
 

@@ -33,6 +33,47 @@ final class CommandAskTests: XCTestCase {
         XCTAssertNotEqual(ask.proof(key: key), other.proof(key: key))
     }
 
+    /// The same case planloop's `mac_command.rs` tests.
+    func testChatProofMatchesTheMacs() {
+        let ok = ChatOk(chat: "conv_01TEST", mac: "MAC-1", at: 1_800_000_000)
+        XCTAssertEqual(ok.until, 1_802_592_000, "30 days")
+        XCTAssertEqual(ok.proof(key: String(repeating: "ab", count: 32)),
+                       "8e72b96560a97ec93350351d1cd58532c25301ffcb9d10d80975ae9f03382b6f")
+    }
+
+    func testOnlyAnOrdinaryCommandOffersTheWholeChat() throws {
+        let plain = try XCTUnwrap(CommandAsk(tool: "mac.run", args: args { $0["whole_chat"] = .bool(true) }))
+        XCTAssertTrue(plain.wholeChat)
+        XCTAssertNil(plain.riskNote)
+        let risky = try XCTUnwrap(CommandAsk(tool: "mac.run", args: args {
+            $0["whole_chat"] = .bool(true)
+            $0["risk"] = .string("deletes")
+        }))
+        XCTAssertFalse(risky.wholeChat)
+        XCTAssertEqual(risky.riskNote, "This deletes something.")
+        XCTAssertNotNil(CommandAsk(tool: "mac.run", args: args { $0["risk"] = .string("something new") })?.riskNote)
+    }
+
+    /// What the program that runs a command reads: planloop's `asks` and `ChatFile`.
+    func testTheMacKeepsItsOwnAnswers() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let answers = MacAnswers(folder: folder)
+        XCTAssertEqual(answers.ask, .every)
+        try answers.setAsk(.risky)
+        XCTAssertEqual(answers.ask, .risky)
+        func file(_ name: String) throws -> [String: JSONValue]? {
+            try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: folder.appendingPathComponent(name))).objectValue
+        }
+        XCTAssertEqual(try file("asks.json"), ["ask": .string("risky")])
+        try answers.keep(ChatOk(chat: "conv_1", mac: "MAC-1", at: 5))
+        XCTAssertEqual(try file("chats/conv_1.json")?["mac"], .string("MAC-1"))
+        XCTAssertEqual(try file("chats/conv_1.json")?["at"], .number(5))
+        try answers.forget("conv_1", at: 9)
+        XCTAssertEqual(try file("chats/conv_1.json"), ["off": .number(9)])
+        XCTAssertThrowsError(try answers.forget("../asks", at: 9))
+    }
+
     func testReadsTheWholeRequest() throws {
         let ask = try XCTUnwrap(CommandAsk(tool: "mac.run", args: args()))
         XCTAssertEqual(ask.command, "df -h /")
@@ -95,8 +136,19 @@ final class CommandAskTests: XCTestCase {
         // What the agent wants and what the screen showed go along apart; the program compares them.
         XCTAssertEqual(o?["ask"]?.objectValue?["command"], .string("ls /"))
         XCTAssertEqual(o?["allowed_here"]?.objectValue?["command"], .string("ls"))
+        XCTAssertNil(o?["chat_proofs"], "left out, not null")
         XCTAssertNil(MacOrder(job: MacJob(type: "check", id: "tc_1"), thisMac: "MAC-1", allowedHere: shown,
                               linked: [], loginKey: nil, log: log, protect: [], ports: []))
+    }
+
+    func testTheOrderPassesTheChatsAnswerAlong() throws {
+        let job = try JSONDecoder().decode(MacJob.self, from: Data(#"{"type":"run","id":"tc_1","ask":{"id":"tc_1","mac":"MAC-1","command":"ls","folder":"~","expires":5},"proofs":{},"chat":"conv_1","chat_ok":{"chat":"conv_1","mac":"MAC-1","at":1,"until":2},"chat_proofs":{"agent":"ab"}}"#.utf8))
+        let order = try XCTUnwrap(MacOrder(job: job, thisMac: "MAC-1", allowedHere: nil, linked: [], loginKey: nil,
+                                           log: URL(fileURLWithPath: "/tmp/ran.jsonl"), protect: [], ports: []))
+        let o = try JSONDecoder().decode(JSONValue.self, from: order.line()).objectValue
+        XCTAssertEqual(o?["chat"], .string("conv_1"))
+        XCTAssertEqual(o?["chat_ok"]?.objectValue?["until"], .number(2))
+        XCTAssertEqual(o?["chat_proofs"]?.objectValue?["agent"], .string("ab"))
     }
 
     func testTheRecord() {

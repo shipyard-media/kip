@@ -40,7 +40,7 @@ struct ConversationRow: View {
                         Circle()
                             .fill(Color("Sunset"))
                             .frame(width: 9, height: 9)
-                            .accessibilityLabel(Text("Needs your approval"))
+                            .accessibilityLabel(Text("Waiting for you"))
                     } else if !working, let date = conversation.updated {
                         Text(RelativeDay.string(for: date))
                             .font(.subheadline)
@@ -92,8 +92,9 @@ struct ConversationRow: View {
     /// What waits for you, else what Kip is doing. nil: the last thing said shows.
     private func statusLine(waiting: [Approval], working: Bool) -> String? {
         if let first = waiting.first {
-            let what = first.title
-            return waiting.count == 1 ? what : String(localized: "\(what), and \(waiting.count - 1) more")
+            return waiting.count == 1
+                ? String(localized: "Waiting for you: \(first.title)")
+                : String(localized: "Waiting for you: \(first.title), and \(waiting.count - 1) more")
         }
         guard working else { return nil }
         if store.isCancelling(in: conversation.id) {

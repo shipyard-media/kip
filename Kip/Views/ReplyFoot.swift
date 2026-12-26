@@ -139,7 +139,7 @@ private struct SearchOffLine: View {
 }
 
 /// The line at the end of the conversation while Kip works, with the boat: what it's doing now,
-/// and the steps when you tap it. Once Kip is done, `ReplyFoot` takes its place under the reply,
+/// and the steps when you tap it. While a card waits for you, it says so and keeps still. Once Kip is done, `ReplyFoot` takes its place under the reply,
 /// as tall as this one.
 struct LiveFoot: View {
     @Environment(ChatStore.self) private var store
@@ -185,7 +185,7 @@ struct LiveFoot: View {
     /// with Reduce Motion.
     @ViewBuilder
     private func words(opens: Bool) -> some View {
-        if !reduceMotion, scenePhase != .background {
+        if !reduceMotion, scenePhase != .background, line.state == .working {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
                 words(opens: opens, at: context.date)
             }

@@ -105,6 +105,8 @@ public enum AgentEvent: Sendable, Equatable {
     case settingsDismissed(conv: String, id: String)
     /// A conversation's model changed, on this device or another. nil: it follows the default.
     case conversationModel(conv: String, alias: String?)
+    /// Allow All in This Chat was chosen or taken back, on any device.
+    case conversationCommands(conv: String, allowed: Bool)
     /// The app-wide default model changed, on this device or another.
     case defaultModel(String)
     case profile(UserProfile)
@@ -172,6 +174,7 @@ public enum AgentEvent: Sendable, Equatable {
         var agent: Lenient<String>?
         var client_message_id: Lenient<String>?
         var disposition: Lenient<SendDisposition>?
+        var allowed: Lenient<Bool>?
         var steered: Lenient<Bool>?
         var steer_id: Lenient<String>?
         var target_run: Lenient<String>?
@@ -387,6 +390,9 @@ public enum AgentEvent: Sendable, Equatable {
         case "conversation.model":
             guard let conv = raw.conv else { return nil }
             return .conversationModel(conv: conv, alias: raw.alias)
+        case "conversation.commands":
+            guard let conv = raw.conv, let allowed = raw.allowed?.value else { return nil }
+            return .conversationCommands(conv: conv, allowed: allowed)
         case "models.default":
             guard let d = raw.default else { return nil }
             return .defaultModel(d)

@@ -127,6 +127,7 @@ struct KipApp: App {
                         #endif
                         await notifications.refresh()
                         await notices.refresh(notificationsAllowed: notifications.permission == .allowed)
+                        await store.catchUp()
                         await store.refreshSchedule()
                         notifications.sync(from: store)
                     }

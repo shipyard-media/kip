@@ -27,7 +27,7 @@ public struct LiveLine: Hashable, Sendable {
 
         var words: String {
             switch self {
-            case .approval: return String(localized: "Waiting for your OK")
+            case .approval: return String(localized: "Waiting for you")
             case .question: return String(localized: "Waiting for your answer")
             }
         }

@@ -51,6 +51,16 @@ struct CommandAskView: View {
                 }
                 .font(.subheadline.weight(.medium))
             }
+            if let note = ask.riskNote {
+                Label {
+                    Text(verbatim: note)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "exclamationmark.circle")
+                        .foregroundStyle(Color("Sunset"))
+                }
+                .font(.subheadline)
+            }
             Text("It runs on the Mac itself, not in Kip\u{2019}s workspace, and can do what you can do there.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -87,6 +97,10 @@ struct MacCommandsSection: View {
         Section {
             Toggle("Let Kip Ask to Run Commands", isOn: $commands.isOn)
             if commands.isOn {
+                Picker("Ask Before", selection: Binding { commands.ask } set: { commands.setAsk($0) }) {
+                    Text("Every Command").tag(MacAnswers.Ask.every)
+                    Text("Only Risky Commands").tag(MacAnswers.Ask.risky)
+                }
                 ForEach(keys.devices) { device in
                     HStack {
                         Label(device.name, systemImage: "iphone")
@@ -107,7 +121,12 @@ struct MacCommandsSection: View {
         } header: {
             Text("Commands on This Mac")
         } footer: {
-            Text("When you ask for something on this Mac itself, Kip shows you the exact command first and runs it only after you allow it, each time.")
+            switch commands.ask {
+            case .every:
+                Text("When you ask for something on this Mac itself, Kip shows you the exact command first and runs it only after you allow it. On the card you can also allow all of a chat\u{2019}s commands. Risky ones still ask.")
+            case .risky:
+                Text("Kip looks at things, builds and tests without asking, and changes files only in the project\u{2019}s folder. It still asks before a command that deletes, publishes or installs something, uses a password, changes settings, or that it can\u{2019}t read in full.")
+            }
         }
         .sheet(item: $linking) { link in
             CommandCodeSheet(link: link) { linking = nil }
@@ -183,6 +202,7 @@ private struct RanCommandsSheet: View {
                             }
                             Text(verbatim: command.outcome)
                             Text(verbatim: command.folder)
+                            if let unasked = command.unasked { Text(verbatim: unasked) }
                         }
                         .font(.footnote)
                         .foregroundStyle(.secondary)
