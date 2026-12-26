@@ -65,6 +65,8 @@ public struct DemoAgent: AgentService {
 
     public func dismissSettingsOffer(_ id: String, in conv: String) async throws {}
 
+    public func dismissModelOffer(_ id: String, in conv: String) async throws {}
+
     /// KIP_DEMO_SCREEN=subscriptionSignIn: Settings › Coding Agents with SignInSheet open in needs_code state.
     static var showsSubscriptionSignIn: Bool {
         let environment = ProcessInfo.processInfo.environment
@@ -126,7 +128,14 @@ public struct DemoAgent: AgentService {
         let midnightUTC = utc.nextDate(after: Date(), matching: DateComponents(hour: 0, minute: 0), matchingPolicy: .nextTime)
         return UsageSummary(used: 1_240_000, limit: 2_000_000, dailyLimit: 2_000_000, standardLimit: 400_000,
                             resetsAt: midnightUTC, costUSD: 0.19, usdPerMillionTokens: 0.16,
-                            models: [UsageModel(model: "claude-haiku-4-5", name: "Claude Haiku 4.5", tokens: 1_240_000, costUSD: 0.19)])
+                            models: [UsageModel(model: "claude-haiku-4-5", name: "Claude Haiku 4.5", tokens: 1_240_000, costUSD: 0.19)],
+                            requestLimit: RequestLimit())
+    }
+
+    public func setRequestLimit(_ usd: Double?) async throws -> UsageSummary {
+        var u = try await usage()
+        u.requestLimit?.usd = usd
+        return u
     }
 
     public func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary {
@@ -222,7 +231,7 @@ public struct DemoAgent: AgentService {
             ConversationSummary(id: Self.page, title: "Green title for my page", runs: 4, updated: Self.ago(17)),
             ConversationSummary(id: Self.dentist, title: "Find a time for the dentist next week", runs: 1, updated: Self.ago(60 * 5), symbol: "stethoscope"),
             ConversationSummary(id: Self.story, title: "A bedtime story about a lighthouse", runs: 1, updated: Self.ago(60 * 22)),
-            ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26), symbol: "mountain.2"),
+            ConversationSummary(id: Self.trip, title: "Pack list for the camping trip", runs: 3, updated: Self.ago(60 * 26), symbol: "tent"),
         ]
         if let requests = Self.longChatRequests {
             list.append(ConversationSummary(id: Self.long, title: "Sort out the kitchen", runs: requests, updated: Self.ago(2)))
@@ -293,6 +302,8 @@ public struct DemoAgent: AgentService {
             ]
         case Self.story:
             lines = [
+                (.user, "run_demo_song", "What's a good song to wake up to?", 60 * 22 + 3),
+                (.assistant, "run_demo_song", "**Here Comes the Sun** by the Beatles. It's on [Spotify](https://open.spotify.com/track/6dGnYIeXmHdcikdzNNDMm2) and [Apple Music](https://music.apple.com/us/song/here-comes-the-sun-2019-mix/1474815898).", 60 * 22 + 2),
                 (.user, "run_demo_story", "A bedtime story about a lighthouse", 60 * 22 + 1),
                 (.assistant, "run_demo_story", """
                 # \u{1F4D6} The lighthouse that was afraid of the dark
@@ -314,6 +325,19 @@ public struct DemoAgent: AgentService {
             ]
         default:
             lines = [
+                (.user, "run_demo_stars", "Where can we learn the stars before we go?", 60 * 26 + 12),
+                (.assistant, "run_demo_stars", "The planetarium at the **California Academy of Sciences**, 55 Music Concourse Drive, San Francisco, CA 94118.", 60 * 26 + 11),
+                (.user, "run_demo_gift", "A present for Mom and Dad, around $150?", 60 * 27),
+                (.assistant, "run_demo_gift", """
+                I'd take the pottery class: it's something to do together, and it's within ~$150.
+
+                ### Together
+                - \u{1F3A8} **[Pottery class](https://example.com/pottery)** \u{00B7} ~$140 \u{00B7} an evening for two
+                - \u{1F37D}\u{FE0F} **Dinner on the pier** \u{00B7} ~$120 \u{00B7} if they'd rather go out
+
+                ### One each
+                - \u{1F4DA} **A book and a scarf** \u{00B7} ~$90 \u{00B7} something to unwrap
+                """, 60 * 27 - 1),
                 (.user, "run_demo_0", "Pack list for the camping trip", 60 * 26 + 10),
                 (.assistant, "run_demo_0", """
                 Here's a start.
@@ -562,7 +586,9 @@ public struct DemoAgent: AgentService {
     }
 
     public func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile {
-        let text = path == "forecast/weekend-forecast.html" ? Self.demoPage : Self.demoProjectFiles[path]
+        let text = path == "forecast/weekend-forecast.html" ? Self.demoPage
+            : path == "prices/index.html" ? DemoPageEnd.chosen?.html ?? Self.demoProjectFiles[path]
+            : Self.demoProjectFiles[path]
         guard let text else {
             return ProjectFile(data: Data(#"{"code":"not_found"}"#.utf8), status: 404, headers: [:])
         }
@@ -837,7 +863,7 @@ public struct DemoAgent: AgentService {
                 subscriptionSignedIn: claudeSubSignedIn,
                 methods: [
                     SignInMethod(id: "claude-subscription", kind: .subscription, title: "Claude subscription",
-                                 help: "Sign in with your Claude Pro or Max plan.", signedIn: claudeSubSignedIn),
+                                 help: "Sign in with your Claude plan.", signedIn: claudeSubSignedIn),
                     SignInMethod(id: "anthropic", kind: .key, title: "Anthropic API key",
                                  help: "Create one at console.anthropic.com.", prefix: "sk-ant-", signedIn: true),
                 ],
@@ -859,6 +885,45 @@ public struct DemoAgent: AgentService {
             ]
         )
     }
+
+    public func modelKeys() async throws -> [ModelKey] {
+        [
+            ModelKey(id: "openrouter", title: "OpenRouter", help: "Create one at openrouter.ai.", prefix: "sk-or-", saved: true),
+            ModelKey(id: "anthropic", title: "Anthropic", help: "Create one at console.anthropic.com.", prefix: "sk-ant-api", saved: true),
+            ModelKey(id: "openai", title: "OpenAI", help: "Create one at platform.openai.com.", prefix: "sk-"),
+            ModelKey(id: "xai", title: "xAI", help: "Create one at console.x.ai.", prefix: "xai-", saved: true),
+            ModelKey(id: "gemini", title: "Google Gemini", help: "Create one at aistudio.google.com.", prefix: "AIza"),
+            ModelKey(id: "groq", title: "Groq", help: "Create one at console.groq.com.", prefix: "gsk_"),
+            ModelKey(id: "tavily", title: "Tavily", help: "Create one at app.tavily.com.", prefix: "tvly-", usedFor: .search),
+            ModelKey(id: "exa", title: "Exa", help: "Create one at dashboard.exa.ai.", usedFor: .search),
+            ModelKey(id: "brave", title: "Brave Search", help: "Create one at api-dashboard.search.brave.com.", usedFor: .search),
+        ]
+    }
+
+    public func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange {
+        ModelKeyChange(keys: try await modelKeys().map { key in
+            var key = key
+            if key.id == id { key.saved = true; key.usable = true }
+            return key
+        })
+    }
+
+    public func removeModelKey(_ id: String) async throws -> ModelKeyChange {
+        ModelKeyChange(note: "Removed. The key keeps working until you delete it where you made it.",
+                       keys: try await modelKeys().map { key in
+            var key = key
+            if key.id == id { key.saved = false; key.usable = false }
+            return key
+        })
+    }
+
+    public func webSearch() async throws -> WebSearchChoice { WebSearchChoice(provider: "tavily") }
+
+    public func siteAccess() async throws -> SiteAccess { SiteAccess(newSites: .ask) }
+
+    public func setNewSites(_ choice: NewSitesChoice) async throws -> SiteAccess { SiteAccess(newSites: choice) }
+
+    public func setWebSearch(_ provider: String) async throws -> WebSearchChoice { WebSearchChoice(provider: provider) }
 
     public func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus {
         let url: URL? = switch id {

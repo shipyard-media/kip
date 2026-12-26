@@ -112,7 +112,7 @@ public struct ConversationSummary: Decodable, Identifiable, Hashable, Sendable {
     public var queuedCount: Int
     /// The model this conversation keeps. nil: it follows the app-wide default.
     public var alias: String?
-    /// The symbol your Mac picked for what it's about (`ConversationKind.topics`). nil: none fits,
+    /// The symbol your Mac picked for what it's about (`ConversationPicture.tints`). nil: none fits,
     /// or an older Mac.
     public var symbol: String?
 
@@ -218,6 +218,12 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     public var steerID: String?
     public var targetRun: String?
     public var steerState: SteerState?
+    /// Kip's line before long work, which only says what it's about to do (kip#215). It goes
+    /// once the answer is there.
+    public var isOpening = false
+    /// How many steps Kip started after it said this, while the request is still going. Live
+    /// only: a finished request tells its answer from the rest by what comes last.
+    public var stepsAfter = 0
 
     public init(id: String, role: Role, text: String, run: String? = nil, date: Date? = nil, status: Status = .sent,
                 attachments: [Attachment] = [], kind: Kind = .message, about: String? = nil, scheduled: String? = nil,
@@ -303,12 +309,18 @@ public struct ConversationHistory: Decodable, Sendable {
     public var activeRun: String?
     /// What the agent showed you, oldest first. Empty from an agent too old to show anything.
     public var previews: [AgentPreview]
+    /// Carts the agent filled for you to check out, oldest first.
+    public var carts: [AgentCart] = []
     /// What the agent did for each reply, oldest first. Empty from an agent that doesn't say.
     public var work: [WorkStep] = []
     /// How long each finished reply took. Empty from an agent that doesn't say.
     public var runTimes: [RunTime] = []
     /// What you ticked in the lists in the replies.
     public var ticks: [Tick] = []
+    /// The better model Kip suggested under its last answer, while it waits for you.
+    public var modelOffer: ModelOffer?
+    /// Replies in which a plan reached its own limit.
+    public var planLimits: [PlanLimit] = []
 
     /// A row of the history. Notes the agent sent mid-run, questions you answered and
     /// approvals you decided come with a `kind` (note, question, answer, approval), the `id` they're about, and for answers and
@@ -336,6 +348,7 @@ public struct ConversationHistory: Decodable, Sendable {
         var steered: Lenient<Bool>?
         var steer_id: Lenient<String>?
         var target_run: Lenient<String>?
+        var opening: Lenient<Bool>?
 
         /// The row as Kip shows it, or nil for a kind this Kip doesn't know.
         func message(in conv: String) -> ChatMessage? {
@@ -383,7 +396,7 @@ public struct ConversationHistory: Decodable, Sendable {
             let clientMessageID = client_message_id?.value.flatMap { $0.isEmpty ? nil : $0 }
             let steerID = steer_id?.value.flatMap { $0.isEmpty ? nil : $0 }
             let targetRun = target_run?.value.flatMap { $0.isEmpty ? nil : $0 }
-            return ChatMessage(
+            var message = ChatMessage(
                 id: "\(conv)#\(seq)",
                 role: role,
                 text: content ?? "",
@@ -399,6 +412,8 @@ public struct ConversationHistory: Decodable, Sendable {
                 targetRun: targetRun,
                 steerState: resolvedSteerState
             )
+            message.isOpening = opening?.value ?? false
+            return message
         }
     }
 
@@ -437,9 +452,11 @@ public struct ConversationHistory: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, messages, queued, previews, work, steps, runs, ticks
+        case id, messages, queued, previews, work, steps, runs, ticks, carts
         case activeRun = "active_run"
+        case planLimits = "plan_limits"
         case plan
+        case modelOffer = "model_offer"
     }
 
     public init(from decoder: Decoder) throws {
@@ -453,12 +470,15 @@ public struct ConversationHistory: Decodable, Sendable {
         plan = try? c.decodeIfPresent(AgentPlan.self, forKey: .plan)
         // One card the app can't read shouldn't hide the conversation.
         previews = (try? c.decodeIfPresent([Lenient<AgentPreview>].self, forKey: .previews))?.compactMap(\.value) ?? []
+        carts = (try? c.decodeIfPresent([Lenient<AgentCart>].self, forKey: .carts))?.compactMap(\.value) ?? []
         let lines = (try? c.decodeIfPresent([Lenient<WorkStep.Line>].self, forKey: .work))?.compactMap(\.value) ?? []
         // `steps` says the same and more. An agent that doesn't send it still sends `work`.
         let steps = (try? c.decodeIfPresent([Lenient<WorkStep.Row>].self, forKey: .steps))?.compactMap(\.value?.step) ?? []
         work = steps.isEmpty ? lines.enumerated().map { $0.element.step(at: $0.offset) } : steps
         runTimes = (try? c.decodeIfPresent([Lenient<RunTime>].self, forKey: .runs))?.compactMap(\.value) ?? []
         ticks = (try? c.decodeIfPresent([Lenient<Tick>].self, forKey: .ticks))?.compactMap(\.value) ?? []
+        modelOffer = try? c.decodeIfPresent(ModelOffer.self, forKey: .modelOffer)
+        planLimits = (try? c.decodeIfPresent([Lenient<PlanLimit>].self, forKey: .planLimits))?.compactMap(\.value) ?? []
     }
 }
 
@@ -628,15 +648,18 @@ public struct RunInfo: Decodable, Hashable, Sendable {
     public var errorAgent: String?
     /// The run stopped because today's usage limit was reached.
     public var limit: UsageLimitHit?
+    /// The run ended before its work was done, and why. Its answer says what it found.
+    public var earlyStop: EarlyStop?
 
     enum CodingKeys: String, CodingKey {
         case id, conv, state, alias, error, limit
+        case earlyStop = "early_stop"
         case errorCode = "code"
         case errorAgent = "agent"
     }
 
     public init(id: String, conv: String, state: String, alias: String? = nil, error: String? = nil,
-                errorCode: String? = nil, errorAgent: String? = nil, limit: UsageLimitHit? = nil) {
+                errorCode: String? = nil, errorAgent: String? = nil, limit: UsageLimitHit? = nil, earlyStop: EarlyStop? = nil) {
         self.id = id
         self.conv = conv
         self.state = state
@@ -645,6 +668,7 @@ public struct RunInfo: Decodable, Hashable, Sendable {
         self.errorCode = errorCode
         self.errorAgent = errorAgent
         self.limit = limit
+        self.earlyStop = earlyStop
     }
 
     public init(from decoder: Decoder) throws {
@@ -657,6 +681,7 @@ public struct RunInfo: Decodable, Hashable, Sendable {
         errorCode = (try? c.decodeIfPresent(Lenient<String>.self, forKey: .errorCode))?.value
         errorAgent = (try? c.decodeIfPresent(Lenient<String>.self, forKey: .errorAgent))?.value
         limit = try? c.decodeIfPresent(UsageLimitHit.self, forKey: .limit)
+        earlyStop = try? c.decodeIfPresent(EarlyStop.self, forKey: .earlyStop)
     }
 
     public var isRunning: Bool { state == "running" }
@@ -669,6 +694,8 @@ public struct RunInfo: Decodable, Hashable, Sendable {
     public var isCancelling: Bool { state == "cancelling" }
     public var isActive: Bool { isRunning || isCancelling }
     public var isTerminal: Bool { !isRunning && !isQueued && !isCancelling }
+    /// Done as it should be: not stopped, not failed, not out of today's limit.
+    public var endedWell: Bool { state == "success" || state == "done" }
 }
 
 /// Something waiting for you: a tool call planloop asks about, a question the agent put to
@@ -703,6 +730,12 @@ public struct Approval: Identifiable, Hashable, Sendable {
     /// For a `.site` ask, the website as people know it: "linkedin.com", not
     /// "www.linkedin.com:443".
     public var site: String?
+    /// For a `.site` ask about files a page needs from other websites (kip#233): those websites.
+    /// Empty when the ask is about opening `site`.
+    public var pageSites: [String] = []
+    /// It went away with the step or the request it belonged to, before its time was up. Nobody
+    /// left it unanswered, so nothing is shown for it.
+    public var ended = false
     /// When the agent wants to open a pull request on GitHub: what it would open.
     public var pullRequest: PullRequestProposal?
     /// For an `.install` ask: what kind of software, which packages and why.
@@ -713,8 +746,14 @@ public struct Approval: Identifiable, Hashable, Sendable {
     /// What you're saying yes to, drawn as what it is, when Kip knows how (kip#158).
     public var thing: AskedThing?
     public var deed: Deed?
+    /// A request held near its amount, asking whether to go on (kip#219).
+    public var spend: SpendAsk?
+    /// A command to run on your Mac (kip#226), with everything the card has to show.
+    public var command: CommandAsk?
 
-    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = [], thing: AskedThing? = nil, deed: Deed? = nil) {
+    public init(id: String, kind: Kind, title: String, target: String? = nil, tool: String? = nil, detail: String? = nil, conv: String? = nil, run: String? = nil, created: Date? = nil, state: String = "pending", timeoutSecs: Int? = nil, site: String? = nil, pullRequest: PullRequestProposal? = nil, install: InstallAsk? = nil, options: [String] = [], thing: AskedThing? = nil, deed: Deed? = nil, spend: SpendAsk? = nil, command: CommandAsk? = nil) {
+        self.spend = spend
+        self.command = command
         self.thing = thing
         self.deed = deed
         self.options = options
@@ -855,6 +894,7 @@ struct PlanloopApproval: Decodable {
     var state: String?
     var timeout_secs: Int?
     var options: Lenient<[String]>?
+    var spend: Lenient<SpendAsk>?
 
     var approval: Approval {
         let isQuestion = kind == "question"
@@ -885,7 +925,9 @@ struct PlanloopApproval: Decodable {
                     .filter { !$0.isEmpty }.prefix(6).map { $0 }
                 : [],
             thing: thing,
-            deed: isQuestion ? nil : Deed(tool: tool, name: plain.target ?? thing?.title ?? Deed.name(in: label))
+            deed: isQuestion ? nil : Deed(tool: tool, name: plain.target ?? thing?.title ?? Deed.name(in: label)),
+            spend: isQuestion ? spend?.value : nil,
+            command: isQuestion ? nil : CommandAsk(tool: tool, args: args)
         )
     }
 }
@@ -901,6 +943,8 @@ struct ExeatApproval: Decodable {
     var host: String?
     var expires: String?
     var site: String?
+    var sites: [String]? = nil
+    var page: String? = nil
     var pull_request: PullRequestProposal?
     var install: InstallAsk?
 
@@ -936,6 +980,24 @@ struct ExeatApproval: Decodable {
                 timeoutSecs: timeout,
                 site: site
             )
+        }
+        let pageSites = (sites ?? []).compactMap(Self.plainSite)
+        if !pageSites.isEmpty, pageSites.count == sites?.count {
+            // One question for everything a page needs from other websites. All of them are
+            // named: a yes opens every one.
+            let title = Self.plainSite(page).map { String(localized: "Let \($0) load files from other websites?") }
+                ?? String(localized: "Let this page load files from other websites?")
+            var ask = Approval(
+                id: id,
+                kind: .site,
+                title: title,
+                target: pageSites.formatted(.list(type: .and)),
+                created: created,
+                state: state ?? "pending",
+                timeoutSecs: timeout
+            )
+            ask.pageSites = pageSites
+            return ask
         }
         var plain = ToolLabel.approval(tool: nil, label: label ?? host.map { "connect \($0)" })
         if let pull_request {
@@ -986,21 +1048,26 @@ struct EventApproval: Decodable {
     var host: String?
     var expires: String?
     var site: String?
+    var sites: [String]?
+    var page: String?
+    var ended: Lenient<Bool>?
     var pull_request: PullRequestProposal?
     var install: InstallAsk?
     var options: Lenient<[String]>?
+    var spend: Lenient<SpendAsk>?
 
     var isExeat: Bool { id.hasPrefix("ap_") }
 
     func approval(conv eventConv: String?, run eventRun: String?) -> Approval {
         var a: Approval
         if isExeat {
-            a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires, site: site, pull_request: pull_request, install: install).approval
+            a = ExeatApproval(id: id, label: label, detail: detail, state: state, created: created, host: host, expires: expires, site: site, sites: sites, page: page, pull_request: pull_request, install: install).approval
         } else {
-            a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs, options: options).approval
+            a = PlanloopApproval(id: id, kind: kind, tool: tool, label: label, question: question, args: args, conv: conv, run: run, created: created, state: state, timeout_secs: timeout_secs, options: options, spend: spend).approval
         }
         if a.conv == nil { a.conv = eventConv }
         if a.run == nil { a.run = eventRun }
+        a.ended = ended?.value == true
         return a
     }
 }

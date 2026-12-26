@@ -1,36 +1,38 @@
 import KipKit
 import SwiftUI
 
-struct ModelPickerButton<Label: View>: View {
+/// Shows the model picker over a view: a popover on the Mac, a sheet on iPhone and iPad. A
+/// button and a menu item both open it this way.
+struct ModelPickerPresenter: ViewModifier {
+    @Environment(ChatStore.self) private var store
     #if os(macOS)
     private struct SignInTarget: Identifiable {
         let agent: String
         var id: String { agent }
     }
 
-    @Environment(ChatStore.self) private var store
     @State private var signingInTarget: SignInTarget?
     #endif
 
+    @Binding var isPresented: Bool
     let models: [AgentModel]
     let selectedAlias: String?
     var fallback: AgentModel?
-    var conversation = false
     var demoScreen: DemoScreen?
     let select: (String?) -> Void
-    @ViewBuilder let label: () -> Label
 
-    @State private var isPresented = false
     @State private var searchText = ""
     @State private var openedDemo = false
 
-    var body: some View {
-        Button {
-            searchText = ""
-            isPresented = true
-        } label: { label() }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(conversation ? "modelPickerButton" : "defaultModelPickerButton")
+    func body(content: Content) -> some View {
+        content
+        .onChange(of: isPresented) { _, shown in
+            // Each time it opens, it starts with every model again.
+            if !shown { searchText = "" }
+            // And with what your Mac's services offer today, which may be more than when Kip
+            // connected.
+            if shown { Task { await store.refreshModels() } }
+        }
         #if os(macOS)
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             picker.frame(width: 340, height: 440)
@@ -76,6 +78,25 @@ struct ModelPickerButton<Label: View>: View {
             },
             searchText: $searchText
         )
+    }
+}
+
+struct ModelPickerButton<Label: View>: View {
+    let models: [AgentModel]
+    let selectedAlias: String?
+    var fallback: AgentModel?
+    var id = "defaultModelPickerButton"
+    let select: (String?) -> Void
+    @ViewBuilder let label: () -> Label
+
+    @State private var isPresented = false
+
+    var body: some View {
+        Button { isPresented = true } label: { label() }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(id)
+            .modifier(ModelPickerPresenter(isPresented: $isPresented, models: models, selectedAlias: selectedAlias,
+                                           fallback: fallback, select: select))
     }
 }
 

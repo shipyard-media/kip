@@ -296,6 +296,8 @@ struct OlderPageLine: View {
 @MainActor
 final class PreviewOpener {
     var presented: AgentPreview?
+    /// A long answer's document, where it can't open beside the conversation.
+    var document: DocumentPlace?
     var sharing: AgentPreview?
 
     func share(_ preview: AgentPreview) {

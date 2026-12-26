@@ -98,9 +98,18 @@ public enum AgentWords {
         return !noUse.contains(where: l.contains)
     }
 
+    /// Whether this error, as shown, is one only the person who set up Kip can put right on their
+    /// Mac: a key or account that's missing, turned down or out of credit, or a model that isn't
+    /// running. A family member hears that it isn't anything they did (kip#202).
+    public static func needsTheMac(_ shown: String) -> Bool {
+        let l = shown.lowercased()
+        return ["own sign-in", "account or key", "didn't accept the key", "needs credit", "sign in on your mac",
+                "isn't set up on your mac", "couldn't reach the model", "need attention"].contains(where: l.contains)
+    }
+
     /// What to say when signing a coding agent in fails. A site is never the reason: the page
     /// opens in your own browser.
-    public static func signInError(_ text: String) -> String {
+    public static func signInError(_ text: String, onThisMac: Bool = true) -> String {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let l = t.lowercased()
         if workspaceTrouble(l) {
@@ -113,7 +122,9 @@ public enum AgentWords {
             return String(localized: "The sign-in didn't finish. Try again.")
         }
         if t.isEmpty || leaks(l) || l.contains("sign-in cli") || l.contains("sign-in couldn't start") || l.contains("sign-in couldn't be set up") {
-            return String(localized: "The sign-in couldn't start on this Mac. Try again in a moment.")
+            return onThisMac
+                ? String(localized: "The sign-in couldn't start on this Mac. Try again in a moment.")
+                : String(localized: "The sign-in couldn't start. Try again in a moment.")
         }
         return t
     }

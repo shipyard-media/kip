@@ -28,6 +28,10 @@ struct SettingsView: View {
     /// Scan Code's camera is open (iPhone and iPad).
     @State private var scanning = false
     #if os(iOS)
+    /// Scan Code for allowing commands on a Mac, on the Devices page.
+    @State private var scanningCommands = false
+    #endif
+    #if os(iOS)
     @State private var showingDemoGeneral = DemoScreen(environment: ProcessInfo.processInfo.environment) == .settings
     @State private var showingDemoSkills = DemoScreen(environment: ProcessInfo.processInfo.environment) == .skillsList
     #endif
@@ -69,6 +73,8 @@ struct SettingsView: View {
                     // A failed reload keeps the last status; being disconnected clears it.
                     if let fresh = await ConnectionsSection.load(from: store) { github = fresh }
                     if let fresh = await AppleConnectionsSection.load(from: store) { apple = fresh }
+                    await store.loadWebSearch()
+                    await store.loadSiteAccess()
                 } else {
                     github = nil
                     gitHubSignIn = nil
@@ -93,6 +99,8 @@ struct SettingsView: View {
             .onChange(of: navigator.pairing) { takePairing() }
     }
 
+    private static let webSearch = "webSearch"
+
     @ViewBuilder
     private var content: some View {
         #if os(macOS)
@@ -103,7 +111,6 @@ struct SettingsView: View {
             TabView(selection: $navigator.settingsTab) {
                 Form {
                     YourNameSection()
-                    DefaultModelSection()
                     yourMac
                     // A family member's Kip uses the agent the owner's login runs: nothing to
                     // start or stop here.
@@ -111,12 +118,16 @@ struct SettingsView: View {
                         LocalServicesSection()
                     }
                     PrivateNetworkSection()
+                    MacCommandsSection()
                     DictationSection()
                     disconnect
                 }
                 .formStyle(.grouped)
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag(SettingsTab.general)
+                ModelsPage(agents: $agents)
+                    .tabItem { Label("Models", systemImage: "cpu") }
+                    .tag(SettingsTab.models)
                 Form {
                     DefaultAgentSection(list: $agents)
                     if store.isMacOwner {
@@ -124,8 +135,8 @@ struct SettingsView: View {
                     }
                 }
                 .formStyle(.grouped)
-                .tabItem { Label("Coding Agents", systemImage: "hammer") }
-                .tag(SettingsTab.codingAgents)
+                .tabItem { Label("Coding", systemImage: "hammer") }
+                .tag(SettingsTab.coding)
                 if store.canManageUsage {
                     Form { UsageSection() }
                         .formStyle(.grouped)
@@ -143,32 +154,50 @@ struct SettingsView: View {
                         .tabItem { Label("Skills", systemImage: "book") }
                         .tag(SettingsTab.skills)
                 }
-                Form {
-                    // GitHub, Google, Apple and online connectors on this Mac are the owner's.
-                    if store.isMacOwner {
-                        ConnectionsSection(github: $github, signIn: $gitHubSignIn)
-                        AppleConnectionsSection(status: $apple)
-                        ConnectorsSection()
+                ScrollViewReader { proxy in
+                    Form {
+                        // GitHub, Google, Apple and online connectors on this Mac are the owner's.
+                        if store.isMacOwner {
+                            ConnectionsSection(github: $github, signIn: $gitHubSignIn)
+                            AppleConnectionsSection(status: $apple)
+                            ConnectorsSection()
+                            WebSearchSection()
+                                .id(Self.webSearch)
+                            NewWebsitesSection()
+                        }
+                        AllowedSitesSection(sites: $sites)
+                        AllowedSoftwareSection(software: $software)
                     }
-                    AllowedSitesSection(sites: $sites)
-                    AllowedSoftwareSection(software: $software)
+                    .formStyle(.grouped)
+                    .task(id: navigator.showsWebSearch) {
+                        guard navigator.showsWebSearch else { return }
+                        // The sections above it get their rows as your Mac answers.
+                        for pause in [100, 400, 700] {
+                            try? await Task.sleep(for: .milliseconds(pause))
+                            withAnimation { proxy.scrollTo(Self.webSearch, anchor: .top) }
+                        }
+                        navigator.showsWebSearch = false
+                    }
                 }
-                .formStyle(.grouped)
                 .gitHubCodeSheet(signIn: $gitHubSignIn, github: $github)
                 .tabItem { Label("Connections", systemImage: "link") }
                 .tag(SettingsTab.connections)
-                Form { PairedDevicesSection(devices: $devices) }
+                Form {
+                    PairedDevicesSection(devices: $devices)
+                    if store.me?.managesPeople == true, !services.joinedAnotherLogin { OwnLoginSection() }
+                }
                     .formStyle(.grouped)
                     .tabItem { Label("Devices", systemImage: "iphone") }
                     .tag(SettingsTab.devices)
                 if store.me?.managesPeople == true {
-                    Form { FamilySection() }
-                        .formStyle(.grouped)
+                    FamilyPage()
                         .tabItem { Label("Family", systemImage: "person.2") }
                         .tag(SettingsTab.family)
                 }
             }
-            .frame(width: 580, height: min(460, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
+            // Wide enough for all nine tabs, so none hides behind the toolbar's >> menu.
+            // Tall enough that a fresh Models page (no plan, no key) shows its API Keys row whole.
+            .frame(width: 660, height: min(560, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
         } else {
             Form {
                 if services.canRunAgent {
@@ -184,6 +213,7 @@ struct SettingsView: View {
                 DictationSection()
             }
             .formStyle(.grouped)
+            .task { await services.lookForAnotherLoginsKip() }
             .frame(width: 460)
             // As tall as the settings need, but never taller than the screen: the rest scrolls.
             .frame(maxHeight: min(640, (NSScreen.main?.visibleFrame.height ?? 800) - 100))
@@ -200,12 +230,21 @@ struct SettingsView: View {
                     SettingsLink(title: "General", symbol: "gearshape.fill", color: .gray) {
                         generalPage
                     }
-                    SettingsLink(title: "Coding Agents", symbol: "hammer.fill", color: .orange) {
+                    SettingsLink(title: "Models", symbol: "cpu", color: .teal) {
+                        ModelsPage(agents: $agents)
+                            .navigationTitle("Models")
+                            .refreshable {
+                                agents = try? await store.codingAgents()
+                                await store.loadModelKeys()
+                                await store.refreshModels()
+                            }
+                    }
+                    SettingsLink(title: "Coding", symbol: "hammer.fill", color: .orange) {
                         Form {
                             DefaultAgentSection(list: $agents)
                             CodingAgentsStatusSection(list: agents)
                         }
-                        .navigationTitle("Coding Agents")
+                        .navigationTitle("Coding")
                         .refreshable { agents = try? await store.codingAgents() }
                     }
                     SettingsLink(title: "Usage", symbol: "gauge.with.dots.needle.33percent", color: .blue) {
@@ -243,6 +282,8 @@ struct SettingsView: View {
                                 ConnectionsSection(github: $github, signIn: $gitHubSignIn)
                                 AppleConnectionsSection(status: $apple)
                                 ConnectorsSection()
+                                WebSearchSection()
+                                NewWebsitesSection()
                             }
                             AllowedSitesSection(sites: $sites)
                             AllowedSoftwareSection(software: $software)
@@ -254,7 +295,9 @@ struct SettingsView: View {
                         Form {
                             ThisDeviceSection()
                             PairedDevicesSection(devices: $devices)
+                            CommandLinksSection(scanning: $scanningCommands)
                         }
+                        .commandCodeScanner(isPresented: $scanningCommands) { CommandKeys.shared.add($0) }
                         .navigationTitle("Devices")
                     }
                     SettingsLink(title: "Doctor", symbol: "stethoscope", color: .pink) {
@@ -279,7 +322,6 @@ struct SettingsView: View {
     private var generalPage: some View {
         Form {
             YourNameSection()
-            DefaultModelSection()
             PrivateNetworkSection()
             DictationSection()
         }
@@ -411,6 +453,9 @@ struct SettingsView: View {
                 switch link {
                 case .invite(let invite):
                     try await store.pair(with: invite, deviceName: Self.deviceName)
+                    #if os(iOS)
+                    PairedHello.showOnce(in: navigator)
+                    #endif
                 case .address(let address):
                     try await store.connect(to: address)
                 }

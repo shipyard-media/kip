@@ -45,6 +45,8 @@ final class Notifications: NSObject {
 
     @ObservationIgnored private var showing: (String) -> Bool = { _ in false }
     @ObservationIgnored private var open: (String) -> Void = { _ in }
+    /// For a notice that can't say which conversation is asking.
+    @ObservationIgnored private var openApprovals: () -> Void = {}
     /// Writes the pending notifications, one sync at a time.
     @ObservationIgnored private let syncer = NotificationSync(center: SystemNotificationCenter())
     /// The store, to read the schedule as it is when notifications are turned on.
@@ -74,6 +76,9 @@ final class Notifications: NSObject {
         }
         open = { [weak navigator] conv in
             navigator?.show(.conversation(conv))
+        }
+        openApprovals = { [weak navigator] in
+            navigator?.show(.approvals)
         }
         Task { await refresh() }
     }
@@ -206,13 +211,19 @@ final class Notifications: NSObject {
 extension Notifications: UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        let conv = notification.request.content.userInfo["conv"] as? String
+        let notice = CloudNotices.notice(in: notification.request.content.userInfo)
+        let conv = notice?.conv ?? notification.request.content.userInfo["conv"] as? String
         Task { @MainActor in
             // Reading that conversation already: it shows there, so no banner. Unless the Mac
             // can't be reached: then the reminder isn't written into the conversation, and
             // without a banner it would go unseen.
             let reading = conv.map { self.showing($0) } ?? false
             let reached = self.store?.connection == .connected
+            // That Kip is done is no news in the conversation where you just watched it finish.
+            if notice != nil, reading {
+                completionHandler([])
+                return
+            }
             completionHandler(reading && reached ? [.list] : [.banner, .list, .sound])
         }
     }
@@ -220,7 +231,8 @@ extension Notifications: UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
         let content = response.notification.request.content
-        let conv = content.userInfo["conv"] as? String
+        let notice = CloudNotices.notice(in: content.userInfo)
+        let conv = notice?.conv ?? content.userInfo["conv"] as? String
         let id = content.userInfo["id"] as? String
         let action = response.actionIdentifier
         let text = content.title
@@ -229,6 +241,8 @@ extension Notifications: UNUserNotificationCenterDelegate {
                 if let id { await self.answer(action, id: id, conv: conv, text: text) }
             } else if action == UNNotificationDefaultActionIdentifier, let conv {
                 self.open(conv)
+            } else if action == UNNotificationDefaultActionIdentifier, notice != nil {
+                self.openApprovals()
             }
             completionHandler()
         }

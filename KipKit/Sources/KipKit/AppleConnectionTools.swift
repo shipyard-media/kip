@@ -103,7 +103,7 @@ struct ToolArguments {
     }
 }
 
-private func schema(_ properties: [String: JSONValue], required: [String] = []) -> JSONValue {
+func schema(_ properties: [String: JSONValue], required: [String] = []) -> JSONValue {
     var o: [String: JSONValue] = [
         "type": .string("object"),
         "properties": .object(properties),
@@ -113,11 +113,11 @@ private func schema(_ properties: [String: JSONValue], required: [String] = []) 
     return .object(o)
 }
 
-private func prop(_ type: String, _ description: String) -> JSONValue {
+func prop(_ type: String, _ description: String) -> JSONValue {
     .object(["type": .string(type), "description": .string(description)])
 }
 
-private let limitProp: (Int, Int) -> JSONValue = { fallback, max in
+let limitProp: (Int, Int) -> JSONValue = { fallback, max in
     .object([
         "type": .string("integer"), "minimum": .number(1), "maximum": .number(Double(max)),
         "description": .string("How many to return at most (default \(fallback))."),

@@ -12,6 +12,14 @@ extension View {
     func codeScanner(isPresented: Binding<Bool>, found: @escaping (PairingLink) -> Void) -> some View {
         modifier(CodeScannerPresenter(isPresented: isPresented, found: found))
     }
+
+    /// The same camera for the code that lets this device allow commands on a Mac (kip#226).
+    /// Such a code counts only when it's scanned here, never as a link from somewhere else.
+    func commandCodeScanner(isPresented: Binding<Bool>, found: @escaping (CommandLink) -> Void) -> some View {
+        sheet(isPresented: isPresented) {
+            CodeScannerView(found: { _ in }, foundCommands: found)
+        }
+    }
 }
 
 private struct CodeScannerPresenter: ViewModifier {
@@ -22,7 +30,7 @@ private struct CodeScannerPresenter: ViewModifier {
 
     func body(content: Content) -> some View {
         content.sheet(isPresented: $isPresented, onDismiss: handOver) {
-            CodeScannerView { link = $0 }
+            CodeScannerView(found: { link = $0 })
         }
     }
 
@@ -40,6 +48,8 @@ struct CodeScannerView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     let found: (PairingLink) -> Void
+    /// Set when the camera is open for a Mac's commands code; pairing codes don't count then.
+    var foundCommands: ((CommandLink) -> Void)?
 
     @State private var access = CameraAccess.current
     /// A code that isn't the one we want, shown for a moment under the camera.
@@ -125,7 +135,7 @@ struct CodeScannerView: View {
     }
 
     private var help: some View {
-        Text(Self.help(for: problem))
+        Text(Self.help(for: problem, commands: foundCommands != nil))
             .font(.callout)
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
@@ -137,8 +147,15 @@ struct CodeScannerView: View {
             .animation(.default, value: problem)
     }
 
-    private static func help(for problem: ScannedCode?) -> String {
+    private static func help(for problem: ScannedCode?, commands: Bool) -> String {
+        if commands {
+            return problem == nil
+                ? String(localized: "On the Mac, open Kip's Settings and choose Allow from iPhone or iPad under Commands on This Mac. Then point this device at the code.")
+                : String(localized: "That's another code. On the Mac, choose Allow from iPhone or iPad under Commands on This Mac.")
+        }
         switch problem {
+        case .commands:
+            return String(localized: "That code is for allowing commands. To pair, choose Pair iPhone or iPad on your Mac.")
         case .notForKip:
             return String(localized: "That code isn't from Kip. Use the code in Kip's Settings on your Mac.")
         case .onlyOnThatMac:
@@ -151,17 +168,27 @@ struct CodeScannerView: View {
     private func read(_ payload: String) {
         guard !done, payload != lastWrongCode else { return }
         let code = ScannedCode(payload)
-        guard let link = code.link else {
-            lastWrongCode = payload
-            problem = code
-            UIAccessibility.post(notification: .announcement, argument: Self.help(for: code))
+        if let foundCommands, case .commands(let link) = code {
+            finish()
+            foundCommands(link)
+            dismiss()
             return
         }
+        guard foundCommands == nil, let link = code.link else {
+            lastWrongCode = payload
+            problem = code
+            UIAccessibility.post(notification: .announcement, argument: Self.help(for: code, commands: foundCommands != nil))
+            return
+        }
+        finish()
+        found(link)
+        dismiss()
+    }
+
+    private func finish() {
         done = true
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         UIAccessibility.post(notification: .announcement, argument: String(localized: "Found your Mac's code."))
-        found(link)
-        dismiss()
     }
 }
 

@@ -5,6 +5,10 @@ import Foundation
 public struct SidebarSection: Identifiable, Equatable, Sendable {
     public enum Kind: String, CaseIterable, Sendable {
         case needsYou, working, pinned, today, yesterday, previousWeek, earlier
+
+        /// Whether the heading alone says when its conversations were last used, so rows under it
+        /// needn't repeat it. Under Today, rows still show the time.
+        public var saysTheDay: Bool { self == .yesterday }
     }
 
     public var kind: Kind
@@ -22,20 +26,34 @@ public struct SidebarSection: Identifiable, Equatable, Sendable {
     /// around, but one that waits for you always comes first.
     ///
     /// Everything is newest first, except pinned conversations, which keep the order you gave them.
+    ///
+    /// With `gathersWorking` off, as on the Mac, a conversation Kip works in is under Today, where
+    /// it will be when Kip is done, so no section comes and goes with every reply (kip#170).
     public static func sections(of conversations: [ConversationSummary], needsYou: Set<String> = [],
-                                working: Set<String> = [], pinned: [String] = [], now: Date = Date(),
+                                working: Set<String> = [], gathersWorking: Bool = true,
+                                pinned: [String] = [], now: Date = Date(),
                                 calendar: Calendar = .current) -> [SidebarSection] {
         var places: [String: Int] = [:]
         for (i, id) in pinned.enumerated() where places[id] == nil { places[id] = i }
 
+        // The agent's list can have no date yet, or an old one, for a conversation it's still
+        // answering in. Without a section of its own, that would send it to the wrong day.
+        let dated = gathersWorking ? conversations : conversations.map { conversation -> ConversationSummary in
+            guard working.contains(conversation.id),
+                  day(of: conversation.updated, now: now, calendar: calendar) != .today else { return conversation }
+            var today = conversation
+            today.updated = now
+            return today
+        }
+
         var groups: [Kind: [ConversationSummary]] = [:]
-        for conversation in newestFirst(conversations) {
+        for conversation in newestFirst(dated) {
             let kind: Kind
             if needsYou.contains(conversation.id) {
                 kind = .needsYou
             } else if places[conversation.id] != nil {
                 kind = .pinned
-            } else if working.contains(conversation.id) {
+            } else if gathersWorking, working.contains(conversation.id) {
                 kind = .working
             } else {
                 kind = day(of: conversation.updated, now: now, calendar: calendar)

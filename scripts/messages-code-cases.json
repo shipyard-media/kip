@@ -1,0 +1,28 @@
+[
+  {"from": "24273", "text": "123456 is your Example verification code. Don't share it.", "want": "[code hidden] is your Example verification code. Don't share it."},
+  {"from": "72975", "text": "G-482913 is your Example verification code.", "want": "[code hidden] is your Example verification code."},
+  {"from": "+15550100123", "text": "Your Example Bank one-time passcode is 483 201. It expires in 10 minutes.", "want": "Your Example Bank one-time passcode is [code hidden]. It expires in 10 minutes."},
+  {"from": "+15550100123", "text": "Your Example code is 1234. Never share this code.", "want": "Your Example code is [code hidden]. Never share this code."},
+  {"from": "EXAMPLE", "text": "Code: 90210", "want": "Code: [code hidden]"},
+  {"from": "", "text": "Your PIN is 4821", "want": "Your PIN is [code hidden]"},
+  {"from": "32665", "text": "Your OTP is X7K2P9", "want": "Your OTP is [code hidden]"},
+  {"from": "32665", "text": "Your code is 481920.\n\n@example.com #481920", "want": "Your code is [code hidden].\n\n[code hidden]"},
+  {"from": "32665", "text": "Your Example confirmation: 771-204\n@example.com #771204", "want": "Your Example confirmation: [code hidden]\n[code hidden]"},
+  {"from": "24273", "text": "Tu código de verificación es 558120", "want": "Tu código de verificación es [code hidden]"},
+  {"from": "24273", "text": "Ihr Bestätigungscode lautet 558120", "want": "Ihr Bestätigungscode lautet [code hidden]"},
+  {"from": "24273", "text": "【例】验证码：558120，5分钟内有效", "want": "【例】验证码：[code hidden]，5分钟内有效"},
+  {"from": null, "text": "the verification code they sent me is 558120", "want": "the verification code they sent me is [code hidden]"},
+  {"from": "24273", "text": "Payment of $1,250.00 to Example. Reply with code 445566 or call 1-555-010-0199.", "want": "Payment of $1,250.00 to Example. Reply with code [code hidden] or call 1-555-010-0199."},
+  {"from": "+15550100123", "text": "Password reset for Example: https://example.com/r/abc?t=123", "want": "Password reset for Example: [sign-in link hidden]"},
+  {"from": "24273", "text": "Sign in here: example.com/l/9f8e7d", "want": "Sign in here: [sign-in link hidden]"},
+
+  {"from": "+15550100123", "text": "the gate code is 4821, see you soon", "want": null},
+  {"from": "dana@example.com", "text": "Garage pin 9921 and the wifi is HarborView22", "want": null},
+  {"from": "+15550100123", "text": "Your confirmation code is QX7R2M for flight 1482 on Dec 23", "want": null},
+  {"from": "+15550100123", "text": "Dinner is $1200 for 2026, can you believe it?", "want": null},
+  {"from": "+15550100123", "text": "Call me at (555) 010-0142 after 5:30", "want": null},
+  {"from": "24273", "text": "Your table for 4 is ready. Reply 1 to confirm.", "want": null},
+  {"from": "+15550100123", "text": "look at this https://example.com/recipes/soup", "want": null},
+  {"from": "+15550100123", "text": "Can you verify the total? I get 18250 for the kitchen", "want": null},
+  {"from": null, "text": "On my way, 10 minutes", "want": null}
+]

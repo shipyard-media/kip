@@ -110,6 +110,17 @@ final class WorkOutlineTests: XCTestCase {
         XCTAssertNil(line([words("n", .note, hasText: false)]))
     }
 
+    func testTheLineNamesACodingAgentThatAnsweredInstead() {
+        var time = RunTime(run: "r", state: "success", seconds: 40)
+        time.by = "Claude Code"
+        let steps = [tool("1", "files.read")]
+        XCTAssertEqual(FinishedWork.text(rows: WorkOutline.rows(steps, records: []), steps: steps, time: time),
+                       "Claude Code worked for 40 seconds \u{00B7} 1 step")
+        // Even when it answered without a step.
+        XCTAssertEqual(FinishedWork.text(rows: [], steps: [], time: time), "Claude Code worked for 40 seconds")
+        XCTAssertEqual(try JSONDecoder().decode(RunTime.self, from: Data(#"{"run":"r","state":"success","ms":40000,"by":"Claude Code"}"#.utf8)), time)
+    }
+
     func testAnAgentThatDoesNotSayHowLongStillGetsALine() {
         XCTAssertEqual(line([tool("1", "exeat.read"), tool("2", "exeat.read")], seconds: nil), "Read 2 files")
         XCTAssertEqual(line([], records: [DatedRecord(Record(outcome: .allowed))], seconds: nil), "You allowed 1 thing")
@@ -120,6 +131,22 @@ final class WorkOutlineTests: XCTestCase {
         XCTAssertEqual([0.2, 1, 59.4, 60, 119, 3600, 3660, 7500].map(FinishedWork.duration),
                        ["a moment", "1 second", "59 seconds", "1 minute", "2 minutes", "1 hour", "1 hour 1 minute", "2 hours 5 minutes"])
         XCTAssertEqual(FinishedWork.duration(59.7), "1 minute")
+    }
+
+    // MARK: The reply's menu
+
+    func testTheMenuSaysTheTimeOfAQuickAnswerToo() {
+        func title(_ steps: [WorkStep], state: String = "success", seconds: Double? = 8, plan: AgentPlan? = nil) -> String? {
+            FinishedWork.menuTitle(rows: WorkOutline.rows(steps), steps: steps,
+                                   time: seconds.map { RunTime(run: "r", state: state, seconds: $0) }, plan: plan)
+        }
+        XCTAssertEqual(title([tool("1", "exeat.read")]), "Worked for 8 seconds, 1 step")
+        XCTAssertEqual(title([]), "Worked for 8 seconds")
+        XCTAssertEqual(title([], state: "cancelled", seconds: 3), "Stopped after 3 seconds")
+        XCTAssertNil(title([], seconds: nil), "nothing is known about it")
+        let plan = AgentPlan(steps: [.init(id: "1", text: "One", state: .done), .init(id: "2", text: "Two", state: .active)])
+        XCTAssertEqual(title([tool("1", "exeat.read")], plan: plan), "Worked for 8 seconds, 1 step, 1 of 2 done")
+        XCTAssertEqual(title([], seconds: nil, plan: plan), "1 of 2 done")
     }
 
     // MARK: What the agent sends

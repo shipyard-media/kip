@@ -353,6 +353,49 @@ final class ChatStoreModelTests: XCTestCase {
         XCTAssertEqual(store.model(for: "conv_demo_weather")?.alias, "opus", "Not Now changes nothing")
     }
 
+    private let suggested = #"{"type":"model.offer","conv":"conv_demo_weather","run":"r1","tc":"tc_9","alias":"opus","name":"Claude Opus 5.5","provider":"Anthropic","suggested":true,"why":"hard","on_plan":false,"costs_more":true,"goes_online":false}"#
+
+    func testASuggestedModelSaysWhyAndWhatItCosts() throws {
+        guard case .modelOffer(let offer)? = AgentEvent.decode(suggested) else { return XCTFail("not an offer") }
+        XCTAssertEqual(offer.suggestion, .init(need: .hard, costsMore: true))
+        XCTAssertEqual(offer.suggestion?.words, "It\u{2019}s better at hard questions like this one. It costs more per message. It would answer from your next message.")
+        XCTAssertEqual(ModelOffer.Suggestion(need: .code, isOnPlan: true, goesOnline: true).words,
+                       "It\u{2019}s better at code, and it\u{2019}s on your plan. It doesn\u{2019}t run on your Mac, so this conversation would go online. It would answer from your next message.")
+        // A reason from a newer Mac still reads.
+        XCTAssertEqual(ModelOffer.Suggestion(need: nil).words, "It suits this better. It would answer from your next message.")
+        // One you asked for has no reason.
+        guard case .modelOffer(let asked)? = AgentEvent.decode(#"{"type":"model.offer","conv":"c","run":"r","tc":"t","alias":"opus","name":"Opus"}"#) else { return XCTFail("not an offer") }
+        XCTAssertNil(asked.suggestion)
+    }
+
+    func testNotNowPutsASuggestionAwayForGood() async throws {
+        let store = await demoStore()
+        let event = try XCTUnwrap(AgentEvent.decode(suggested))
+        store.apply(event)
+        let offer = try XCTUnwrap(store.modelOffers(in: "conv_demo_weather").first)
+        store.dismiss(offer)
+        store.apply(event)
+        XCTAssertTrue(store.modelOffers(in: "conv_demo_weather").isEmpty)
+    }
+
+    func testASuggestionGoesWhenYouWriteOnOrPutItAwayElsewhere() async throws {
+        let store = await demoStore()
+        store.apply(try XCTUnwrap(AgentEvent.decode(suggested)))
+        store.apply(.run(RunInfo(id: "r2", conv: "conv_demo_weather", state: "running")))
+        XCTAssertTrue(store.modelOffers(in: "conv_demo_weather").isEmpty)
+
+        store.apply(try XCTUnwrap(AgentEvent.decode(suggested)))
+        XCTAssertEqual(store.modelOffers(in: "conv_demo_weather").count, 1)
+        store.apply(try XCTUnwrap(AgentEvent.decode(#"{"type":"model.dismissed","conv":"conv_demo_weather","tc":"tc_9"}"#)))
+        XCTAssertTrue(store.modelOffers(in: "conv_demo_weather").isEmpty)
+    }
+
+    func testAnOpenedConversationBringsItsSuggestion() throws {
+        let json = #"{"id":"conv_1","messages":[],"model_offer":{"type":"model.offer","conv":"conv_1","run":"r1","tc":"tc_9","alias":"opus","name":"Opus","suggested":true,"why":"pictures","on_plan":true}}"#
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        XCTAssertEqual(history.modelOffer?.suggestion, .init(need: .pictures, isOnPlan: true))
+    }
+
     func testAModelPickedForANewMessageGoesWithIt() async {
         let store = await demoStore()
         await store.setModel("xai/grok-4", for: nil)
@@ -630,5 +673,52 @@ extension ModelChoiceTests {
         XCTAssertNil(list.model("agent/codex")?.signInAgentID, "it has to be added first")
         XCTAssertNil(list.model("agent/grok/grok-build")?.signInAgentID)
         XCTAssertNil(list.model("local/qwen")?.signInAgentID)
+    }
+
+    // MARK: New models without an app update
+
+    /// The Mac lists a few and keeps the rest for a search.
+    private func catalogWithMore() throws -> ModelList {
+        let json = #"""
+        {"default":"openrouter/anthropic/claude-opus-5.6","aliases":[
+          {"alias":"openrouter/anthropic/claude-opus-5.6","model":"anthropic/claude-opus-5.6","name":"Claude Opus 5.6","kind":"api","provider":"openrouter","provider_name":"OpenRouter","available":true,"legacy":false},
+          {"alias":"openrouter/maker/line-4.5","model":"maker/line-4.5","name":"Line 4.5","kind":"api","provider":"openrouter","provider_name":"OpenRouter","available":true,"legacy":false},
+          {"alias":"openrouter/maker/line-9","model":"maker/line-9","name":"Line 9","kind":"api","provider":"openrouter","provider_name":"OpenRouter","available":true,"legacy":true}
+        ],"more":[
+          {"alias":"openrouter/anthropic/claude-opus-5.6","model":"anthropic/claude-opus-5.6","name":"Claude Opus 5.6","kind":"api","provider":"openrouter","provider_name":"OpenRouter","available":true},
+          {"name":"a row with no alias"},
+          {"alias":"openrouter/zorblax/quux-9","model":"zorblax/quux-9","name":"Quux 9","kind":"api","provider":"openrouter","provider_name":"OpenRouter","available":true,"legacy":false}
+        ]}
+        """#
+        return try JSONDecoder().decode(ModelList.self, from: Data(json.utf8))
+    }
+
+    func testModelsOnlyASearchFindsAreFoundAndCanBePicked() throws {
+        let list = try catalogWithMore()
+        XCTAssertEqual(list.models.count, 4, "each once, and a row that can't be read is skipped")
+        let quux = "openrouter/zorblax/quux-9"
+        XCTAssertEqual(list.model(quux)?.effectiveAvailable, true)
+
+        let catalog = ModelPickerCatalog(models: list.models)
+        let listed = (catalog.primarySections + catalog.olderSections).flatMap(\.models).map(\.alias)
+        XCTAssertFalse(listed.contains(quux), "the list stays short")
+        XCTAssertEqual(catalog.matching("quux").flatMap(\.models).map(\.alias), [quux])
+
+        let picked = ModelPickerCatalog(models: list.models, selectedAlias: quux)
+        XCTAssertTrue(picked.primarySections.flatMap(\.models).contains { $0.alias == quux })
+    }
+
+    func testTheMacsWordOnWhatIsOlderComesBeforeTheName() throws {
+        let catalog = ModelPickerCatalog(models: try catalogWithMore().models)
+        let primary = catalog.primarySections.flatMap(\.models).map(\.alias)
+        XCTAssertTrue(primary.contains("openrouter/maker/line-4.5"), "looks old by its number, but isn't")
+        XCTAssertEqual(catalog.olderSections.flatMap(\.models).map(\.alias), ["openrouter/maker/line-9"])
+    }
+
+    func testAnEarlierMacStillGivesItsList() throws {
+        let json = #"{"aliases":[{"alias":"local/qwen","name":"Qwen","kind":"local","available":true}],"more":"?"}"#
+        let list = try JSONDecoder().decode(ModelList.self, from: Data(json.utf8))
+        XCTAssertEqual(list.models.map(\.alias), ["local/qwen"])
+        XCTAssertNil(list.models[0].isOlder)
     }
 }

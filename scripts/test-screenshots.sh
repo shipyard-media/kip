@@ -188,7 +188,7 @@ if [ -n "${FAKE_SCENARIO:-}" ] && [ "$1" = simctl ]; then
       if [ "$FAKE_SCENARIO" = launch-dies-once ] && [ "$n" -eq 2 ]; then
         : >"$state.dead"; mach_died
       fi
-      echo "com.toddw.Kip: 123"
+      echo "media.shipyard.kip: 123"
       exit 0 ;;
     io)
       file=${@: -1}

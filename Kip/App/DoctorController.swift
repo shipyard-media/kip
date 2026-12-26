@@ -41,9 +41,6 @@ final class DoctorController {
     /// When Kip last restarted the services by itself, to space automatic repairs out.
     @ObservationIgnored private var autoRepairs: [Date] = []
     @ObservationIgnored private var autoRepairing = false
-    /// The settings update this Mac could take, kept until the file or the sandbox changes
-    /// (working it out runs the sandbox's own policy check a few times).
-    @ObservationIgnored private var settingsPlan: (key: String, plan: PolicyUpgrade.Plan?)?
     @ObservationIgnored private var lastEngine: DoctorMacProbe.EngineReport?
     @ObservationIgnored private var lastAddressInUse = false
     /// Something under the workspace kept it from starting at the last check.
@@ -150,14 +147,21 @@ final class DoctorController {
             )
         }
         inputs.agentsLeftOut = services.exeatPoliciesLeftOut.map { KipDoctor.agentName(forPolicyFile: $0) }
-        if !services.isDemo {
-            inputs.settingsUpdate = await currentSettingsPlan()?.providers ?? []
-        }
-        // Only this Mac's own agents: Kip on the Mac may be paired with another Mac.
-        if let store, store.isSetUp, let url = store.address?.url, PrivateNetworkAddress.isLocalAgent(url),
-           let list = try? await store.codingAgents() {
-            inputs.agents = DoctorInputs.Agent.from(list.agents)
-            inputs.defaultModelNeedsSignIn = store.defaultModel?.signInAgentID
+        // Only this Mac's own agents and settings: Kip on the Mac may be paired with another Mac.
+        if let store, store.isSetUp, let url = store.address?.url, PrivateNetworkAddress.isLocalAgent(url) {
+            if let list = try? await store.codingAgents() {
+                inputs.agents = DoctorInputs.Agent.from(list.agents)
+                inputs.defaultModelNeedsSignIn = store.defaultModel?.signInAgentID
+            }
+            if !services.isDemo, status.state(for: .exeat).isRunning {
+                await store.loadSiteAccess()
+                if let access = store.siteAccess {
+                    inputs.settingsUpdate = access.update
+                    inputs.settingsBlocked = access.blocked
+                    inputs.newSitesBlocked = access.isSupported && access.newSites == nil
+                    inputs.workspaceOutdated = !access.isSupported
+                }
+            }
         }
         if !services.isDemo, let store, store.persistsAddress, services.localAgentRunning {
             if let url = store.address?.url {
@@ -176,27 +180,6 @@ final class DoctorController {
         report = KipDoctor.evaluate(inputs)
         repairIfNeeded(status, engine: inputs.engine)
         await publish()
-    }
-
-    /// Kip's own sandbox settings and the providers this Mac's sandbox would accept that they
-    /// lack, worked out again only when the file or the sandbox program changed.
-    private func currentSettingsPlan() async -> PolicyUpgrade.Plan? {
-        guard let configuration = services?.configuration,
-              let executable = services?.locate(.exeat) else { return nil }
-        let file = ExeatPlanloopPolicy.managedPolicyURL(stateDir: configuration.exeatStateDir)
-        let fm = FileManager.default
-        func stamp(_ url: URL) -> String {
-            let date = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
-            return "\(url.path)@\(date?.timeIntervalSince1970 ?? 0)"
-        }
-        let key = stamp(file) + "|" + stamp(executable)
-        if let cached = settingsPlan, cached.key == key { return cached.plan }
-        let stateDir = configuration.exeatStateDir
-        let plan = await Task.detached(priority: .utility) {
-            PolicyUpgrade.plan(stateDir: stateDir, executable: executable)
-        }.value
-        settingsPlan = (key, plan)
-        return plan
     }
 
     private func networkState() -> DoctorInputs.Network {
@@ -330,7 +313,8 @@ final class DoctorController {
         case .buildWorkspace:
             return await buildWorkspace() ? "Kip\u{2019}s workspace is set up." : Self.buildFailed
         case .signInAgent:
-            navigator?.settingsTab = .codingAgents
+            // A plan is signed in under Models; a coding tool with no plan of its own, under Coding.
+            navigator?.settingsTab = ModelPlan.plan(fix.target) == nil ? .coding : .models
             return nil
         case .reinstallAgent:
             guard let store, let target = fix.target else { return nil }
@@ -348,20 +332,15 @@ final class DoctorController {
             network?.join()
             return nil
         case .updateSettings:
-            guard let plan = await currentSettingsPlan(),
-                  let executable = services?.locate(.exeat) else {
+            guard let store, let what = store.siteAccess?.update, !what.isEmpty else {
                 return "Kip\u{2019}s settings are already up to date."
             }
-            let applied = await Task.detached(priority: .utility) {
-                PolicyUpgrade.apply(plan, executable: executable)
-            }.value
-            settingsPlan = nil
-            guard applied else {
+            do {
+                try await store.updateAccess()
+            } catch {
                 return "Kip couldn\u{2019}t update its settings. Nothing was changed."
             }
-            await services?.restart()
-            let what = KipDoctor.features(for: plan.providers)
-            return "Kip updated its settings. Its assistant can now use \(what.joined(separator: ", "))."
+            return "Kip updated its settings. Its assistant can now use \(KipDoctor.features(for: what).joined(separator: ", "))."
         case .unknown:
             return nil
         }
@@ -464,8 +443,11 @@ final class DoctorController {
             if !services.exeatPoliciesLeftOut.isEmpty {
                 body += "sandbox started without companion policies (they conflict with the main one): \(services.exeatPoliciesLeftOut.joined(separator: ", "))\n"
             }
-            if let plan = settingsPlan?.plan {
-                body += "settings update available: \(plan.providers.joined(separator: ", ")) in \(plan.file.lastPathComponent)\n"
+            if let access = store?.siteAccess {
+                let sites = access.isSupported ? access.newSites?.rawValue ?? "blocked by the settings file" : "workspace too old to say"
+                body += "new websites: \(sites)\n"
+                if !access.update.isEmpty { body += "settings update available: \(access.update.joined(separator: ", "))\n" }
+                if !access.blocked.isEmpty { body += "kept off by the settings file: \(access.blocked.joined(separator: ", "))\n" }
             }
             if let engine = lastEngine {
                 body += "container tool: \(engine.engine) (\(engine.detail))\n"

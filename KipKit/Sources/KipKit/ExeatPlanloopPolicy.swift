@@ -15,7 +15,8 @@ import Yams
 /// flow collections, quoted keys, escapes, block scalars, CRLF) decodes to the same values.
 ///
 /// Rules:
-/// - The person's own claude.yaml is never modified.
+/// - The person's own claude.yaml is never modified. What it lacks because it's older, such as a
+///   search service or the question about new websites, the sandbox keeps beside it (kip#222).
 /// - When claude.yaml already covers the planloopd client (a clients.planloopd entry, or its
 ///   legacy alias clients.skipperd) and defines the tools agent, the daemon starts with --policy
 ///   pointing at claude.yaml, the same policy as before.
@@ -897,9 +898,18 @@ public enum ExeatPlanloopPolicy {
     /// The planloopd client entry, as a mapping.
     static let planloopdClientYAML = """
         providers: [anthropic, openai, xai, groq, openrouter, gemini, github, google, tavily, exa, brave, mcp]
-        models: ["claude-*", "gpt-*", "o1*", "o3*", "o4*", "grok-*", "qwen/*", "meta-llama/*", "openai/gpt-oss-*", "moonshotai/*", "deepseek/*", "mistralai/*", "gemini-*"]
+        models: [\(allowedModels.map { "\"\($0)\"" }.joined(separator: ", "))]
 
     """
+
+    /// The models the agent may ask a service for: every family the model picker offers. A Mac
+    /// set up with an earlier list gets the rest from the agent, when a key is saved or from the
+    /// Doctor's Update (planloopd's `access.rs` has the same families by service).
+    static let allowedModels = [
+        "claude-*", "gpt-*", "o1*", "o3*", "o4*", "grok-*", "qwen/*", "meta-llama/*", "openai/gpt-oss-*",
+        "moonshotai/*", "deepseek/*", "mistralai/*", "gemini-*",
+        "anthropic/*", "openai/*", "x-ai/*", "google/*", "llama-*", "groq/*",
+    ]
 
     /// The Claude policy shipped by exeat 0.1.0 (written by exeat init), used only when the
     /// state directory has no claude.yaml to base the policy on.

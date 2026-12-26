@@ -17,17 +17,20 @@ struct CodingAgentsSection: View {
     /// nil until loaded, and when this device may not manage them. Settings loads it with
     /// `load(from:)`, as it does the paired devices.
     @Binding var list: CodingAgentList?
-    @State private var working: Set<String> = []
+    /// What each agent is doing right now, so its row says Adding, Updating or Removing.
+    @State private var working: [String: CodingAgentRow.Action] = [:]
     @State private var problem: String?
     @State private var showingRecipe = false
     @State private var signingInTarget: SignInTarget?
     @State private var openedDemoSignIn = false
+    /// An agent whose plan Kip may be answering with, waiting for a yes to remove it.
+    @State private var removing: CodingAgent?
 
     var body: some View {
         if let list {
             Section {
                 ForEach(list.sorted) { agent in
-                    CodingAgentRow(agent: agent, busy: working.contains(agent.id)) { action in
+                    CodingAgentRow(agent: agent, busy: working[agent.id]) { action in
                         perform(action, on: agent)
                     }
                 }
@@ -35,12 +38,12 @@ struct CodingAgentsSection: View {
                     Button("Add an Agent from a Recipe…") { showingRecipe = true }
                 }
             } header: {
-                Text("Coding Agents")
+                Text("Coding Tools")
             } footer: {
                 if let problem {
                     Text(problem).foregroundStyle(.red)
                 } else {
-                    Text("Only the agents you add are downloaded and kept up to date. Removing one keeps its sign-in.")
+                    Text("These write code when you ask Kip to build something. You don\u{2019}t need one to chat. Only the ones you add are downloaded and kept up to date. Removing one keeps its sign-in.")
                 }
             }
             .task(id: list.isAdding) {
@@ -64,6 +67,16 @@ struct CodingAgentsSection: View {
                 openedDemoSignIn = true
                 signingInTarget = SignInTarget(agent: claude, preferredMethod: claude.preferredSignInMethodID)
             }
+            .confirmationDialog(
+                "Remove \(removing?.name ?? "")?",
+                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                presenting: removing
+            ) { agent in
+                Button("Remove", role: .destructive) { run(.remove, on: agent) }
+                Button("Cancel", role: .cancel) {}
+            } message: { agent in
+                Text("Kip can\u{2019}t answer with your \(ModelPlan.plan(agent.id)?.name ?? agent.name) plan without it. Your sign-in is kept, and you can set it up again under Models.")
+            }
             .sheet(isPresented: $showingRecipe) {
                 RecipeSheet { refresh() }
                     .environment(store)
@@ -76,10 +89,10 @@ struct CodingAgentsSection: View {
             }
         } else {
             Section {
-                Text("Coding agents are added and signed in with Kip on the Mac that runs them.")
+                Text("Coding tools are added with Kip on the Mac that runs them.")
                     .foregroundStyle(.secondary)
             } header: {
-                Text("Coding Agents")
+                Text("Coding Tools")
             }
         }
     }
@@ -98,7 +111,15 @@ struct CodingAgentsSection: View {
             signingInTarget = SignInTarget(agent: agent, preferredMethod: preferred)
             return
         }
-        working.insert(agent.id)
+        if action == .remove, ModelPlan.plan(agent.id)?.state(agents: list, models: store.modelList) == .ready {
+            removing = agent
+            return
+        }
+        run(action, on: agent)
+    }
+
+    private func run(_ action: CodingAgentRow.Action, on agent: CodingAgent) {
+        working[agent.id] = action
         problem = nil
         Task {
             do {
@@ -109,16 +130,46 @@ struct CodingAgentsSection: View {
                 case .update:
                     try await store.updateCodingAgent(agent.id)
                 case .remove:
-                    try await store.removeCodingAgent(agent.id)
-                    await services?.reloadExeatIfPoliciesChanged()
+                    // A remove always ends, in Add or in a plain error (kip#210): the Mac's
+                    // container tool can take a long time to delete an image, or never answer.
+                    let services = services
+                    let finished = try await Self.within(.seconds(60)) {
+                        try await store.removeCodingAgent(agent.id)
+                        await services?.reloadExeatIfPoliciesChanged()
+                    }
+                    if !finished {
+                        problem = String(localized: "Removing \(agent.name) is taking longer than it should. Look again in a minute; if it\u{2019}s still there, try Remove again.")
+                    }
                 case .signIn:
                     break
                 }
             } catch {
                 problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
-            working.remove(agent.id)
+            working[agent.id] = nil
             refresh(andModels: true)
+        }
+    }
+
+    /// Runs `work`, but stops waiting after `limit`: true when it finished in time, false when
+    /// it's still going (it goes on by itself). An error from `work` is passed on.
+    @MainActor
+    private static func within(_ limit: Duration, _ work: @escaping @MainActor () async throws -> Void) async throws -> Bool {
+        final class Once { var done = false }
+        let once = Once()
+        return try await withCheckedThrowingContinuation { (answer: CheckedContinuation<Bool, Error>) in
+            func finish(_ result: Result<Bool, Error>) {
+                guard !once.done else { return }
+                once.done = true
+                answer.resume(with: result)
+            }
+            Task { @MainActor in
+                do { try await work(); finish(.success(true)) } catch { finish(.failure(error)) }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                finish(.success(false))
+            }
         }
     }
 
@@ -135,7 +186,8 @@ struct CodingAgentRow: View {
     enum Action { case add, update, remove, signIn }
 
     let agent: CodingAgent
-    let busy: Bool
+    /// What Kip is doing with this agent right now, if anything.
+    let busy: Action?
     let act: (Action) -> Void
 
     var body: some View {
@@ -187,12 +239,20 @@ struct CodingAgentRow: View {
         }
     }
 
+    private var busyWords: String {
+        switch busy {
+        case .remove: String(localized: "Removing…")
+        case .update: String(localized: "Updating…")
+        default: String(localized: "Adding…")
+        }
+    }
+
     @ViewBuilder
     private var trailing: some View {
-        if busy || agent.state == .adding {
+        if busy != nil || agent.state == .adding {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Text("Adding…").foregroundStyle(.secondary)
+                Text(busyWords).foregroundStyle(.secondary)
             }
         } else if agent.state == .added {
             HStack(spacing: 8) {

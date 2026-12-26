@@ -37,6 +37,10 @@ final class SidebarSectionsTests: XCTestCase {
         XCTAssertEqual(result.map(ids), [["one", "noon"], ["yesterday"], ["sunday", "week"], ["old"]])
     }
 
+    func testOnlyYesterdaysHeadingReplacesTheDateOnItsRows() {
+        XCTAssertEqual(SidebarSection.Kind.allCases.filter(\.saysTheDay), [.yesterday])
+    }
+
     func testDaysFollowTheCalendarNotTwentyFourHours() {
         // 11 PM yesterday is under 17 hours ago, and still yesterday.
         XCTAssertEqual(sections([chat("late", day: 21, hour: 23)]).map(\.kind), [.yesterday])
@@ -59,6 +63,38 @@ final class SidebarSectionsTests: XCTestCase {
     func testWorkingComesBeforePinnedAndDays() {
         let result = sections([chat("a"), chat("b"), chat("c")], working: ["b"], pinned: ["c"])
         XCTAssertEqual(result.map(\.kind), [.working, .pinned, .today])
+    }
+
+    /// The Mac's list: a new chat is under Today from its first message on, and a pinned one stays
+    /// where it is, so the same sections are there before, during and after a reply (kip#170).
+    func testWithoutGatheringAConversationKeepsItsPlaceWhileKipWorks() {
+        let all = [chat("new", hour: 15), chat("noon", hour: 12), chat("pin", day: 21), chat("old", day: 21)]
+        func list(working: Set<String>) -> [SidebarSection] {
+            SidebarSection.sections(of: all, working: working, gathersWorking: false, pinned: ["pin"],
+                                    now: now, calendar: calendar)
+        }
+        let quiet = list(working: [])
+        XCTAssertEqual(quiet.map(\.kind), [.pinned, .today, .yesterday])
+        XCTAssertEqual(quiet.map(ids), [["pin"], ["new", "noon"], ["old"]])
+        XCTAssertEqual(list(working: ["new"]), quiet)
+        XCTAssertEqual(list(working: ["pin"]).map(ids), quiet.map(ids))
+    }
+
+    /// While it's being answered, the agent's list can have no date for a new chat, or the day
+    /// you last used an old one.
+    func testWithoutGatheringOneKipWorksInIsUnderToday() {
+        let undated = ConversationSummary(id: "new", title: "new")
+        let result = SidebarSection.sections(of: [chat("noon"), undated, chat("old", day: 2)], working: ["new", "old"],
+                                             gathersWorking: false, now: now, calendar: calendar)
+        XCTAssertEqual(result.map(\.kind), [.today])
+        XCTAssertEqual(result.map(ids), [["new", "old", "noon"]])
+    }
+
+    func testWithoutGatheringOneThatNeedsYouStillComesFirst() {
+        let result = SidebarSection.sections(of: [chat("a"), chat("b")], needsYou: ["b"], working: ["a", "b"],
+                                             gathersWorking: false, now: now, calendar: calendar)
+        XCTAssertEqual(result.map(\.kind), [.needsYou, .today])
+        XCTAssertEqual(result.map(ids), [["b"], ["a"]])
     }
 
     func testPinnedKeepYourOrder() {

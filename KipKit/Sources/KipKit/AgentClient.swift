@@ -184,11 +184,14 @@ public protocol AgentService: Sendable {
     func removeDevice(_ id: String) async throws
     /// Whose space this device works in, and whether it may add people (the owner's Mac).
     func me() async throws -> KipMe
-    /// Everyone with a space on the Mac, by name.
-    func people() async throws -> [KipPerson]
+    /// Everyone with a space on the Mac, by name, and which model each family member gets.
+    func family() async throws -> KipFamily
     /// Gives someone a space of their own on the Mac, with a code for their first device.
-    /// Only the owner's Mac may.
-    func addPerson(named name: String) async throws -> NewKipPerson
+    /// Only the owner's Mac may. `alias` is the model their Kip answers with; nil lets the Mac
+    /// pick one.
+    func addPerson(named name: String, alias: String?) async throws -> NewKipPerson
+    /// The model a family member's Kip answers with from now on.
+    func setModel(_ alias: String?, forPerson id: String) async throws
     /// Their devices stop working at once; their conversations and files stay on the Mac.
     func removePerson(_ id: String) async throws
     /// A code for another of that person's devices, such as their iPhone.
@@ -199,6 +202,8 @@ public protocol AgentService: Sendable {
     /// Allow a website for good ("Always Allow"), not only for this run. Only a `.site` ask
     /// takes `always`; for anything else it is the same as `approve(_:)`.
     func approve(_ id: String, always: Bool) async throws
+    /// Allow a command on a Mac this iPhone was linked to, with the proof that Mac checks.
+    func approve(_ id: String, proof: String) async throws
     /// The websites you always allow, like "linkedin.com", sorted.
     func allowedSites() async throws -> [String]
     /// Today's model use and the daily limit.
@@ -207,6 +212,8 @@ public protocol AgentService: Sendable {
     func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary
     /// More tokens for today only.
     func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary
+    /// How much one request may use before Kip asks, in dollars. nil: no limit.
+    func setRequestLimit(_ usd: Double?) async throws -> UsageSummary
     /// Stop allowing a website; the agent asks again the next time it wants it.
     func removeAllowedSite(_ site: String) async throws
     /// The kinds of software you chose Always Allow for, like Node packages.
@@ -249,6 +256,8 @@ public protocol AgentService: Sendable {
     func lastLooked() async throws -> Date?
     /// You looked just now.
     func look() async throws
+    /// This device has the conversation on screen, so your others needn't notify you about it.
+    func seen(_ conv: String) async throws
 
     // What the agent made (see `AgentPreview`).
 
@@ -259,6 +268,8 @@ public protocol AgentService: Sendable {
     func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile
     /// The picture your Mac took of a page it checked.
     func previewPicture(_ id: String) async throws -> Data
+    /// A cart Kip filled: its page and the store's cookies, so you can open the same cart.
+    func cartHandoff(_ id: String, in conv: String) async throws -> CartHandoff
     /// A 24-hour link to a page's folder that a browser on your other devices can open. Only
     /// the Mac itself may ask. `conv` as in `projectFile`.
     func share(_ path: String, in conv: String?) async throws -> SharedLink
@@ -266,6 +277,10 @@ public protocol AgentService: Sendable {
     /// The next page the agent wants Kip on the Mac to look at, or nil when none came in a
     /// while. Only the Mac itself may ask.
     func nextPageCheck() async throws -> PageCheckRequest?
+    /// The next thing the agent asks of Kip on this Mac, or nil when nothing came in a while.
+    func nextMacJob(_ hello: MacHello) async throws -> MacJob?
+    /// What came of one: a JSON object.
+    func reportMacJob(_ id: String, result: Data) async throws
     /// What Kip on the Mac saw, with the picture it took.
     func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws
     /// The models your Mac can answer with, and the default.
@@ -314,6 +329,8 @@ public protocol AgentService: Sendable {
     func setDefaultAgent(_ id: String?) async throws
     /// Change on Kip's settings card in `conv`: your Mac applies the changes it offered there.
     func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult
+    /// Not Now on a model Kip suggested in `conv`.
+    func dismissModelOffer(_ id: String, in conv: String) async throws
     /// Not Now on Kip's settings card in `conv`.
     func dismissSettingsOffer(_ id: String, in conv: String) async throws
     /// How an agent is signed in, and the ways it can be. Kip on the Mac only.
@@ -329,6 +346,42 @@ public protocol AgentService: Sendable {
     func signOut(_ id: String, method: String) async throws -> SignInChange
     /// Forgets a saved key/token or cancels an in-flight sign-in without wiping an existing session.
     func signOut(_ id: String, method: String, cancelOnly: Bool) async throws -> SignInChange
+    /// The plans of the person using this device: never anyone else's. Any paired device may ask.
+    /// A Mac too old to know them answers 404.
+    func ownPlans() async throws -> [OwnPlan]
+    /// Adds to the Mac what a plan signs in with; `ownPlans()` shows when it's there.
+    func addPlanTool(_ id: String) async throws
+    func planSignIn(_ id: String) async throws -> PlanSignIn
+    /// Starts signing in on the Mac, or shows the sign-in under way.
+    func startPlanSignIn(_ id: String) async throws -> PlanSignIn
+    /// Hands over the code the service's page gave.
+    func finishPlanSignIn(_ id: String, code: String) async throws -> PlanSignIn
+    /// Stops a sign-in under way. One that's finished stays.
+    func cancelPlanSignIn(_ id: String) async throws
+    func signOutOfPlan(_ id: String) async throws
+    /// Not Now on the offer of a plan: never again, on any device.
+    func answerPlanOffer() async throws
+    /// Does a request that stopped at a plan's limit once the plan is ready again.
+    func doItLater(plan: String, run: String, in conv: String) async throws
+    /// The model services that take a key, and whether your Mac has one for each. Never a key.
+    /// A Mac too old to know them, or that isn't yours, refuses.
+    func modelKeys() async throws -> [ModelKey]
+    /// Saves a service's key on your Mac, with no coding agent involved. Kip on the Mac only;
+    /// like a sign-in, it never crosses the network.
+    func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange
+    /// Forgets a service's key, for conversations and coding agents alike.
+    func removeModelKey(_ id: String) async throws -> ModelKeyChange
+    /// The service Kip looks things up with. Its key is one of `modelKeys()`.
+    func webSearch() async throws -> WebSearchChoice
+    /// Picks another, from the next search on.
+    func setWebSearch(_ provider: String) async throws -> WebSearchChoice
+    /// What Kip's assistant may reach, and what a Mac set up earlier still lacks.
+    func siteAccess() async throws -> SiteAccess
+    /// Ask about new websites, or open any. Kip on the owner's Mac only.
+    func setNewSites(_ choice: NewSitesChoice) async throws -> SiteAccess
+    /// Lets the assistant use everything `SiteAccess.update` names, at once. Kip on the owner's
+    /// Mac only.
+    func updateAccess() async throws -> SiteAccess
     /// Kip on the Mac's latest Doctor report, and the fixes waiting for it.
     func doctor() async throws -> DoctorSnapshot
     /// Kip on the Mac hands over its Doctor report; `handled` lists requests it ran.
@@ -398,6 +451,7 @@ public extension AgentService {
     func deleteConversation(_ conv: String) async throws { throw AgentError.needsUpdate }
     func reorderConversations(_ ids: [String]) async throws -> [ConversationSummary] { throw AgentError.needsUpdate }
     func approve(_ id: String, always: Bool) async throws { try await approve(id) }
+    func approve(_ id: String, proof: String) async throws { try await approve(id) }
     func allowedSites() async throws -> [String] { [] }
     // A test double or a Mac too old to keep a limit Kip can change.
     func profile() async throws -> UserProfile? { nil }
@@ -409,6 +463,7 @@ public extension AgentService {
     func usage() async throws -> UsageSummary { throw AgentError.needsUpdate }
     func setDailyLimit(_ tokens: Int?) async throws -> UsageSummary { throw AgentError.needsUpdate }
     func raiseDailyLimit(by tokens: Int) async throws -> UsageSummary { throw AgentError.needsUpdate }
+    func setRequestLimit(_ usd: Double?) async throws -> UsageSummary { throw AgentError.needsUpdate }
     func removeAllowedSite(_ site: String) async throws { throw AgentError.notAllowed }
     // A test double or a Mac too old to install software.
     func allowedSoftware() async throws -> [AllowedSoftware] { throw AgentError.needsUpdate }
@@ -433,6 +488,7 @@ public extension AgentService {
     func made(before: String?) async throws -> MadePage { throw AgentError.needsUpdate }
     func lastLooked() async throws -> Date? { throw AgentError.needsUpdate }
     func look() async throws { throw AgentError.needsUpdate }
+    func seen(_ conv: String) async throws { throw AgentError.needsUpdate }
     func models() async throws -> ModelList { ModelList(models: [], defaultAlias: nil) }
     func setDefaultModel(_ alias: String?) async throws { throw AgentError.notAllowed }
     func setModel(_ alias: String?, for conv: String) async throws { throw AgentError.notAllowed }
@@ -441,16 +497,20 @@ public extension AgentService {
     func removeDevice(_ id: String) async throws { throw AgentError.notAllowed }
     // A test double or a Mac from before family spaces: everything is the owner's.
     func me() async throws -> KipMe { KipMe(person: KipPerson(id: "owner", name: nil, owner: true, me: true), managesPeople: false) }
-    func people() async throws -> [KipPerson] { [] }
-    func addPerson(named name: String) async throws -> NewKipPerson { throw AgentError.needsUpdate }
+    func family() async throws -> KipFamily { KipFamily(people: []) }
+    func addPerson(named name: String, alias: String?) async throws -> NewKipPerson { throw AgentError.needsUpdate }
+    func setModel(_ alias: String?, forPerson id: String) async throws { throw AgentError.needsUpdate }
     func removePerson(_ id: String) async throws { throw AgentError.needsUpdate }
     func newPairingCode(forPerson id: String) async throws -> PairingOffer { throw AgentError.needsUpdate }
     func newOwnLoginCode() async throws -> PairingOffer { throw AgentError.needsUpdate }
     func projectFile(_ path: String, in conv: String?, range: String?) async throws -> ProjectFile { throw AgentError.needsUpdate }
     func previewPicture(_ id: String) async throws -> Data { throw AgentError.needsUpdate }
+    func cartHandoff(_ id: String, in conv: String) async throws -> CartHandoff { throw AgentError.needsUpdate }
     func share(_ path: String, in conv: String?) async throws -> SharedLink { throw AgentError.notAllowed }
     func stopSharing(_ id: String) async throws { throw AgentError.notAllowed }
     func nextPageCheck() async throws -> PageCheckRequest? { throw AgentError.notAllowed }
+    func nextMacJob(_ hello: MacHello) async throws -> MacJob? { throw AgentError.needsUpdate }
+    func reportMacJob(_ id: String, result: Data) async throws { throw AgentError.needsUpdate }
     func reportPageCheck(_ id: String, result: PageCheckResult, picture: Data?) async throws { throw AgentError.notAllowed }
     func gitHub() async throws -> GitHubConnection { throw AgentError.notAllowed }
     func startGitHubSignIn() async throws -> GitHubConnection { throw AgentError.notAllowed }
@@ -474,7 +534,26 @@ public extension AgentService {
     func setDefaultAgent(_ id: String?) async throws { throw AgentError.needsUpdate }
     func applySettingsOffer(_ id: String, in conv: String) async throws -> SettingsOfferResult { throw AgentError.needsUpdate }
     func dismissSettingsOffer(_ id: String, in conv: String) async throws { throw AgentError.needsUpdate }
+    func dismissModelOffer(_ id: String, in conv: String) async throws { throw AgentError.needsUpdate }
     func signInStatus(_ id: String) async throws -> SignInStatus { throw AgentError.notAllowed }
+    // A test double or a Mac from before everyone had plans of their own.
+    func ownPlans() async throws -> [OwnPlan] { throw AgentError.needsUpdate }
+    func addPlanTool(_ id: String) async throws { throw AgentError.needsUpdate }
+    func planSignIn(_ id: String) async throws -> PlanSignIn { throw AgentError.needsUpdate }
+    func startPlanSignIn(_ id: String) async throws -> PlanSignIn { throw AgentError.needsUpdate }
+    func finishPlanSignIn(_ id: String, code: String) async throws -> PlanSignIn { throw AgentError.needsUpdate }
+    func cancelPlanSignIn(_ id: String) async throws { throw AgentError.needsUpdate }
+    func signOutOfPlan(_ id: String) async throws { throw AgentError.needsUpdate }
+    func answerPlanOffer() async throws { throw AgentError.needsUpdate }
+    func doItLater(plan: String, run: String, in conv: String) async throws { throw AgentError.needsUpdate }
+    func modelKeys() async throws -> [ModelKey] { throw AgentError.needsUpdate }
+    func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange { throw AgentError.needsUpdate }
+    func removeModelKey(_ id: String) async throws -> ModelKeyChange { throw AgentError.needsUpdate }
+    func webSearch() async throws -> WebSearchChoice { throw AgentError.needsUpdate }
+    func setWebSearch(_ provider: String) async throws -> WebSearchChoice { throw AgentError.needsUpdate }
+    func siteAccess() async throws -> SiteAccess { throw AgentError.needsUpdate }
+    func setNewSites(_ choice: NewSitesChoice) async throws -> SiteAccess { throw AgentError.needsUpdate }
+    func updateAccess() async throws -> SiteAccess { throw AgentError.needsUpdate }
     func signIn(_ id: String, method: String, value: String) async throws -> SignInChange { throw AgentError.notAllowed }
     func startAccountSignIn(_ id: String, method: String) async throws -> SignInStatus { throw AgentError.notAllowed }
     func submitSignInCode(_ id: String, method: String, code: String) async throws -> SignInStatus { throw AgentError.notAllowed }
@@ -840,6 +919,12 @@ public struct AgentClient: AgentService {
         let _: Anything = try await send("POST", "v1/approvals/\(safe)/approve", body: Always())
     }
 
+    public func approve(_ id: String, proof: String) async throws {
+        let safe = try Self.segment(id)
+        struct Anything: Decodable {}
+        let _: Anything = try await send("POST", "v1/approvals/\(safe)/approve", body: ["proof": proof])
+    }
+
     public func deny(_ id: String) async throws {
         let safe = try Self.segment(id)
         try await sendIgnoringReply("POST", "v1/approvals/\(safe)/deny")
@@ -919,6 +1004,10 @@ public struct AgentClient: AgentService {
 
     public func look() async throws {
         try await sendWithoutBody("PUT", "v1/looked")
+    }
+
+    public func seen(_ conv: String) async throws {
+        try await sendWithoutBody("PUT", "v1/conversations/\(Self.segment(conv))/seen")
     }
 
     public func cancelScheduled(_ id: String) async throws {
@@ -1008,6 +1097,19 @@ public struct AgentClient: AgentService {
         try await send("POST", "v1/usage/raise", body: ["tokens": tokens])
     }
 
+    public func setRequestLimit(_ usd: Double?) async throws -> UsageSummary {
+        struct Body: Encodable {
+            var usd: Double?
+            enum CodingKeys: String, CodingKey { case usd }
+            // `null` on purpose: it means no limit.
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encode(usd, forKey: .usd)
+            }
+        }
+        return try await send("PUT", "v1/usage/request-limit", body: Body(usd: usd))
+    }
+
     // MARK: Models
 
     public func models() async throws -> ModelList {
@@ -1033,6 +1135,11 @@ public struct AgentClient: AgentService {
     public func dismissSettingsOffer(_ id: String, in conv: String) async throws {
         let (c, tc) = (try Self.segment(conv), try Self.segment(id))
         let _: Ignored = try await send("POST", "v1/conversations/\(c)/settings-offers/\(tc)/dismiss", body: [String: String]())
+    }
+
+    public func dismissModelOffer(_ id: String, in conv: String) async throws {
+        let (c, tc) = (try Self.segment(conv), try Self.segment(id))
+        let _: Ignored = try await send("POST", "v1/conversations/\(c)/model-offers/\(tc)/dismiss", body: [String: String]())
     }
 
     /// `{"alias": "…"}`, or `{"alias": null}` to follow the default again.
@@ -1069,13 +1176,19 @@ public struct AgentClient: AgentService {
         }
     }
 
-    public func people() async throws -> [KipPerson] {
-        struct List: Decodable { var people: [KipPerson] }
-        return try await (get("v1/people") as List).people
+    public func family() async throws -> KipFamily {
+        try await get("v1/people")
     }
 
-    public func addPerson(named name: String) async throws -> NewKipPerson {
-        try await send("POST", "v1/people", body: ["name": name])
+    public func addPerson(named name: String, alias: String?) async throws -> NewKipPerson {
+        var body = ["name": name]
+        if let alias { body["alias"] = alias }
+        return try await send("POST", "v1/people", body: body)
+    }
+
+    public func setModel(_ alias: String?, forPerson id: String) async throws {
+        let safe = try Self.segment(id)
+        let _: Ignored = try await send("PUT", "v1/people/\(safe)/model", body: AliasBody(alias: alias))
     }
 
     public func removePerson(_ id: String) async throws {
@@ -1103,6 +1216,65 @@ public struct AgentClient: AgentService {
             throw AgentError.couldNotReach(error, at: address.url)
         }
         try Self.check(response, body: nil)
+    }
+
+    // MARK: Plans of your own
+
+    public func ownPlans() async throws -> [OwnPlan] {
+        let list: OwnPlanList = try await get("v1/plans")
+        return list.plans
+    }
+
+    public func addPlanTool(_ id: String) async throws {
+        let safe = try Self.segment(id)
+        try await sendIgnoringReply("POST", "v1/plans/\(safe)/tool")
+    }
+
+    public func planSignIn(_ id: String) async throws -> PlanSignIn {
+        let safe = try Self.segment(id)
+        return try await get("v1/plans/\(safe)/sign-in")
+    }
+
+    public func startPlanSignIn(_ id: String) async throws -> PlanSignIn {
+        try await planSignIn(id, body: [:])
+    }
+
+    public func finishPlanSignIn(_ id: String, code: String) async throws -> PlanSignIn {
+        try await planSignIn(id, body: ["code": code])
+    }
+
+    private func planSignIn(_ id: String, body: [String: String]) async throws -> PlanSignIn {
+        let safe = try Self.segment(id)
+        var request = makeRequest("POST", "v1/plans/\(safe)/sign-in", timeout: Self.signInTimeout)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(body)
+        return try await perform(request)
+    }
+
+    public func cancelPlanSignIn(_ id: String) async throws {
+        try await endPlanSignIn(id, cancelOnly: true)
+    }
+
+    public func signOutOfPlan(_ id: String) async throws {
+        try await endPlanSignIn(id, cancelOnly: false)
+    }
+
+    private func endPlanSignIn(_ id: String, cancelOnly: Bool) async throws {
+        let safe = try Self.segment(id)
+        var request = makeRequest("DELETE", "v1/plans/\(safe)/sign-in", timeout: Self.signInTimeout)
+        if cancelOnly, let url = request.url {
+            request.url = url.appending(queryItems: [URLQueryItem(name: "cancel_only", value: "true")])
+        }
+        let _: PlanSignIn = try await perform(request)
+    }
+
+    public func answerPlanOffer() async throws {
+        try await sendIgnoringReply("POST", "v1/plans/offer/dismiss")
+    }
+
+    public func doItLater(plan: String, run: String, in conv: String) async throws {
+        let safe = try Self.segment(plan)
+        try await sendIgnoringReply("POST", "v1/plans/\(safe)/later", body: ["conv": conv, "run": run])
     }
 
     // MARK: Connectors
@@ -1369,6 +1541,62 @@ public struct AgentClient: AgentService {
         return try await door.perform(request)
     }
 
+    // MARK: Model keys
+
+    public func modelKeys() async throws -> [ModelKey] {
+        do {
+            let list: ModelKeyList = try await get("v1/keys")
+            return ModelKey.ordered(list.keys)
+        } catch AgentError.server(404, _) {
+            throw AgentError.needsUpdate
+        }
+    }
+
+    public func saveModelKey(_ id: String, value: String) async throws -> ModelKeyChange {
+        struct Body: Encodable { var value: String }
+        let safe = try Self.segment(id)
+        return try await signInDoor().send("PUT", "v1/keys/\(safe)", body: Body(value: value))
+    }
+
+    public func removeModelKey(_ id: String) async throws -> ModelKeyChange {
+        struct Nothing: Encodable {}
+        let safe = try Self.segment(id)
+        return try await signInDoor().send("DELETE", "v1/keys/\(safe)", body: Nothing())
+    }
+
+    // MARK: Web search
+
+    public func webSearch() async throws -> WebSearchChoice {
+        do {
+            return try await get("v1/web-search")
+        } catch AgentError.server(404, _) {
+            throw AgentError.needsUpdate
+        }
+    }
+
+    public func setWebSearch(_ provider: String) async throws -> WebSearchChoice {
+        try await send("PUT", "v1/web-search", body: ["provider": provider])
+    }
+
+    // MARK: What Kip may reach
+
+    public func siteAccess() async throws -> SiteAccess {
+        do {
+            return try await get("v1/access")
+        } catch AgentError.server(404, _) {
+            throw AgentError.needsUpdate
+        }
+    }
+
+    public func setNewSites(_ choice: NewSitesChoice) async throws -> SiteAccess {
+        try await send("PUT", "v1/access/new-sites", body: ["choice": choice.rawValue])
+    }
+
+    public func updateAccess() async throws -> SiteAccess {
+        struct Nothing: Encodable {}
+        return try await send("POST", "v1/access/update", body: Nothing())
+    }
+
     /// Trades a one-time code from your Mac's QR code for this device's own token, and returns
     /// the address to keep. Needs no token itself.
     public static func pair(_ invite: PairingInvite, name: String, session: URLSession? = nil, network: (any PrivateNetwork)? = nil) async throws -> AgentAddress {
@@ -1384,7 +1612,7 @@ public struct AgentClient: AgentService {
     }
 
     /// An id this install of Kip made for itself the first time it paired, and keeps.
-    static func installID(defaults: UserDefaults = .standard) -> String {
+    public static func installID(defaults: UserDefaults = .standard) -> String {
         let key = "KipInstallID"
         if let id = defaults.string(forKey: key), !id.isEmpty { return id }
         let id = UUID().uuidString
@@ -1442,6 +1670,12 @@ public struct AgentClient: AgentService {
         return data
     }
 
+    public func cartHandoff(_ id: String, in conv: String) async throws -> CartHandoff {
+        let cart = try Self.segment(id)
+        let safeConv = try Self.segment(conv)
+        return try await get("v1/conversations/\(safeConv)/carts/\(cart)/handoff")
+    }
+
     public func share(_ path: String, in conv: String?) async throws -> SharedLink {
         struct Body: Encodable { var path: String; var conv: String? }
         return try await send("POST", "v1/shares", body: Body(path: path, conv: conv))
@@ -1481,6 +1715,42 @@ public struct AgentClient: AgentService {
             return try JSONDecoder().decode(PageCheckRequest.self, from: data)
         } catch {
             throw AgentError.badResponse
+        }
+    }
+
+    public func nextMacJob(_ hello: MacHello) async throws -> MacJob? {
+        // Held for up to 25 seconds when there's nothing to do, like a page check.
+        var request = makeRequest("POST", "v1/macs/next", timeout: 40)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(hello)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await urlSession().data(for: request)
+        } catch let error as URLError {
+            throw AgentError.couldNotReach(error, at: address.url)
+        }
+        guard let http = response as? HTTPURLResponse else { throw AgentError.badResponse }
+        if http.statusCode == 204 { return nil }
+        if http.statusCode == 404 { throw AgentError.needsUpdate }
+        try Self.check(response, body: data)
+        do {
+            return try JSONDecoder().decode(MacJob.self, from: data)
+        } catch {
+            throw AgentError.badResponse
+        }
+    }
+
+    public func reportMacJob(_ id: String, result: Data) async throws {
+        let safe = try Self.segment(id)
+        var request = makeRequest("POST", "v1/macs/jobs/\(safe)")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = result
+        do {
+            let (data, response) = try await urlSession().data(for: request)
+            try Self.check(response, body: data)
+        } catch let error as URLError {
+            throw AgentError.couldNotReach(error, at: address.url)
         }
     }
 

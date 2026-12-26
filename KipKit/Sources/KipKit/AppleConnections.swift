@@ -1,14 +1,14 @@
 import Foundation
 
-/// Apple Contacts, Apple Notes and Apple Reminders on your Mac, as your Mac reports them
+/// Apple Contacts, Notes, Reminders and Messages on your Mac, as your Mac reports them
 /// (`GET /v1/connections/apple`): whether this Mac can offer them, and for each whether it's
 /// on and what macOS allows Kip.
 ///
-/// They work through your Mac, so an iPhone or iPad uses your Mac's contacts, notes and
-/// reminders. macOS asks once for each, in Kip on the Mac.
+/// They work through your Mac, so an iPhone or iPad uses your Mac's contacts, notes, reminders
+/// and texts. Access is given once for each, in Kip on the Mac.
 public struct AppleConnections: Decodable, Hashable, Sendable {
     public enum Kind: String, CaseIterable, Hashable, Sendable, Identifiable {
-        case contacts, notes, reminders
+        case contacts, notes, reminders, messages
 
         public var id: String { rawValue }
 
@@ -18,6 +18,7 @@ public struct AppleConnections: Decodable, Hashable, Sendable {
             case .contacts: return String(localized: "Contacts")
             case .notes: return String(localized: "Notes")
             case .reminders: return String(localized: "Reminders")
+            case .messages: return String(localized: "Messages")
             }
         }
 
@@ -27,6 +28,7 @@ public struct AppleConnections: Decodable, Hashable, Sendable {
             case .contacts: return String(localized: "Look up names, emails and phone numbers")
             case .notes: return String(localized: "Search, read and write notes")
             case .reminders: return String(localized: "Your lists in the Reminders app")
+            case .messages: return String(localized: "Read your texts, and send ones you\u{2019}ve approved")
             }
         }
 
@@ -36,6 +38,7 @@ public struct AppleConnections: Decodable, Hashable, Sendable {
             case .contacts: return "person.crop.circle"
             case .notes: return "note.text"
             case .reminders: return "checklist"
+            case .messages: return "message"
             }
         }
 
@@ -45,6 +48,7 @@ public struct AppleConnections: Decodable, Hashable, Sendable {
             case .contacts: return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts")!
             case .notes: return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!
             case .reminders: return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders")!
+            case .messages: return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
             }
         }
     }
@@ -124,7 +128,7 @@ public struct AppleConnections: Decodable, Hashable, Sendable {
     }
 }
 
-/// What Kip asks you before the agent changes your contacts, notes or reminders: one line for
+/// What Kip asks you before the agent changes your contacts, notes or reminders, or sends a text: one line for
 /// what it wants to do, and the details from the exact request it will make, never from the
 /// agent's own description of it.
 public struct AppleConnectionAsk: Hashable, Sendable {
@@ -153,7 +157,7 @@ public struct AppleConnectionAsk: Hashable, Sendable {
         return (parts[0], parts[1])
     }
 
-    /// Whether this is one of the Contacts, Notes or Reminders tools.
+    /// Whether this is one of the Contacts, Notes, Reminders or Messages tools.
     public static func isAppleTool(_ tool: String?) -> Bool {
         tool.flatMap(split) != nil
     }
@@ -173,6 +177,9 @@ public struct AppleConnectionAsk: Hashable, Sendable {
         case ("reminders", "update"): return String(localized: "Changing a reminder")
         case ("reminders", "delete"): return String(localized: "Deleting a reminder")
         case ("reminders", _): return String(localized: "Checking Apple Reminders")
+        case ("messages", "send"): return String(localized: "Sending a text")
+        case ("messages", "search"): return String(localized: "Searching your messages")
+        case ("messages", _): return String(localized: "Looking in Messages")
         default: return nil
         }
     }
@@ -234,6 +241,9 @@ public struct AppleConnectionAsk: Hashable, Sendable {
             return AppleConnectionAsk(title: String(localized: "Change a reminder in Apple Reminders"), target: text("current_title"), details: details)
         case ("reminders", "delete"):
             return AppleConnectionAsk(title: String(localized: "Delete a reminder from Apple Reminders"), target: text("current_title"))
+        case ("messages", "send"):
+            guard let ask = TextAsk(args) else { return AppleConnectionAsk(title: String(localized: "Send a text"), details: [args?.summary ?? ""]) }
+            return AppleConnectionAsk(title: String(localized: "Send a text"), target: ask.title, details: ask.facts + [ask.text])
         default:
             return nil
         }
@@ -259,5 +269,44 @@ public struct AppleConnectionAsk: Hashable, Sendable {
         time.timeStyle = .short
         time.dateStyle = .none
         return String(localized: "\(day.string(from: date)) at \(time.string(from: date))")
+    }
+}
+
+/// A text Kip wants to send, from the exact request: who gets it, with the number or address of
+/// each, and all of its words.
+struct TextAsk: Hashable {
+    /// The person's name, the group's name, or the number when that's all there is.
+    var title: String
+    var facts: [String]
+    var text: String
+
+    /// Nil when the request isn't one that names everyone: then the card shows it as it is.
+    init?(_ args: JSONValue?) {
+        guard let a = args?.objectValue, let words = a["text"]?.stringValue, !words.isEmpty,
+              case .array(let list)? = a["to"], !list.isEmpty
+        else { return nil }
+        let people: [(name: String?, address: String)] = list.compactMap { p in
+            guard let address = p["address"]?.stringValue, !address.isEmpty else { return nil }
+            return (p["name"]?.stringValue, address)
+        }
+        // Anything in the request that isn't drawn here has to be seen too.
+        let known: Set<String> = ["to", "text", "service", "group", "chat", "notes"]
+        guard people.count == list.count, a.keys.allSatisfy({ known.contains($0) }) else { return nil }
+        text = words
+        facts = []
+        if let group = a["group"]?.stringValue {
+            title = group
+            facts += people.map { p in p.name.map { "\($0), \(p.address)" } ?? p.address }
+        } else if people.count == 1, let name = people[0].name {
+            title = name
+            facts.append(people[0].address)
+        } else {
+            title = people.map { $0.name ?? $0.address }.joined(separator: ", ")
+            facts += people.filter { $0.name != nil }.map { $0.address }
+        }
+        if let service = a["service"]?.stringValue {
+            facts.append(service == "SMS" ? String(localized: "Text message (SMS)") : service)
+        }
+        if case .array(let notes)? = a["notes"] { facts += notes.compactMap(\.stringValue) }
     }
 }

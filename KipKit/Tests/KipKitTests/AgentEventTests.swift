@@ -34,6 +34,10 @@ final class AgentEventTests: XCTestCase {
             .message(conv: "c", run: "r", delta: nil, content: "Hi there")
         )
         XCTAssertEqual(
+            AgentEvent.decode(#"{"type":"message","conv":"c","run":"r","role":"assistant","content":"I'll look into that.","opening":true}"#),
+            .message(conv: "c", run: "r", delta: nil, content: "I'll look into that.", opening: true)
+        )
+        XCTAssertEqual(
             AgentEvent.decode(#"{"type":"message","conv":"c","run":"r","role":"assistant","content":"Hi there","segment":1}"#),
             .message(conv: "c", run: "r", delta: nil, content: "Hi there", segment: 1)
         )
@@ -102,6 +106,19 @@ final class AgentEventTests: XCTestCase {
         XCTAssertNil(a.detail, "the connection's own detail means nothing to people")
         XCTAssertEqual(a.conv, "conv_1")
         XCTAssertEqual(a.timeoutSecs, 600)
+    }
+
+    func testWhatAPageNeedsFromOtherSitesIsOneQuestionThatNamesThemAll() {
+        let json = #"{"type":"approval","approval":{"id":"ap_8bed2e1eac16","label":"load files from fonts.net, shopcdn.com for shop.com","detail":"fonts.net, shopcdn.com","created":"2026-12-17T04:46:12.744135535+00:00","state":"pending","sites":["fonts.net","shopcdn.com"],"page":"shop.com","expires":"2026-12-17T04:56:12.744139475+00:00"},"conv":"conv_1","run":"run_1"}"#
+        guard case .approval(let a)? = AgentEvent.decode(json) else { return XCTFail("not an approval") }
+        XCTAssertEqual(a.kind, .site)
+        XCTAssertNil(a.site)
+        XCTAssertEqual(a.pageSites, ["fonts.net", "shopcdn.com"])
+        XCTAssertEqual(a.title, "Let shop.com load files from other websites?")
+        XCTAssertEqual(a.target, "fonts.net and shopcdn.com")
+        XCTAssertFalse(a.ended)
+        // One odd name and the card can't say what a yes would open, so it isn't this card.
+        XCTAssertEqual(ExeatApproval(id: "ap_1", label: "x", state: "pending", sites: ["fonts.net", "a b"]).approval.kind, .sandbox)
     }
 
     func testAnInstallAsksWhatAndWhyInPlainWords() {

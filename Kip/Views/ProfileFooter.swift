@@ -1,6 +1,49 @@
 import KipKit
 import SwiftUI
 
+#if os(iOS)
+/// Your initial at the top of the list. It opens the menu with Settings, models and how the Mac
+/// is doing.
+struct ProfileButton: View {
+    @Environment(ChatStore.self) private var store
+    @Environment(Navigator.self) private var navigator
+    /// The menu's GitHub line, kept between openings so the menu opens on what it showed last
+    /// rather than "Not connected" until the Mac answers.
+    @State private var github: GitHubConnection?
+
+    /// iPad opens a popover. This goes by device rather than size class, because the iPad
+    /// sidebar can report a compact width too.
+    private var showsMenuAsSheet: Bool { UIDevice.current.userInterfaceIdiom == .phone }
+
+    var body: some View {
+        @Bindable var navigator = navigator
+        let name = ProfileSummary.name(profile: store.profile, localFullName: nil)
+        let status = ProfileStatus(connection: store.connection, isMac: false)
+        Button {
+            navigator.showingProfileMenu = true
+        } label: {
+            // Before the Mac has said who you are there's no name to take a letter from.
+            ProfileAvatar(name: store.profile == nil ? "" : name, seed: store.profile?.userID ?? "")
+        }
+        .accessibilityLabel("\(name), \(ProfileSummary.statusWords(status))")
+        .accessibilityHint("Opens Settings and connection details.")
+        .modifier(ProfileMenuPresentation(name: name, status: status, asSheet: showsMenuAsSheet,
+                                          isPresented: $navigator.showingProfileMenu, github: $github,
+                                          onDismiss: openSettingsAfterMenu))
+        .modifier(DemoProfileMenu())
+    }
+
+    /// Opens Settings once the menu has finished closing. Showing the Settings sheet while the
+    /// menu is still closing can drop the sheet.
+    private func openSettingsAfterMenu() {
+        guard let tab = navigator.settingsAfterProfileMenu else { return }
+        navigator.settingsAfterProfileMenu = nil
+        navigator.showingModelsAndConnections = tab == .connections
+        navigator.showingSettings = true
+    }
+}
+#else
+/// The bar with your name under the Mac's list.
 struct ProfileFooter: View {
     @Environment(ChatStore.self) private var store
     @Environment(Navigator.self) private var navigator
@@ -10,26 +53,9 @@ struct ProfileFooter: View {
     /// rather than "Not connected" until the Mac answers.
     @State private var github: GitHubConnection?
 
-    /// On iPhone the Search field sits at the bottom of the screen, right under the profile
-    /// bar, so a popover opening downward from the bar lands on it and gets clipped. There the
-    /// menu comes up as a sheet instead. iPad and the Mac keep the popover. This goes by device
-    /// rather than size class, because the iPad sidebar can report a compact width too.
-    private var showsMenuAsSheet: Bool {
-        #if os(iOS)
-        UIDevice.current.userInterfaceIdiom == .phone
-        #else
-        false
-        #endif
-    }
-
     var body: some View {
-        #if os(macOS)
         let name = ProfileSummary.name(profile: store.profile, localFullName: NSFullUserName())
         let status = ProfileStatus(connection: store.connection, isMac: true)
-        #else
-        let name = ProfileSummary.name(profile: store.profile, localFullName: nil)
-        let status = ProfileStatus(connection: store.connection, isMac: false)
-        #endif
         let words = ProfileSummary.statusWords(status)
         Button(action: activated) {
             HStack {
@@ -51,37 +77,18 @@ struct ProfileFooter: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        #if os(macOS)
         // Opens and closes the menu on mouse-down, like a menu, rather than waiting for the
         // button's mouse-up.
         .background(MouseDownReporter(onMouseDown: pressed, onMouseUp: released,
                                       currentPress: { toggle.currentPress }))
-        #endif
-        // Its own background on every platform, so nothing behind the bar can show through.
-        // It reaches under the home indicator on iPhone.
-        .background {
-            #if os(macOS)
-            Rectangle().fill(.bar)
-            #else
-            Rectangle().fill(.bar).ignoresSafeArea(edges: .bottom)
-            #endif
-        }
+        // Its own background, so nothing behind the bar can show through.
+        .background { Rectangle().fill(.bar) }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(name), \(words)")
         .accessibilityHint("Opens Settings and connection details.")
-        .modifier(ProfileMenuPresentation(name: name, status: status, asSheet: showsMenuAsSheet,
-                                          isPresented: menuShown, github: $github,
-                                          onDismiss: openSettingsAfterMenu))
-        .task {
-            // AppKit and iPadOS split-view skip presenting a popover whose binding starts true
-            // before the sidebar is mounted. Re-triggering once it appears makes demo mode show it.
-            guard DemoScreen(environment: ProcessInfo.processInfo.environment) == .profile,
-                  navigator.showingProfileMenu else { return }
-            navigator.showingProfileMenu = false
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard !Task.isCancelled else { return }
-            navigator.showingProfileMenu = true
-        }
+        .modifier(ProfileMenuPresentation(name: name, status: status, asSheet: false,
+                                          isPresented: menuShown, github: $github, onDismiss: {}))
+        .modifier(DemoProfileMenu())
     }
 
     /// Whether the menu shows. When the popover closes itself (a click outside it, Escape),
@@ -95,19 +102,14 @@ struct ProfileFooter: View {
         }
     }
 
-    /// The button's action: a click's mouse-up, the keyboard, VoiceOver or a tap.
+    /// The button's action: a click's mouse-up, the keyboard or VoiceOver.
     private func activated() {
-        #if os(macOS)
         let release = NSApp.currentEvent.flatMap { $0.type == .leftMouseUp ? $0.timestamp : nil }
-        #else
-        let release: TimeInterval? = nil
-        #endif
         if let shown = toggle.activated(pointerReleaseAt: release, isPresented: navigator.showingProfileMenu) {
             navigator.showingProfileMenu = shown
         }
     }
 
-    #if os(macOS)
     private func pressed(_ event: NSEvent) {
         if let shown = toggle.pressBegan(at: event.timestamp, isPresented: navigator.showingProfileMenu) {
             navigator.showingProfileMenu = shown
@@ -120,27 +122,11 @@ struct ProfileFooter: View {
     private func released(_ press: Int, at time: TimeInterval) {
         toggle.pressEnded(afterPress: press, at: time)
     }
-    #endif
 
     /// The time of what's happening now, on `NSEvent.timestamp`'s clock: the event being
     /// handled when there is one, so everything one click causes has the same time.
     private static var now: TimeInterval {
-        #if os(macOS)
         NSApp.currentEvent?.timestamp ?? ProcessInfo.processInfo.systemUptime
-        #else
-        ProcessInfo.processInfo.systemUptime
-        #endif
-    }
-
-    /// Opens Settings once the profile popover has finished closing. On iPhone and iPad,
-    /// showing the Settings sheet while the popover is still closing can drop the sheet.
-    private func openSettingsAfterMenu() {
-        #if os(iOS)
-        guard let tab = navigator.settingsAfterProfileMenu else { return }
-        navigator.settingsAfterProfileMenu = nil
-        navigator.showingModelsAndConnections = tab == .connections
-        navigator.showingSettings = true
-        #endif
     }
 
     @ViewBuilder
@@ -150,6 +136,24 @@ struct ProfileFooter: View {
         case .offline: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
         case .thisMac, .connected: Circle().fill(.green).frame(width: 6, height: 6)
         case .notSetUp: Circle().fill(.gray).frame(width: 6, height: 6)
+        }
+    }
+}
+#endif
+
+/// Demo mode's profile screen. AppKit and iPadOS split-view skip presenting a popover whose
+/// binding starts true before the sidebar is mounted, so it's opened again once it appears.
+private struct DemoProfileMenu: ViewModifier {
+    @Environment(Navigator.self) private var navigator
+
+    func body(content: Content) -> some View {
+        content.task {
+            guard DemoScreen(environment: ProcessInfo.processInfo.environment) == .profile,
+                  navigator.showingProfileMenu else { return }
+            navigator.showingProfileMenu = false
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard !Task.isCancelled else { return }
+            navigator.showingProfileMenu = true
         }
     }
 }
@@ -321,7 +325,7 @@ struct ProfileMenu: View {
     #endif
     let name: String
     let status: ProfileStatus
-    /// Kept by the footer, so it lasts from one opening to the next.
+    /// Kept by what opens it, so it lasts from one opening to the next.
     @Binding var github: GitHubConnection?
     /// True in the iPhone sheet, where the menu stretches to the sheet's width.
     var fillsWidth = false
@@ -388,7 +392,7 @@ struct ProfileMenu: View {
         navigator.settingsTab = tab
         openSettings()
         #else
-        // Close the popover first; the footer opens Settings when it has finished closing.
+        // Close the menu first; the button opens Settings when it has finished closing.
         navigator.settingsAfterProfileMenu = tab
         navigator.showingProfileMenu = false
         #endif
